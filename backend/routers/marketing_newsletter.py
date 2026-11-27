@@ -230,10 +230,12 @@ async def recipients(nl_id: str, bu: Optional[str] = None, status: Optional[str]
     q: Dict[str, Any] = {"newsletter_id": nl["_id"]}
     if bu:
         q["bu"] = bu
-    if status:
+    if status == "bounced":                               # bounced = sent, then returned by the receiving server
+        q.update({"status": "sent", "bounce": {"$exists": True}})
+    elif status:
         q["status"] = status
     rows = [_out({k: r.get(k) for k in ("_id", "bu", "email", "name", "company", "status", "mailbox", "sent_at",
-                                         "error", "reason", "sources")})
+                                         "error", "reason", "sources", "bounce")})
             for r in _gd(N.DB)[N.RECIPIENTS].find(q).sort("email", 1).limit(limit)]
     return {"recipients": rows, "stats": N.stats(_gd, nl["_id"])}
 

@@ -2521,6 +2521,18 @@ async def startup_event():
                 except Exception as e:
                     print(f"[NewsletterContacts] Error: {e}")
 
+            def _newsletter_bounce_job():
+                try:
+                    from marketing import newsletter as mnl
+                    r = mnl.scan_bounces()
+                    if r["matched"] or r["paused"]:
+                        print(f"[NewsletterBounces] {r}")
+                except Exception as e:
+                    print(f"[NewsletterBounces] Error: {e}")
+
+            scheduler.add_job(_newsletter_bounce_job, IntervalTrigger(minutes=10), id="marketing_newsletter_bounces",
+                              name="Marketing: newsletter bounces -> recipient rows + suppression list", max_instances=1,
+                              coalesce=True, replace_existing=True)
             scheduler.add_job(_newsletter_tick_job, IntervalTrigger(minutes=1), id="marketing_newsletter_tick",
                               name="Marketing: newsletter sends (paced per mailbox, daily cap)", max_instances=1,
                               coalesce=True, replace_existing=True)
