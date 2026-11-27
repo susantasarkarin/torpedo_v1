@@ -254,3 +254,96 @@ def test_rate_limited_detection():
     assert N.rate_limited('HttpError 429 ... "User-rate limit exceeded.  Retry after 2026-11-26T07:46:42.635Z (Mail sending)"')
     assert not N.rate_limited("HttpError 400 Invalid To header")
     assert not N.rate_limited(None)
+
+
+# ----------------------------------------------------------------------------- bounces
+GMAIL_HARD = ("** Address not found **\n\nYour message wasn't delivered to dead@client.com because the address "
+              "couldn't be found, or is unable to receive mail.\n\nThe response was:\n550 5.1.1 The email account "
+              "that you tried to reach does not exist.")
+GMAIL_SOFT = ("** Delivery incomplete **\n\nThere was a temporary problem delivering your message to full@client.com. "
+              "Gmail will retry for 47 more hours.\n\n452 4.2.2 The recipient's inbox is out of storage space.")
+GMAIL_BLOCKED = ("** Message blocked **\n\nYour message to strict@client.com has been blocked.\n\n"
+                 "550 5.7.1 Message rejected due to local policy.")
+
+
+def bounce_world(gd, emails, status="sending"):
+    nl = nl_doc(gd, status=status)
+    rc = gd(N.DB)[N.RECIPIENTS]
+    for i, e in enumerate(emails):
+        rc.insert_one({"newsletter_id": nl["_id"], "bu": "SFW", "email": e, "status": "sent",
+                       "mailbox": "news@surveyfieldwork.com", "thread_id": f"t{i}", "sent_at": NOW})
+    box = gd("torpedo_gmail")["workspace_mailboxes"].find_one({"email": "news@surveyfieldwork.com"})
+    return nl, str(box["_id"])
+
+
+def ndr(gd, box_id, body, *, thread=None, n=0, subject="Delivery Status Notification (Failure)"):
+    gd("torpedo_gmail")["email_metadata"].insert_one({
+        "mailbox_id": box_id, "direction": "inbound", "from_email": "mailer-daemon@googlemail.com", "subject": subject,
+        "body_plain": body, "gmail_thread_id": thread, "gmail_message_id": f"b{n}",
+        "synced_at": NOW + timedelta(minutes=5 + n)})
+
+
+def test_bounce_types():
+    assert N.bounce_type("Delivery Status Notification (Failure)", GMAIL_HARD) == "hard"
+    assert N.bounce_type("Delivery Status Notification (Delay)", GMAIL_SOFT) == "soft"
+    assert N.bounce_type("Delivery Status Notification (Failure)", GMAIL_BLOCKED) == "blocked"
+    assert N.bounce_type("Undeliverable", "something went wrong") == "soft"          # unclear: never suppress on a guess
+
+
+def test_hard_bounce_suppresses_and_skips_queued_elsewhere(world):
+    gd = world
+    nl, box = bounce_world(gd, ["dead@client.com", "ok@client.com"])
+    other = nl_doc(gd, status="sending")
+    gd(N.DB)[N.RECIPIENTS].insert_one({"newsletter_id": other["_id"], "bu": "SFW", "email": "dead@client.com",
+                                       "status": "queued"})
+    ndr(gd, box, GMAIL_HARD)                                 # no thread id: matched by address
+    suppressed = []
+    r = N.scan_bounces(gd, now=NOW + timedelta(minutes=10), suppress=lambda e, reason, **kw: suppressed.append((e, reason)),
+                       cfg=CFG)
+    assert r["matched"] == 1 and r["hard"] == 1 and suppressed == [("dead@client.com", "bounced")]
+    row = gd(N.DB)[N.RECIPIENTS].find_one({"newsletter_id": nl["_id"], "email": "dead@client.com"})
+    assert row["status"] == "sent" and row["bounce"]["type"] == "hard" and "does not exist" in row["bounce"]["reason"]
+    assert gd(N.DB)[N.RECIPIENTS].find_one({"newsletter_id": other["_id"]})["reason"] == "bounced"
+    st = N.stats(gd, nl["_id"])
+    assert st["sent"] == 2 and st["bounced"] == 1 and st["bounced_hard"] == 1
+    # incremental, and the same NDR is never counted twice
+    assert N.scan_bounces(gd, now=NOW + timedelta(minutes=20), suppress=lambda *a, **k: None, cfg=CFG)["scanned"] == 0
+
+
+def test_soft_and_blocked_do_not_suppress_and_strangers_are_ignored(world):
+    gd = world
+    nl, box = bounce_world(gd, ["full@client.com", "strict@client.com"])
+    ndr(gd, box, GMAIL_SOFT, thread="t0", n=1, subject="Delivery Status Notification (Delay)")
+    ndr(gd, box, GMAIL_BLOCKED, thread="t1", n=2)
+    ndr(gd, box, GMAIL_HARD.replace("dead@client.com", "someone@else.com"), n=3)   # not a newsletter recipient
+    suppressed = []
+    r = N.scan_bounces(gd, now=NOW + timedelta(minutes=10), suppress=lambda e, reason, **kw: suppressed.append(e), cfg=CFG)
+    assert (r["bounces"], r["matched"], r["soft"], r["blocked"], r["suppressed"]) == (3, 2, 1, 1, 0)
+    assert suppressed == []
+
+
+def test_repeated_soft_bounces_suppress(world):
+    gd = world
+    rc = gd(N.DB)[N.RECIPIENTS]
+    box = None
+    for k in range(N.SOFT_BOUNCES_TO_SUPPRESS):
+        nl, box = bounce_world(gd, [])
+        rc.insert_one({"newsletter_id": nl["_id"], "bu": "SFW", "email": "full@client.com", "status": "sent",
+                       "mailbox": "news@surveyfieldwork.com", "thread_id": f"s{k}", "sent_at": NOW})
+        ndr(gd, box, GMAIL_SOFT, thread=f"s{k}", n=10 + k)
+    suppressed = []
+    N.scan_bounces(gd, now=NOW + timedelta(hours=1), suppress=lambda e, reason, **kw: suppressed.append(e), cfg=CFG)
+    assert suppressed == ["full@client.com"]
+
+
+def test_high_hard_bounce_rate_pauses_the_newsletter(world):
+    gd = world
+    emails = [f"x{i}@client.com" for i in range(10)]
+    nl, box = bounce_world(gd, emails)
+    for i in range(2):
+        ndr(gd, box, GMAIL_HARD.replace("dead@client.com", emails[i]), thread=f"t{i}", n=20 + i)
+    cfg = {**CFG, "bounce_pause_pct": 15, "bounce_pause_min_sent": 10}
+    r = N.scan_bounces(gd, now=NOW + timedelta(minutes=30), suppress=lambda *a, **k: None, cfg=cfg)
+    assert r["paused"] == [str(nl["_id"])]
+    nl = gd(N.DB)[N.NEWSLETTERS].find_one({"_id": nl["_id"]})
+    assert nl["status"] == "paused" and "auto-paused" in nl["history"][-1]["action"]

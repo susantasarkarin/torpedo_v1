@@ -52,6 +52,8 @@ DEFAULTS: Dict[str, Any] = {
         "daily_cap_per_mailbox": 300,                  # newsletter mails per mailbox per UTC day (all newsletters)
         "per_tick_per_mailbox": 5,                     # mails per mailbox per minute
         "max_attempts": 2,                             # a failed send is retried once on a later tick
+        "bounce_pause_pct": 8,                         # pause a newsletter whose hard-bounce rate passes this ...
+        "bounce_pause_min_sent": 200,                  # ... once at least this many have been sent
         "brands": {},                                  # per-BU overrides of newsletter.BRANDS, e.g. {"SFW": {"color": "#c2410c"}}
     },
 }

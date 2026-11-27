@@ -19,7 +19,7 @@ const STATUS_CLASS = {
   sent: "ok",
   cancelled: "bad",
 }
-const RECIPIENT_STATUSES = ["queued", "sending", "sent", "failed", "skipped"]
+const RECIPIENT_STATUSES = ["queued", "sending", "sent", "bounced", "failed", "skipped"]
 const TOKEN_HINT = "Tokens: {{first_name}} {{name}} {{company}} {{company_name}}"
 const BLOCK_TYPES = ["heading", "text", "image", "button", "divider", "spacer"]
 const BLOCK_LABEL = { heading: "Heading", text: "Text", image: "Image", button: "Button", divider: "Divider", spacer: "Spacer" }
@@ -699,14 +699,20 @@ function Delivery({ id, status, onDoc }) {
   return (
     <section className="card space-y-4">
       <h3 className="card-title mk-section-title"><span className="mk-step">7</span>Delivery</h3>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        {["total", "queued", "sent", "failed", "skipped"].map((k) => (
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+        {["total", "queued", "sent", "bounced", "failed", "skipped"].map((k) => (
           <div key={k} className="stat-card p-3">
             <div className="text-xs uppercase text-gray-600">{k}</div>
             <div className="text-xl font-semibold">{stats[k] ?? 0}</div>
           </div>
         ))}
       </div>
+      {(stats.bounced ?? 0) > 0 && (
+        <p className="text-sm text-gray-700">
+          Bounced: {stats.bounced_hard ?? 0} address not found (suppressed everywhere) · {stats.bounced_soft ?? 0} temporary
+          · {stats.bounced_blocked ?? 0} refused by the receiving server. Bounces are counted in &quot;sent&quot;.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         <select className="form-input mk-auto" value={bu} onChange={(e) => setBu(e.target.value)} aria-label="Filter by business unit">
           <option value="">All BUs</option>
@@ -738,10 +744,10 @@ function Delivery({ id, status, onDoc }) {
                   <td className="p-2">{r.name || "—"}</td>
                   <td className="p-2">{r.company || "—"}</td>
                   <td className="p-2">{BU_NAMES[r.bu] || r.bu || "—"}</td>
-                  <td className="p-2">{r.status}</td>
+                  <td className="p-2">{r.bounce ? `bounced (${r.bounce.type})` : r.status}</td>
                   <td className="p-2">{r.mailbox || "—"}</td>
                   <td className="p-2">{r.sent_at ? formatDateTime(r.sent_at) : "—"}</td>
-                  <td className="p-2">{r.error || r.reason || "—"}</td>
+                  <td className="p-2">{r.bounce?.reason || r.error || r.reason || "—"}</td>
                 </tr>
               ))}
             </tbody>

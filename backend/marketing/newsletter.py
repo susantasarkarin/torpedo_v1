@@ -662,6 +662,10 @@ def stats(gd, nl_id) -> Dict[str, Any]:
     for st in ("queued", "sending", "sent", "failed", "skipped"):
         out[st] = col.count_documents({"newsletter_id": nl_id, "status": st})
         out["total"] += out[st]
+    # bounces are a subset of "sent": Gmail accepted the mail, the receiving server returned it later
+    for t in BOUNCE_TYPES:
+        out[f"bounced_{t}"] = col.count_documents({"newsletter_id": nl_id, "status": "sent", "bounce.type": t})
+    out["bounced"] = sum(out[f"bounced_{t}"] for t in BOUNCE_TYPES)
     return out
 
 
@@ -755,13 +759,163 @@ def _send_one(gd, nl, bu, box, r, sender, is_suppressed, now, max_attempts, repo
     attempts = int(r.get("attempts") or 0) + 1
     if res.get("success"):
         rc.update_one({"_id": r["_id"]}, {"$set": {"status": "sent", "sent_at": now, "attempts": attempts,
-                                                   "message_id": res.get("message_id"), "updated_at": now}})
+                                                   "message_id": res.get("message_id"),
+                                                   "thread_id": res.get("thread_id"), "updated_at": now}})
         report["sent"] += 1
     else:
         final = attempts >= max_attempts
         rc.update_one({"_id": r["_id"]}, {"$set": {"status": "failed" if final else "queued", "attempts": attempts,
                                                    "error": str(res.get("error") or "send failed")[:300], "updated_at": now}})
         report["failed"] += 1
+
+
+# ----------------------------------------------------------------------------- bounces
+BOUNCE_TYPES = ("hard", "soft", "blocked")
+SOFT_BOUNCES_TO_SUPPRESS = 3                     # an address that soft-bounces this often is treated as dead
+BOUNCE_FROM_RE = re.compile(r"^(mailer-daemon|postmaster|mail-daemon|mailerdaemon)@", re.I)
+BOUNCE_SUBJECT_RE = re.compile(r"(delivery status notification|undeliver|undelivered|delivery (has )?failed|"
+                               r"failure notice|returned mail|mail delivery (failed|subsystem)|delivery incomplete|"
+                               r"could not be delivered|non[- ]?delivery)", re.I)
+# the receiving server refused the message, not the address (spam / policy / reputation): never suppress for it
+BLOCKED_RE = re.compile(r"(\b5\.7\.\d+\b|message (was )?blocked|blocked (by|for)|spam|policy|reputation|"
+                        r"dmarc|spf|dkim|not authorized to send|rejected for policy)", re.I)
+HARD_RE = re.compile(r"(\b5\.1\.\d+\b|\b5\.2\.1\b|\b5\.0\.0\b.*(not exist|unknown|not found)|address not found|"
+                     r"(does not|doesn't) exist|no such (user|mailbox|recipient)|user unknown|unknown user|"
+                     r"recipient (address )?rejected|invalid (recipient|mailbox|address)|mailbox (unavailable|not found)|"
+                     r"account (has been |is )?(disabled|deleted|deactivated|suspended)|domain (not found|does not exist)|"
+                     r"couldn't be found|unable to receive mail|nxdomain)", re.I)
+SOFT_RE = re.compile(r"(\b4\.\d\.\d+\b|delivery incomplete|temporar|will (retry|try again)|try again later|"
+                     r"mailbox (is )?full|over (its )?quota|quota exceeded|insufficient storage|deferred|"
+                     r"timed? out|connection (refused|timed))", re.I)
+ADDR_RE = re.compile(r"[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}", re.I)
+
+
+def bounce_type(subject: str, body: str) -> str:
+    """hard (address dead) / blocked (server refused us) / soft (temporary). Unclear -> soft: suppressing a
+    live client on a guess costs more than one more attempt."""
+    text = f"{subject}\n{body[:6000]}"
+    if HARD_RE.search(text):
+        return "hard"
+    if BLOCKED_RE.search(text):
+        return "blocked"
+    return "soft"
+
+
+def _is_bounce(m: Dict[str, Any]) -> bool:
+    return bool(BOUNCE_FROM_RE.match(normalize(m.get("from_email")))
+                or BOUNCE_SUBJECT_RE.search(m.get("subject") or ""))
+
+
+def _bounce_reason(body: str) -> str:
+    """The receiving server's answer (the line with the SMTP status code), else the first telling line."""
+    lines = (body or "").splitlines()
+    for line in lines:
+        s = line.strip()
+        if re.search(r"\b[45]\d\d\b.*\b[45]\.\d\.\d+\b|\b[45]\.\d\.\d+\b", s):
+            return s[:300]
+    for line in lines:
+        s = line.strip()
+        if s and (HARD_RE.search(s) or BLOCKED_RE.search(s) or SOFT_RE.search(s)):
+            return s[:300]
+    return (body or "").strip()[:300]
+
+
+def scan_bounces(gd=None, *, now: Optional[datetime] = None, suppress: Optional[Callable[..., Any]] = None,
+                 cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Read bounce messages that came back to the newsletter mailboxes (via the normal Gmail sync into
+    torpedo_gmail.email_metadata) and record them on the recipient row. Only an address we actually sent a
+    newsletter to from that mailbox is ever touched, so a bounce of someone else's mail changes nothing.
+
+      hard     suppressed everywhere at once (reason "bounced")
+      soft     recorded; suppressed after SOFT_BOUNCES_TO_SUPPRESS soft bounces of the same address
+      blocked  recorded per mailbox; the address is fine, the receiving server refused our mail
+
+    A newsletter whose hard-bounce rate passes bounce_pause_pct (after bounce_pause_min_sent sends) is
+    paused: a high bounce rate is what gets a Workspace mailbox suspended."""
+    gd = gd or _gd_default
+    now = now or utcnow()
+    cfg = _cfg() if cfg is None else cfg
+    if suppress is None:
+        from messaging import suppression
+        suppress = suppression.suppress
+    ea, mail = gd(DB), gd("torpedo_gmail")
+    rc = ea[RECIPIENTS]
+    meta = ea[META].find_one({"_id": "bounces"}) or {}
+    since = meta.get("watermark") or now - timedelta(days=14)
+    boxes = {normalize(b) for nl in ea[NEWSLETTERS].find({"status": {"$in": ["sending", "paused", "sent", "cancelled"]}},
+                                                          {"senders": 1})
+             for bs in (nl.get("senders") or {}).values() for b in bs}
+    report: Dict[str, Any] = {"scanned": 0, "bounces": 0, "matched": 0, "hard": 0, "soft": 0, "blocked": 0,
+                              "suppressed": 0, "paused": []}
+    if not boxes:
+        ea[META].update_one({"_id": "bounces"}, {"$set": {"watermark": now, "ran_at": now}}, upsert=True)
+        return report
+    box_of = {str(m["_id"]): normalize(m.get("email"))
+              for m in mail["workspace_mailboxes"].find({}, {"email": 1}) if normalize(m.get("email")) in boxes}
+    newest = since
+    touched: set = set()
+    cur = mail["email_metadata"].find({"mailbox_id": {"$in": list(box_of)}, "synced_at": {"$gt": since}},
+                                      {"from_email": 1, "subject": 1, "body_plain": 1, "snippet": 1, "gmail_thread_id": 1,
+                                       "mailbox_id": 1, "direction": 1, "synced_at": 1, "gmail_message_id": 1})
+    for m in cur:
+        report["scanned"] += 1
+        if m.get("synced_at") and m["synced_at"] > newest:
+            newest = m["synced_at"]
+        if m.get("direction") == "outbound" or not _is_bounce(m):
+            continue
+        report["bounces"] += 1
+        box = box_of.get(str(m.get("mailbox_id")))
+        body = m.get("body_plain") or m.get("snippet") or ""
+        row = None
+        if m.get("gmail_thread_id"):                       # Gmail threads the bounce with the original
+            row = rc.find_one({"mailbox": box, "status": "sent", "thread_id": m["gmail_thread_id"]})
+        if row is None:
+            own = own_domains(gd)
+            for addr in dict.fromkeys(normalize(a) for a in ADDR_RE.findall(body[:6000])):
+                if addr == box or domain(addr) in own or ROLE_RE.match(addr):
+                    continue
+                row = rc.find_one({"mailbox": box, "status": "sent", "email": addr})
+                if row:
+                    break
+        if row is None or (row.get("bounce") or {}).get("message_id") == m.get("gmail_message_id"):
+            continue                                         # not one of ours, or already recorded
+        kind = bounce_type(m.get("subject") or "", body)
+        report["matched"] += 1
+        report[kind] += 1
+        rc.update_one({"_id": row["_id"]}, {"$set": {"bounce": {"type": kind, "reason": _bounce_reason(body),
+                                                                "at": m.get("synced_at") or now,
+                                                                "message_id": m.get("gmail_message_id")},
+                                                     "updated_at": now}})
+        touched.add(row["newsletter_id"])
+        email = row["email"]
+        dead = kind == "hard" or (kind == "soft" and rc.count_documents(
+            {"email": email, "bounce.type": "soft"}) >= SOFT_BOUNCES_TO_SUPPRESS)
+        if dead:
+            try:
+                suppress(email, "bounced", source="newsletter_bounce",
+                         metadata={"newsletter_id": str(row["newsletter_id"]), "mailbox": box, "type": kind,
+                                   "reason": _bounce_reason(body)[:200]})
+                report["suppressed"] += 1
+            except Exception as e:                           # the row keeps the bounce; the next send rechecks
+                logger.error("newsletter bounce: could not suppress %s: %s", email, e)
+            # the same address queued in other newsletters must not get mail either
+            rc.update_many({"email": email, "status": "queued"},
+                           {"$set": {"status": "skipped", "reason": "bounced", "updated_at": now}})
+    ea[META].update_one({"_id": "bounces"}, {"$set": {"watermark": newest, "ran_at": now,
+                                                     "last": {k: v for k, v in report.items() if k != "paused"}}},
+                        upsert=True)
+    pct, min_sent = float(cfg.get("bounce_pause_pct") or 8), int(cfg.get("bounce_pause_min_sent") or 200)
+    for nl_id in touched:
+        nl = ea[NEWSLETTERS].find_one({"_id": nl_id})
+        if not nl or nl.get("status") != "sending":
+            continue
+        st = stats(gd, nl_id)
+        if st["sent"] >= min_sent and st["bounced_hard"] * 100.0 / st["sent"] >= pct:
+            ea[NEWSLETTERS].update_one({"_id": nl_id}, {"$set": {"status": "paused", "updated_at": now}, "$push": {
+                "history": {"at": now, "by": "system", "action": f"auto-paused: {st['bounced_hard']} of {st['sent']} "
+                            f"sent hard-bounced (over {pct:g}%); clean the list before resuming"}}})
+            report["paused"].append(str(nl_id))
+    return report
 
 
 def workspace_sender() -> Callable[..., Dict[str, Any]]:
