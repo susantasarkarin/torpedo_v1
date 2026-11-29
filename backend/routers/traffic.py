@@ -435,6 +435,36 @@ def _replace_live_link_respondent(live_link: str, sfwid: str, client_variable: s
     return rebuilt if replaced else link
 
 
+_PANEL_PLACEHOLDERS = {"{PANEL}", "[PANEL]", "[%PANEL%]", "%PANEL%", "[PANEL%]", "{PANELIST}", "[PANELIST]"}
+
+
+def _panel_signed_redirect(redirect_url: str, traffic_record: Dict[str, Any]) -> str:
+    """For SurveyFieldwork Panel members: encrypt rid (AES-256-GCM, REDIRECT_TOKEN_SECRET) and
+    add panel=, as the Panel's /api/surveys/redirect/* expects. A plain rid there is rejected
+    with "Invalid redirect token". Anyone else's URL is returned unchanged."""
+    raw_panel = traffic_record.get("panelId") or (traffic_record.get("params") or {}).get("panel") or ""
+    panel_id = str(raw_panel).strip()[:50]
+    if not panel_id or panel_id.upper() in _PANEL_PLACEHOLDERS:
+        return redirect_url
+    import base64
+    from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    parsed = urlparse(redirect_url)
+    params = parse_qs(parsed.query, keep_blank_values=True)
+    secret_hex = os.environ.get("REDIRECT_TOKEN_SECRET", "")
+    rid_val = (params.get("rid") or [""])[0]
+    if rid_val and secret_hex and len(secret_hex) == 64:
+        try:
+            nonce = os.urandom(12)
+            ct = AESGCM(bytes.fromhex(secret_hex)).encrypt(nonce, rid_val.encode(), None)
+            params["rid"] = [base64.urlsafe_b64encode(nonce + ct).decode().rstrip("=")]
+        except Exception as enc_err:
+            print(f"WARNING: rid encryption failed: {enc_err}")
+    params["panel"] = [panel_id]
+    return urlunparse(parsed._replace(query=urlencode({k: v[0] for k, v in params.items()})))
+
+
 async def _build_project_entry_link(project_doc: Dict[str, Any], rid: str) -> tuple:
     """(client live link with this RID injected, client variable used)."""
     try:
@@ -1907,6 +1937,7 @@ async def cint_callback(
                 separator = "&" if "?" in redirect_url else "?"
                 redirect_url = f"{redirect_url}{separator}id={respondent_id}"
 
+            redirect_url = _panel_signed_redirect(redirect_url, traffic_record)
             print(f"[ok] Cint COMPLETE (ASYNC): Redirecting to {redirect_url}")
             return RedirectResponse(url=redirect_url)
 
@@ -1924,6 +1955,7 @@ async def cint_callback(
             separator = "&" if "?" in redirect_url else "?"
             redirect_url = f"{redirect_url}{separator}id={respondent_id}"
 
+        redirect_url = _panel_signed_redirect(redirect_url, traffic_record)
         print(f"[ok] Cint {new_status}, redirecting to {redirect_url}")
         return RedirectResponse(url=redirect_url)
 
@@ -3129,8 +3161,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     redirect_url = _build_vendor_redirect_url(vendor_doc, ["securityRD", "terminateRD"], redirect_url, respondent_id)
                 except Exception:
                     pass
-            if panel_id:
-                redirect_url = f"{redirect_url}{'&' if '?' in redirect_url else '?'}panel={panel_id}"
+            redirect_url = _panel_signed_redirect(redirect_url, {"panelId": panel_id})
             return JSONResponse(content={
                 "allocation_success": False,
                 "allocation_error": "security_term",
@@ -3849,6 +3880,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     terminate_url = _build_vendor_redirect_url(
                         vendor_doc, ["terminateRD"], ZOHO_TERMINATE_URL, respondent_id
                     )
+                    terminate_url = _panel_signed_redirect(terminate_url, {"panelId": panel_id})
                     response_data["redirect_url"] = terminate_url
                     print(f"ðŸ”€ Terminate redirect: {terminate_url}")
                 except Exception as vex:
