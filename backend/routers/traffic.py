@@ -2235,10 +2235,16 @@ async def _handle_project_survey_callback(
         # eligible survey (security terminates and SFW blocks never do).
         if traffic_record.get("routingSessionId"):
             try:
-                fallback = survey_routing.panel_fallback_url(traffic_record, new_status)
+                step_by_step = survey_routing.panel_step_by_step(traffic_record)
+                fallback = None if step_by_step else survey_routing.panel_fallback_url(traffic_record, new_status)
                 if new_status == "COMPLETE":
                     await survey_routing.close_attempt(async_url_collection.database,
                                                        traffic_record["routingSessionId"], rid, new_status, final=True)
+                elif step_by_step:
+                    # Panel member: back to the survey wall; the next click offers the next study that fits.
+                    await survey_routing.close_attempt(async_url_collection.database,
+                                                       traffic_record["routingSessionId"], rid, new_status, final=True)
+                    print(f"[ok] Panel member {rid} {new_status} in our project -> back to the survey wall")
                 elif fallback:
                     # Panel member terminated / full in our project: straight on to CPX / Cint
                     # (the landing page again, which then skips our projects).
@@ -2982,8 +2988,9 @@ async def cpx_callback(
                 return RedirectResponse(url=f"{FRONTEND_URL}/thankyou")
         else:
             # CPX TERMINATED: Try to redirect to a random CINT survey as fallback
+            # (not Panel members: they go back to the survey wall after every survey)
             try:
-                cint_result = await get_random_cint_fallback_link(traffic_record, traffic_id)
+                cint_result = None if survey_routing.panel_step_by_step(traffic_record) else                     await get_random_cint_fallback_link(traffic_record, traffic_id)
                 if cint_result:
                     print(f"CINT fallback: Redirecting CPX-terminated user to Cint survey {cint_result['survey_id']}")
                     return RedirectResponse(url=cint_result["entry_link"])

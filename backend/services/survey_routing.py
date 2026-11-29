@@ -127,6 +127,18 @@ def panel_projects_first(params: Dict[str, Any]) -> bool:
     return str((params or {}).get("after") or "").strip().lower() != "projects"
 
 
+def panel_step_by_step(record: Dict[str, Any]) -> bool:
+    """SurveyFieldwork Panel members take one step per click (owner, 2026-11-29):
+    profile questions, then one of our Operations studies per click while any fits,
+    then CPX / Cint, and after every survey result they go back to the survey wall --
+    no automatic jump to the next study, to CPX, or from CPX to Cint.
+    PANEL_STEP_BY_STEP=false brings back the old chain."""
+    if str(os.getenv("PANEL_STEP_BY_STEP", "true")).strip().lower() in {"0", "false", "no", "off"}:
+        return False
+    pid = str(record.get("panelId") or (record.get("params") or {}).get("panel") or "").strip()
+    return bool(pid) and not pid.startswith(("[", "{", "%"))
+
+
 def panel_fallback_url(record: Dict[str, Any], outcome: str) -> Optional[str]:
     """Where a panel member goes when our project terminated them or was full: their
     landing link again with after=projects, which sends them on to CPX / Cint (one

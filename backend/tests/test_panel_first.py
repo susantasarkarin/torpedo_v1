@@ -96,7 +96,30 @@ def test_panel_member_with_no_fitting_project_goes_to_cpx(env, monkeypatch):
     assert url_col.docs[0]["status"] == "INCOMPLETE"          # not marked NOT_ROUTED
 
 
-def test_terminated_by_our_project_then_cpx(env, monkeypatch):
+def test_step_by_step_back_to_wall_after_each_study_then_cpx(env, monkeypatch):
+    """Owner, 2026-11-29: one step per click. A screen-out in our study goes back to
+    the survey wall; the next click gets the next study that fits; CPX only when
+    none is left."""
+    fits = [_project("303", routing=True, qualification=SET_UP), _project("313", routing=True, qualification=SET_UP)]
+    client, url_col, db, cpx = _member_env(env, monkeypatch, fits)
+
+    def click(rid, visitor):
+        params = {"api": "true", "vid": "2656", "cc": "US", "rid": rid, "panel": "SFW1"}
+        body = {"params": params, "clientIp": "1.2.3.4", "sfwVisitorId": visitor, "url": LANDING}
+        return client.post("/api/store", json=body, headers={"CF-IPCountry": "US"}).json()
+
+    first = click("pr-1", "visitor-p1")
+    loc = client.get("/surveyterminate", params={"rid": first["id"]}, follow_redirects=False).headers["location"]
+    assert "takesurvey" not in loc and "after=projects" not in loc      # back to the wall, not on to CPX
+    second = click("pr-2", "visitor-p2")
+    assert {first["survey_id"], second["survey_id"]} == {"303", "313"} and cpx.calls == 0
+    client.get("/surveyquotafull", params={"rid": second["id"]}, follow_redirects=False)
+    third = click("pr-3", "visitor-p3")
+    assert third["source"] == "CPX" and cpx.calls == 1                  # no study left: CPX
+
+
+def test_old_chain_when_step_by_step_is_off(env, monkeypatch):
+    monkeypatch.setenv("PANEL_STEP_BY_STEP", "false")
     fits = [_project("203", routing=True, qualification=SET_UP), _project("213", routing=True, qualification=SET_UP)]
     client, url_col, db, cpx = _member_env(env, monkeypatch, fits)
     rid = _panel_store(client)["id"]
