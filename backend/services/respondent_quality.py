@@ -177,6 +177,10 @@ def _strong_key_clauses(record: Dict[str, Any]) -> List[Dict[str, Any]]:
         clauses.append({"adTracking.fbp": fbp})
     if record.get("respondentId") and record.get("vendorId"):
         clauses.append({"respondentId": record["respondentId"], "vendorId": record["vendorId"]})
+    # SurveyFieldwork Panel member: the same person on any device or visit (2026-11-29)
+    panel_id = str(record.get("panelId") or "").strip()
+    if panel_id and not panel_id.startswith(("[", "{", "%")):
+        clauses.append({"panelId": panel_id})
     return clauses
 
 
