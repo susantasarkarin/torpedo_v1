@@ -41,6 +41,7 @@ from services.ad_tracking import (
 )
 from services import respondent_quality as sfw_quality
 from services import survey_routing
+from services import member_answers
 from services import bot_check
 from services import inapp_browser
 from services import panel_profile
@@ -2376,6 +2377,12 @@ async def routing_landing_config(request: Request):
         known_profile = bool(member)
         known_targeting = (member or {}).get("targeting") or {}
         known_answers = (member or {}).get("panelAnswers") or {}
+    remembered: dict = {}
+    if known_profile:
+        try:
+            remembered = await member_answers.recall(get_async_url_parameters_collection().database, panel_param)
+        except Exception as m_err:
+            print(f"[warn] remembered answers lookup failed: {m_err}")
     return JSONResponse(content={
         "country": country,
         # Panel members are verified, profiled people: no security question
@@ -2390,7 +2397,7 @@ async def routing_landing_config(request: Request):
         # Targeting questions (state, city, PIN, children, NCCS) only for what the
         # surveys screen on and a panel member's profile does not already hold.
         "questions": survey_routing.questions_for(projects, bank, known=known_targeting, country=country,
-                                                  known_answers=known_answers),
+                                                  known_answers=known_answers, answered=remembered),
         "paidAds": paid,
         "pii": {"required": True, "verifyText": survey_routing.VERIFY_CONSENT_TEXT,
                 "panelText": survey_routing.PANEL_CONSENT_TEXT,
@@ -3275,6 +3282,16 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         # Qualification answers (routing engine) and Paid Ads PII. Paid Ads respondents
         # must give name, email, phone and panel consent; nobody else is asked for PII.
         ad_fields["qualificationAnswers"] = survey_routing.clean_answers(data.get("qualification"))
+        # Panel members: study answers from earlier visits count (the landing page
+        # no longer asks them), and today's are remembered for next time.
+        if panel_id:
+            try:
+                _tdb = get_async_url_parameters_collection().database
+                _remembered = await member_answers.recall(_tdb, panel_id)
+                await member_answers.remember(_tdb, panel_id, ad_fields["qualificationAnswers"])
+                ad_fields["qualificationAnswers"] = {**_remembered, **ad_fields["qualificationAnswers"]}
+            except Exception as m_err:
+                print(f"[warn] remembered answers skipped for {panel_id}: {m_err}")
         entry_vendor = None
         if vendor_id:
             try:

@@ -266,14 +266,22 @@ def project_qualification(project: Optional[Dict[str, Any]], bank: Optional[Dict
     }
 
 
+def is_study_question(qid: Any) -> bool:
+    """Employment / industry library question or a question-bank / custom q_* question."""
+    return str(qid) in _LIBRARY or bool(_CUSTOM_ID.match(str(qid)))
+
+
 def questions_for(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]] = None,
                   limit: int = 16, known: Optional[Dict[str, Any]] = None, country: str = "",
-                  known_answers: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+                  known_answers: Optional[Dict[str, Any]] = None,
+                  answered: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Landing-page questions the given projects' enabled criteria need (deduplicated).
     Targeting-profile questions (state, city, PIN, children, NCCS) only for what
     `known` (a panel member's profile) does not already hold; panel questions only
-    those `known_answers` (the member's panel answers) does not."""
+    those `known_answers` (the member's panel answers) does not; study questions only
+    those `answered` (a panel member's remembered landing answers) does not."""
     out, seen, crits = [], set(), []
+    seen.update(k for k, v in (answered or {}).items() if v)
     for project in projects:
         qual = project_qualification(project, bank)
         if not qual["enabled"]:

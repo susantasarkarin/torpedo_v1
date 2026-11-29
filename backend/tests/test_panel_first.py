@@ -144,3 +144,29 @@ def test_non_members_unchanged(env, monkeypatch):
     body = {"params": {"api": "true", "vid": "5068", "cc": "US", "rid": "v-9"}, "clientIp": "1.2.3.4", "sfwVisitorId": "v9"}
     out = client.post("/api/store", json=body, headers={"CF-IPCountry": "US"}).json()
     assert out["source"] == "CPX"
+
+
+def test_member_study_answers_remembered_and_not_asked_again(env, monkeypatch):
+    """A Panel member answers a study question once (2026-11-29): later visits are
+    not asked it again, and routing still sees the remembered answer."""
+    emp = {"enabled": True, "employment": ["employed_full_time"]}
+    client, url_col, db, _ = _member_env(env, monkeypatch, [
+        _project("71", routing=True, qualification=emp), _project("72", routing=True, qualification=emp)])
+
+    def store(rid, visitor, answers):
+        params = {"api": "true", "vid": "2656", "cc": "US", "rid": rid, "panel": "SFW1"}
+        body = {"params": params, "clientIp": "1.2.3.4", "sfwVisitorId": visitor, "url": LANDING,
+                "qualification": answers}
+        return client.post("/api/store", json=body, headers={"CF-IPCountry": "US"}).json()
+
+    first = store("pr-1", "visitor-p1", {"employment": "employed_full_time"})
+    assert first["survey_id"] in {"71", "72"}
+    saved = db["panel_member_answers"].docs[0]
+    assert saved["_id"] == "SFW1" and saved["answers"]["employment"]["value"] == "employed_full_time"
+
+    second = store("pr-2", "visitor-p2", {})  # not asked this time
+    assert second["survey_id"] in {"71", "72"}  # still qualifies: the remembered answer counts
+
+    projects = [_project("71", routing=True, qualification=emp)]
+    assert [q["id"] for q in r.questions_for(projects)] == ["employment"]
+    assert r.questions_for(projects, answered={"employment": "employed_full_time"}) == []
