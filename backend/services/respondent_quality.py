@@ -180,7 +180,9 @@ def _strong_key_clauses(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     # SurveyFieldwork Panel member: the same person on any device or visit (2026-11-29)
     panel_id = str(record.get("panelId") or "").strip()
     if panel_id and not panel_id.startswith(("[", "{", "%")):
-        clauses.append({"panelId": panel_id})
+        # $type lets Mongo use the partial panel_member_log index; without it this is a
+        # full scan (2.75 s per survey on 814k records) and routing times out (2026-11-29).
+        clauses.append({"panelId": {"$eq": panel_id, "$type": "string"}})
     return clauses
 
 

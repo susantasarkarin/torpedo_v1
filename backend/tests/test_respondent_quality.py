@@ -41,6 +41,10 @@ def _matches(doc, flt):
                     return False
                 if op == "$ne" and value == arg:
                     return False
+                if op == "$eq" and value != arg:
+                    return False
+                if op == "$type" and arg == "string" and not isinstance(value, str):
+                    return False
                 if op == "$gte" and (value is _MISSING or value < arg):
                     return False
         elif value != cond:
