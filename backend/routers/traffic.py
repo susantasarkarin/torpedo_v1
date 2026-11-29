@@ -2839,7 +2839,13 @@ async def cpx_callback(
             print(f"[warn] Duplicate CPX callback: {callback_key}")
             existing_redirect = existing_callback.get("vendor_redirect_url")
             if existing_redirect:
-                return RedirectResponse(url=existing_redirect)
+                # The saved URL is from before the Panel token was added: sign it again,
+                # or the Panel rejects the member with "Invalid redirect token" (2026-11-29).
+                try:
+                    _dup_rec = await async_url_collection.find_one({"_id": ObjectId(decoded_sfwid)}, {"panelId": 1, "params": 1}) or {}
+                except Exception:
+                    _dup_rec = {}
+                return RedirectResponse(url=_panel_signed_redirect(existing_redirect, _dup_rec))
             return RedirectResponse(url=f"{FRONTEND_URL}/survey-error")
         
         # Find traffic record asynchronously
