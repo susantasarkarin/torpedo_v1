@@ -2543,6 +2543,16 @@ async def routing_landing_config(request: Request):
         known_targeting = (member or {}).get("targeting") or {}
         known_answers = (member or {}).get("panelAnswers") or {}
     remembered: dict = {}
+    if known_profile and qp.get("rid"):
+        # Drop-off report (services/start_funnel.py): this Panel start reached the question page.
+        try:
+            await get_async_url_parameters_collection().database["landing_views"].update_one(
+                {"_id": f"{str(qp.get('vid') or '')[:20]}:{str(qp.get('rid'))[:40]}"},
+                {"$setOnInsert": {"rid": str(qp.get("rid"))[:40], "vid": str(qp.get("vid") or "")[:20],
+                                  "panelId": panel_param[:50], "at": datetime.utcnow()}},
+                upsert=True)
+        except Exception as lv_err:
+            print(f"[warn] landing view not recorded: {lv_err}")
     if known_profile:
         try:
             remembered = await member_answers.recall(get_async_url_parameters_collection().database, panel_param)

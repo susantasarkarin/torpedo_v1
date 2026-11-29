@@ -1497,6 +1497,44 @@ def get_member_funnel(request: Request, country: str = "", days: int = 0, fresh:
     return _overview_cached((country, days), lambda: _build_member_funnel(country, days))
 
 
+_LANDING_INDEXED = False
+
+
+@router.get("/start-funnel")
+def get_start_funnel(request: Request, days: int = 7, country: str = ""):
+    """Drop-off per screen for Panel members' "Start survey" clicks (services/start_funnel.py):
+    Panel start clicks and before-survey profile questions, Torpedo's question page,
+    survey entry and result, joined on the respondent ID."""
+    verify_admin_session(request)
+    from services import start_funnel
+    days = max(1, min(int(days or 7), 90))
+    try:
+        panel = _sfw_get("/survey-starts", {"days": days, "country": str(country or "")[:2]})
+    except Exception as e:
+        logger.error(f"start funnel: panel starts error: {e}")
+        raise HTTPException(status_code=502, detail=f"Could not load start clicks from the panel: {e}")
+    starts = [s for s in (panel.get("starts") or []) if s.get("rid")]
+    rids = [s["rid"] for s in starts]
+    global _LANDING_INDEXED
+    if not _LANDING_INDEXED:
+        try:
+            lv = traffic_collection.database["landing_views"]
+            lv.create_index("rid")
+            lv.create_index("at", expireAfterSeconds=180 * 86400)
+            _LANDING_INDEXED = True
+        except Exception as e:
+            logger.warning(f"landing_views index: {e}")
+    landed, statuses = set(), {}
+    for i in range(0, len(rids), 2000):
+        chunk = rids[i:i + 2000]
+        for row in traffic_collection.database["landing_views"].find({"rid": {"$in": chunk}}, {"rid": 1}):
+            landed.add(row["rid"])
+        for row in traffic_collection.find({"respondentId": {"$in": chunk}, "panelId": {"$type": "string"}},
+                                           {"respondentId": 1, "status": 1}):
+            statuses.setdefault(row["respondentId"], []).append(row.get("status"))
+    return {"days": days, "country": country, **start_funnel.compute(starts, landed, statuses)}
+
+
 @router.get("/profiling/quality")
 def get_profiling_quality(request: Request):
     """Speeders, straight-liners and dropouts in profile answering (from the SFW panel)."""

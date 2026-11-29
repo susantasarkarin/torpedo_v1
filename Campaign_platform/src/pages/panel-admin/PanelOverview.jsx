@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
 import { StatTile, TileRow } from "../../components/panel-admin/ui"
+import StartFunnel from "../../components/panel-admin/StartFunnel"
 import { card, th, td, colors, countryName } from "../../components/panel-admin/tokens"
 
 const API = "/api/panel-admin"
@@ -77,6 +78,7 @@ export default function PanelOverview() {
             <Journey data={data} stages={stages} />
             <Countries countries={data.countries || []} total={data.total} />
           </div>
+          <StartFunnel />
         </div>
       )}
     </div>
