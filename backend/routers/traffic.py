@@ -930,34 +930,202 @@ _US_STATE_FIPS: Dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# India geo profiling
-# NOTE: Run check_in_qualifications.py on the VM to confirm these question IDs.
-#   The script fetches live IN survey qualifications and prints every QuestionID.
-#   Fill in _IN_STATE_QID / _IN_CITY_QID once confirmed, then populate the
-#   precode maps below with the values returned by the API.
+# India geo profiling: Cint question library, CountryLanguageID 7 (English - India),
+# fetched from /Lookup/v1/QuestionLibrary on 2026-11-29.
+#   79400 STANDARD_State_IN   "What state or union territory do you live in?"
+#   79332 STANDARD_City_IN    "What city do you live in?" (109 cities + "Rest of India")
+#   79365 STANDARD_Postal_Code_IN  PIN code (numeric open end)
+# Keys are upper case with "&" written as "AND"; aliases cover ipinfo / old names.
 # ---------------------------------------------------------------------------
-_IN_STATE_QID  = "88"   # TODO: confirm via check_in_qualifications.py
-_IN_CITY_QID   = "103"  # TODO: confirm via check_in_qualifications.py
+_IN_STATE_QID = "79400"
+_IN_CITY_QID = "79332"
+_IN_PIN_QID = "79365"
+_IN_CITY_REST = "64"   # "Rest of India": a known city that is not on the list
 
-# ipinfo.io returns full state names ("Maharashtra").  Map them to the integer
-# precode that Lucid/Cint expects for the India-state question.
-# Populate from check_in_qualifications.py output (look for QuestionID=<_IN_STATE_QID>).
 _IN_STATE_PRECODES: Dict[str, str] = {
-    # "FULL STATE NAME": "LUCID_PRECODE"
-    # Add entries from diagnostic script output, e.g.:
-    # "MAHARASHTRA": "14",
-    # "KARNATAKA": "10",
-    # "TAMIL NADU": "25",
-    # "DELHI": "6",
-    # "UTTAR PRADESH": "27",
-    # "WEST BENGAL": "29",
-    # (fill all 28+ states from API response)
+    "ANDAMAN AND NICOBAR ISLANDS": "1",
+    "ANDHRA PRADESH": "2",
+    "ARUNACHAL PRADESH": "3",
+    "ASSAM": "4",
+    "BIHAR": "5",
+    "CHANDIGARH": "6",
+    "CHHATTISGARH": "7",
+    "DADRA AND NAGAR HAVELI": "8",
+    "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "8",
+    "DAMAN AND DIU": "9",
+    "DELHI": "10",
+    "GOA": "11",
+    "GUJARAT": "12",
+    "HARYANA": "13",
+    "HIMACHAL PRADESH": "14",
+    "JAMMU AND KASHMIR": "15",
+    "JHARKHAND": "16",
+    "KARNATAKA": "17",
+    "KERALA": "18",
+    "LADAKH": "15",
+    "LAKSHADWEEP": "19",
+    "MADHYA PRADESH": "20",
+    "MAHARASHTRA": "21",
+    "MANIPUR": "22",
+    "MEGHALAYA": "23",
+    "MIZORAM": "24",
+    "NAGALAND": "25",
+    "NATIONAL CAPITAL TERRITORY OF DELHI": "10",
+    "NCT OF DELHI": "10",
+    "NEW DELHI": "10",
+    "ODISHA": "26",
+    "ORISSA": "26",
+    "PONDICHERRY": "27",
+    "PUDUCHERRY": "27",
+    "PUNJAB": "28",
+    "RAJASTHAN": "29",
+    "SIKKIM": "30",
+    "TAMIL NADU": "31",
+    "TELANGANA": "36",
+    "TRIPURA": "32",
+    "UTTAR PRADESH": "33",
+    "UTTARAKHAND": "34",
+    "UTTARANCHAL": "34",
+    "WEST BENGAL": "35",
 }
 
-# Same pattern for city (optional — lower priority than state)
 _IN_CITY_PRECODES: Dict[str, str] = {
-    # "CITY NAME": "LUCID_PRECODE"
+    "AGRA": "1",
+    "AHMEDABAD": "2",
+    "AJMER": "3",
+    "ALIGARH": "4",
+    "ALLAHABAD": "5",
+    "AMRAVATI": "6",
+    "AMRITSAR": "7",
+    "ASANSOL": "79",
+    "AURANGABAD": "8",
+    "BANGALORE": "9",
+    "BAREILLY": "10",
+    "BELAGAVI": "11",
+    "BELGAUM": "11",
+    "BENGALURU": "9",
+    "BHAVNAGAR": "12",
+    "BHILAI": "80",
+    "BHIWANDI": "81",
+    "BHOPAL": "13",
+    "BHUBANESHWAR": "82",
+    "BHUBANESWAR": "82",
+    "BIJAPUR": "83",
+    "BIKANER": "14",
+    "BILASPUR": "84",
+    "BOKARO": "85",
+    "BOMBAY": "53",
+    "CALCUTTA": "41",
+    "CALICUT": "45",
+    "CHANDIGARH": "15",
+    "CHENNAI": "16",
+    "COCHIN": "95",
+    "COIMBATORE": "17",
+    "CUTTACK": "18",
+    "DEHRADUN": "19",
+    "DELHI": "78",
+    "DHANBAD": "20",
+    "DHARWAD": "86",
+    "DURGAPUR": "87",
+    "ERNAKULAM": "95",
+    "ERODE": "21",
+    "FARIDABAD": "22",
+    "FIROZABAD": "23",
+    "GHAZIABAD": "24",
+    "GOA": "88",
+    "GORAKHPUR": "25",
+    "GULBARGA": "26",
+    "GUNTUR": "27",
+    "GURGAON": "28",
+    "GURUGRAM": "28",
+    "GUWAHATI": "89",
+    "GWALIOR": "29",
+    "HAMIRPUR": "90",
+    "HUBBALLI": "91",
+    "HUBLI": "91",
+    "HYDERABAD": "30",
+    "INDORE": "31",
+    "JABALPUR": "32",
+    "JAIPUR": "33",
+    "JALANDHAR": "34",
+    "JAMMU": "35",
+    "JAMNAGAR": "36",
+    "JAMSHEDPUR": "92",
+    "JHANSI": "37",
+    "JODHPUR": "38",
+    "KAKINADA": "93",
+    "KALABURAGI": "26",
+    "KANNUR": "39",
+    "KANPUR": "94",
+    "KOCHI": "95",
+    "KOLHAPUR": "40",
+    "KOLKATA": "41",
+    "KOLLAM": "42",
+    "KOTA": "43",
+    "KOTTAYAM": "44",
+    "KOZHIKODE": "45",
+    "KURNOOL": "46",
+    "LUCKNOW": "47",
+    "LUDHIANA": "48",
+    "MADRAS": "16",
+    "MADURAI": "49",
+    "MALAPPURAM": "50",
+    "MANGALORE": "96",
+    "MANGALURU": "96",
+    "MATHURA": "97",
+    "MEERUT": "51",
+    "MORADABAD": "52",
+    "MUMBAI": "53",
+    "MYSORE": "54",
+    "MYSURU": "54",
+    "NAGPUR": "55",
+    "NANDED": "98",
+    "NASHIK": "56",
+    "NELLORE": "57",
+    "NEW DELHI": "78",
+    "NOIDA": "99",
+    "PALAKKAD": "58",
+    "PATNA": "59",
+    "PONDICHERRY": "100",
+    "PRAYAGRAJ": "5",
+    "PUDUCHERRY": "100",
+    "PUNE": "60",
+    "PURULIA": "101",
+    "RAIPUR": "61",
+    "RAJAHMUNDRY": "102",
+    "RAJKOT": "62",
+    "RANCHI": "63",
+    "ROURKELA": "103",
+    "SALEM": "65",
+    "SANGLI": "66",
+    "SHIMLA": "104",
+    "SILIGURI": "105",
+    "SOLAPUR": "67",
+    "SRINAGAR": "68",
+    "SURAT": "69",
+    "THIRUVANANTHAPURAM": "70",
+    "THRISSUR": "71",
+    "TIRUCHIRAPPALLI": "72",
+    "TIRUPPUR": "106",
+    "TRICHY": "72",
+    "TRIVANDRUM": "70",
+    "UJJAIN": "73",
+    "VADODARA": "74",
+    "VARANASI": "75",
+    "VASAI": "107",
+    "VASAI-VIRAR": "107",
+    "VELLORE": "108",
+    "VIJAYAPURA": "83",
+    "VIJAYAWADA": "109",
+    "VIRAR": "107",
+    "VISAKHAPATNAM": "76",
+    "VIZAG": "76",
+    "WARANGAL": "77",
 }
+
+
+def _in_geo_key(name: str) -> str:
+    return re.sub(r"\s+", " ", str(name or "").upper().replace("&", " AND ")).strip()
 
 
 def _build_geo_profiling_params(
@@ -993,21 +1161,18 @@ def _build_geo_profiling_params(
             print(f"   ðŸ“ Geo profiling: US zip â†’ variable 47 = {postal[:5]}")
 
     elif cc == "IN":
-        # India state — only active once _IN_STATE_PRECODES is populated
-        if _IN_STATE_PRECODES:
-            state_precode = _IN_STATE_PRECODES.get(region)
-            if state_precode:
-                params[_IN_STATE_QID] = state_precode
-                print(f"   ðŸ“ Geo profiling: IN state {region} â†’ variable {_IN_STATE_QID} = {state_precode}")
-            else:
-                print(f"   [warn]  Geo profiling: IN state {region!r} not in _IN_STATE_PRECODES — passing without state filter")
-        # India city — only active once _IN_CITY_PRECODES is populated
-        if _IN_CITY_PRECODES and ip_city:
-            city_key = (ip_city or "").strip().upper()
-            city_precode = _IN_CITY_PRECODES.get(city_key)
-            if city_precode:
-                params[_IN_CITY_QID] = city_precode
-                print(f"   ðŸ“ Geo profiling: IN city {ip_city} â†’ variable {_IN_CITY_QID} = {city_precode}")
+        state_precode = _IN_STATE_PRECODES.get(_in_geo_key(ip_region))
+        if state_precode:
+            params[_IN_STATE_QID] = state_precode
+        elif ip_region:
+            print(f"   [warn]  Geo profiling: IN state {ip_region!r} has no Cint code")
+        if ip_city:
+            params[_IN_CITY_QID] = _IN_CITY_PRECODES.get(_in_geo_key(ip_city), _IN_CITY_REST)
+        pin = re.sub(r"\D", "", postal)
+        if len(pin) == 6:
+            params[_IN_PIN_QID] = pin
+        if params:
+            print(f"   Geo profiling: IN {ip_region}/{ip_city}/{pin or '-'} -> {params}")
 
     return params
 
@@ -3342,11 +3507,14 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
 
         # Build geo-based profile variables (US state/zip â†’ Lucid variable IDs 45/47)
         effective_country = geo_ip_country or country_code
+        # India: a Panel member's own state / city / PIN beat the IP guess (2026-11-29).
+        _tgt = ((known or {}).get("targeting") or {}) if str(effective_country or "").upper() == "IN" else {}
+        _tgt = {k: v for k, v in _tgt.items() if str(v or "").strip().lower() not in ("", "other")}  # "Other": use the IP
         geo_profiling_params = _build_geo_profiling_params(
             country_code=effective_country,
-            ip_region=ip_region,
-            ip_postal=ip_postal or zip_code,
-            ip_city=ip_city,
+            ip_region=_tgt.get("state") or ip_region,
+            ip_postal=_tgt.get("zip_code") or zip_code or ip_postal,
+            ip_city=_tgt.get("city") or ip_city,
         )
 
         # If URL cc is missing/placeholder, use trusted geolocation country for routing.

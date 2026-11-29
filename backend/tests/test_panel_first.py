@@ -170,3 +170,17 @@ def test_member_study_answers_remembered_and_not_asked_again(env, monkeypatch):
     projects = [_project("71", routing=True, qualification=emp)]
     assert [q["id"] for q in r.questions_for(projects)] == ["employment"]
     assert r.questions_for(projects, answered={"employment": "employed_full_time"}) == []
+
+
+def test_panel_member_never_enters_the_same_survey_twice(env, monkeypatch):
+    """New visit, new rid, new browser: still the same Panel member (2026-11-29)."""
+    client, url_col, db, _ = _member_env(env, monkeypatch, [_project("81", routing=True), _project("82", routing=True)])
+
+    def store(rid, visitor):
+        params = {"api": "true", "vid": "2656", "cc": "US", "rid": rid, "panel": "SFW1"}
+        body = {"params": params, "clientIp": "1.2.3.4", "sfwVisitorId": visitor, "url": LANDING}
+        return client.post("/api/store", json=body, headers={"CF-IPCountry": "US"}).json()
+
+    first = store("pr-1", "visitor-p1")["survey_id"]
+    second = store("pr-2", "visitor-p2")["survey_id"]
+    assert {first, second} == {"81", "82"}
