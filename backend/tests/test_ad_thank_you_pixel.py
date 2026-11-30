@@ -309,19 +309,20 @@ def test_landing_pixel_for_meta_ad_click(env, query):
     client, _, database = env
     resp = client.get("/api/adpixel/landing", params={"api": "false", "vid": "5725", **query})
 
-    assert resp.json() == {"pixel": {"platform": "meta", "pixel_id": PIXEL_ID}}
+    assert resp.json()["pixel"] == {"platform": "meta", "pixel_id": PIXEL_ID}
+    assert resp.json()["pixels"][0] == {"platform": "meta", "pixel_id": PIXEL_ID}  # its own platform first
     assert resp.headers["cache-control"] == "no-store"
     assert database["ad_pixel_fires"].docs == []  # landing never counts as a fire
 
 
 @pytest.mark.parametrize("query", [
-    {"api": "false", "vid": "5068", "rid": "12345"},  # vendor traffic: never tracked
+    {"api": "false", "vid": "5068", "rid": "12345"},  # vendor traffic: no ad platform of its own
     {"utm_source": "newsletter"},
     {"ttclid": "abc"},                                 # TikTok present but disabled
 ])
 def test_landing_pixel_null_for_non_ad_or_disabled(env, query):
     client, _, _ = env
-    assert client.get("/api/adpixel/landing", params=query).json() == {"pixel": None}
+    assert client.get("/api/adpixel/landing", params=query).json()["pixel"] is None
 
 
 # --- entry-side capture -----------------------------------------------------
@@ -379,7 +380,7 @@ def test_quora_by_qclid(env):
 @pytest.mark.parametrize("query", [{"qclid": "qc_abc123"}, {"utm_source": "Quora"}])
 def test_landing_pixel_for_quora_ad_click(env, query):
     client, _, _ = env
-    assert client.get("/api/adpixel/landing", params=query).json() ==         {"pixel": {"platform": "quora", "pixel_id": QUORA_PIXEL_ID}}
+    assert client.get("/api/adpixel/landing", params=query).json()["pixel"] ==         {"platform": "quora", "pixel_id": QUORA_PIXEL_ID}
 
 
 def test_quora_without_pixel_id_gets_nothing(env, monkeypatch):
@@ -407,3 +408,20 @@ def test_reddit_ad_clicks_get_the_reddit_pixel(monkeypatch):
     assert at.get_platform_config("reddit") is None
     # supplier traffic never gets a pixel
     assert not at.is_ad_platform(at.derive_traffic_source({"vid": "5068", "rid": "x"}))
+
+
+def test_all_takesurvey_traffic_gets_every_pixel_unless_switched_off(env, monkeypatch):
+    """Owner, 2026-11-30: supplier traffic on takesurvey loads Meta, Quora and Reddit too."""
+    client, _, _ = env
+    monkeypatch.delenv("TAKESURVEY_PIXELS_ALL_TRAFFIC", raising=False)
+    monkeypatch.delenv("TAKESURVEY_PIXELS_SKIP_COUNTRIES", raising=False)
+    vendor = {"api": "false", "vid": "5068", "rid": "12345", "cc": "IN"}
+    platforms = lambda q: [p["platform"] for p in client.get("/api/adpixel/landing", params=q).json()["pixels"]]
+    assert platforms(vendor) == ["meta", "quora", "reddit"]
+    assert platforms({**vendor, "rdt_cid": "x1"})[0] == "reddit"           # own ad platform first, no repeats
+    assert len(platforms({**vendor, "rdt_cid": "x1"})) == 3
+    assert platforms({**vendor, "panel": "SFW1"}) == []                     # Panel members: already ours
+    monkeypatch.setenv("TAKESURVEY_PIXELS_SKIP_COUNTRIES", "UK,GB")
+    assert platforms({**vendor, "cc": "UK"}) == [] and platforms(vendor) != []
+    monkeypatch.setenv("TAKESURVEY_PIXELS_ALL_TRAFFIC", "false")
+    assert platforms(vendor) == []

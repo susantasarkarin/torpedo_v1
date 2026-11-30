@@ -32,6 +32,7 @@ from database import (
     COL_CUSTOMERS,
 )
 from services.ad_tracking import (
+    AD_PLATFORMS,
     RID_PATTERN,
     claim_pixel_fire,
     derive_traffic_source,
@@ -2676,14 +2677,29 @@ async def routing_update_question(question_id: str, body: Dict[str, Any] = Body(
 @router.get("/api/adpixel/landing")
 async def ad_pixel_landing(request: Request):
     """
-    Landing page (/takesurvey) for an ad click: which platform's base pixel to
-    load for a PageView. Derived from the visit's own query params (utm_source /
-    fbclid / qclid / gclid / ttclid); non-ad visits get null so vendor traffic is never
-    tracked. Fires nothing itself and writes nothing.
+    Landing page (/takesurvey): which ad pixels to load for a page visit.
+      pixel   the visit's own ad platform (utm_source / fbclid / qclid / rdt_cid / ...), or null
+      pixels  every pixel to load: the ad platform's, plus -- owner, 2026-11-30 -- every
+              enabled platform's for all other takesurvey traffic (supplier traffic too),
+              so it can be retargeted. TAKESURVEY_PIXELS_ALL_TRAFFIC=false turns that off;
+              TAKESURVEY_PIXELS_SKIP_COUNTRIES (e.g. "UK,GB") skips countries. Panel
+              members are never added (they are ours already).
+    Fires nothing itself and writes nothing.
     """
-    source = derive_traffic_source(dict(request.query_params))
+    qp = dict(request.query_params)
+    source = derive_traffic_source(qp)
     config = get_platform_config(source) if is_ad_platform(source) else None
-    return JSONResponse(content={"pixel": config}, headers={"Cache-Control": "no-store"})
+    pixels = [config] if config else []
+    country = str(qp.get("cc") or "").strip().upper()
+    skip = {c.strip().upper() for c in os.getenv("TAKESURVEY_PIXELS_SKIP_COUNTRIES", "").split(",") if c.strip()}
+    all_traffic = str(os.getenv("TAKESURVEY_PIXELS_ALL_TRAFFIC", "true")).strip().lower() not in {"0", "false", "no", "off"}
+    panel_member = bool(str(qp.get("panel") or "").strip()) and not str(qp.get("panel")).startswith(("[", "{", "%"))
+    if all_traffic and not panel_member and country not in skip:
+        for platform in AD_PLATFORMS:
+            extra = get_platform_config(platform)
+            if extra and all(p["platform"] != platform for p in pixels):
+                pixels.append(extra)
+    return JSONResponse(content={"pixel": config, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/adpixel")

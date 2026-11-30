@@ -429,14 +429,13 @@ export default function TrafficFlowParser() {
       })
       .catch(() => {}); // no config = today's form (DOB + gender only)
 
-    // Ad clicks: load the platform's base pixel (PageView) so the ad platform
-    // sees the visit and sets its first-party cookie (_fbp) before /api/store.
-    if (parsedParams.fbclid || parsedParams.gclid || parsedParams.ttclid || parsedParams.utm_source) {
-      publicFetch(`/api/adpixel/landing${window.location.search}`, { cache: "no-store" })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => fireLandingPixel(data?.pixel))
-        .catch(() => {}); // never block the survey on a tracking failure
-    }
+    // Ad pixels (page visit): the backend decides which -- the visit's own ad platform,
+    // plus every platform for other takesurvey traffic (owner, 2026-11-30; switchable
+    // on the server). Loaded before /api/store so Meta's _fbp cookie is set in time.
+    publicFetch(`/api/adpixel/landing${window.location.search}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => (data?.pixels || (data?.pixel ? [data.pixel] : [])).forEach((p) => fireLandingPixel(p)))
+      .catch(() => {}); // never block the survey on a tracking failure
 
     // ZERO-DELAY OPTIMIZATION: Prefetch IP + fingerprint IN PARALLEL on page load
     // This eliminates the 3-9 second delay when user clicks PROCEED
