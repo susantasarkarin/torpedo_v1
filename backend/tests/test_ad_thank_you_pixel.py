@@ -393,3 +393,17 @@ def test_quora_without_pixel_id_gets_nothing(env, monkeypatch):
 def test_entry_capture_quora():
     fields = extract_ad_tracking({"utm_source": "quora", "qclid": "qc_1"}, {}, {})
     assert fields["traffic_source"] == "quora" and fields["adTracking"]["qclid"] == "qc_1"
+
+
+def test_reddit_ad_clicks_get_the_reddit_pixel(monkeypatch):
+    """Reddit (2026-11-30): rdt_cid or utm_source=reddit/reditt marks a Reddit ad click."""
+    from services import ad_tracking as at
+    monkeypatch.delenv("REDDIT_PIXEL_ID", raising=False)
+    monkeypatch.delenv("REDDIT_PIXEL_ENABLED", raising=False)
+    assert at.derive_traffic_source({"rdt_cid": "abc123"}) == "reddit"
+    assert at.derive_traffic_source({"utm_source": "reditt"}) == "reddit"
+    assert at.get_platform_config("reddit") == {"platform": "reddit", "pixel_id": "a2_k24tyf2yclpn"}
+    monkeypatch.setenv("REDDIT_PIXEL_ENABLED", "false")
+    assert at.get_platform_config("reddit") is None
+    # supplier traffic never gets a pixel
+    assert not at.is_ad_platform(at.derive_traffic_source({"vid": "5068", "rid": "x"}))

@@ -1,7 +1,7 @@
 """
 Ad-platform attribution and the respondent thank-you page.
 
-Flow: Ad (Meta, Quora; Google/TikTok later) -> landing page (/api/store creates the
+Flow: Ad (Meta, Quora, Reddit; Google/TikTok later) -> landing page (/api/store creates the
 traffic record, whose ObjectId is the RID) -> client survey -> /surveycomplete.
 
 Entry side:  extract_ad_tracking() turns the landing URL params + Meta cookies
@@ -38,6 +38,14 @@ AD_PLATFORMS: Dict[str, Dict[str, Any]] = {
         "id_env": "QUORA_PIXEL_ID",
         "id_pattern": r"^[A-Fa-f0-9]{32}$",
     },
+    # Reddit Ads (2026-11-30): same pixel as the Panel; REDDIT_PIXEL_ID overrides the default.
+    "reddit": {
+        "enabled_env": "REDDIT_PIXEL_ENABLED",
+        "enabled_default": True,
+        "id_env": "REDDIT_PIXEL_ID",
+        "id_default": "a2_k24tyf2yclpn",
+        "id_pattern": r"^[a-z][0-9]_[a-z0-9]{6,30}$",
+    },
     "google_ads": {
         "enabled_env": "GOOGLE_ADS_ENABLED",
         "enabled_default": False,
@@ -59,9 +67,10 @@ _UTM_SOURCE_ALIASES = {
     "google": "google_ads", "google_ads": "google_ads", "googleads": "google_ads", "adwords": "google_ads",
     "tiktok": "tiktok", "tiktok_ads": "tiktok",
     "quora": "quora", "quora_ads": "quora",
+    "reddit": "reddit", "reddit_ads": "reddit", "reditt": "reddit",  # "reditt": the Panel ad links' spelling
 }
 # Click IDs identify the platform even when UTMs are missing.
-_CLICK_ID_SOURCES = (("fbclid", "meta"), ("qclid", "quora"), ("gclid", "google_ads"), ("ttclid", "tiktok"))
+_CLICK_ID_SOURCES = (("fbclid", "meta"), ("qclid", "quora"), ("rdt_cid", "reddit"), ("gclid", "google_ads"), ("ttclid", "tiktok"))
 
 # Raw ids (campaign_id/adset_id/ad_id) and the human-readable names Meta can
 # fill in ({{campaign.name}}, {{adset.name}}, {{ad.name}}, {{site_source_name}}).
@@ -84,7 +93,7 @@ def get_platform_config(platform: str) -> Optional[Dict[str, Any]]:
         return None
     raw_enabled = os.getenv(spec["enabled_env"])
     enabled = _truthy(raw_enabled) if raw_enabled is not None else spec["enabled_default"]
-    pixel_id = (os.getenv(spec["id_env"]) or "").strip()
+    pixel_id = (os.getenv(spec["id_env"]) or spec.get("id_default") or "").strip()
     if not enabled or not pixel_id or not re.match(spec["id_pattern"], pixel_id):
         return None
     return {"platform": platform, "pixel_id": pixel_id}

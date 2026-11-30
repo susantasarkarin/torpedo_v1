@@ -36,6 +36,19 @@ function initQuoraPixel(pixelId) {
   return true;
 }
 
+function initRedditPixel(pixelId) {
+  if (!/^[a-z][0-9]_[a-z0-9]{6,30}$/.test(String(pixelId))) return false;
+
+  /* Reddit Pixel base code */
+  !function(w,d){if(!w.rdt){var p=w.rdt=function(){p.sendEvent?p.sendEvent.apply(p,arguments):p.callQueue.push(arguments)};
+  p.callQueue=[];var t=d.createElement("script");t.src="https://www.redditstatic.com/ads/pixel.js";t.async=!0;
+  var s=d.getElementsByTagName("script")[0];s.parentNode.insertBefore(t,s)}}(window,document);
+
+  window.rdt("init", String(pixelId));
+  window.rdt("track", "PageVisit");
+  return true;
+}
+
 const PIXEL_LOADERS = {
   meta: {
     landing: ({ pixel_id }) => initMetaPixel(pixel_id),
@@ -51,6 +64,15 @@ const PIXEL_LOADERS = {
     complete: ({ pixel_id }) => {
       if (!initQuoraPixel(pixel_id)) return;
       window.qp("track", "CompleteRegistration");
+    },
+  },
+  reddit: {
+    landing: ({ pixel_id }) => initRedditPixel(pixel_id),
+    // A survey complete is a Reddit custom event, so it never mixes with the Panel's SignUp / Lead.
+    complete: ({ pixel_id, survey_id, event_id }) => {
+      if (!initRedditPixel(pixel_id)) return;
+      window.rdt("track", "Custom", { customEventName: "SurveyComplete", conversionId: String(event_id), itemCount: 1,
+        products: [{ id: String(survey_id), name: "Survey", category: "Survey" }] });
     },
   },
   // google_ads: { landing: ..., complete: ... },
