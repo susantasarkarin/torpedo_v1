@@ -571,9 +571,10 @@ def _survey_metrics(surveys: List[Dict[str, Any]], cutoff: datetime) -> Dict[str
     return out
 
 
-def _survey_row(survey: Dict[str, Any], m: Dict[str, Any]) -> Dict[str, Any]:
+def _survey_row(survey: Dict[str, Any], m: Dict[str, Any], open_links: Optional[int] = None) -> Dict[str, Any]:
     number = survey.get("surveyNumber")
     return {
+        "openLinks": open_links,
         "id": str(survey["_id"]),
         "surveyName": survey.get("surveyName"),
         "surveyNo": number,
@@ -651,6 +652,12 @@ def _suppliers_by_survey(survey_ids: List[str]) -> Dict[str, List[Dict[str, Any]
     for sid in out:
         out[sid].sort(key=lambda r: (r.get("createdAt") or datetime.min, str(r["_id"])))
     return out
+
+
+def _open_links(rows: List[Dict[str, Any]], legacy: Dict[str, Dict[str, Any]]) -> int:
+    """How many of these supplier rows can take traffic now (effective status live).
+    A survey shown Live with 0 here receives nobody: routing reads only the link status."""
+    return sum(1 for r in rows if _effective_status(r, legacy.get(str(r.get("legacyProjectId")))) == "live")
 
 
 def _active_suppliers(survey_id: str) -> List[Dict[str, Any]]:
@@ -764,6 +771,7 @@ def _project_rows(projects: List[Dict[str, Any]], username: str, cutoff: datetim
     all_sids = [str(s["_id"]) for v in surveys_by_parent.values() for s in v]
     sups = _suppliers_by_survey(all_sids)
     grouped = _read_grouped([r for sid in all_sids for r in sups.get(sid, [])])
+    legacy = _legacy_docs([r.get("legacyProjectId") for sid in all_sids for r in sups.get(sid, [])])
     rows = []
     for p in projects:
         pid = str(p["_id"])
@@ -780,6 +788,7 @@ def _project_rows(projects: List[Dict[str, Any]], username: str, cutoff: datetim
             "status": p.get("status"),
             "isFavorite": username in (p.get("favoriteBy") or []),
             "surveyCount": len(surveys),
+            "openLinks": _open_links(member, legacy),
             "completes": m["completes"],
             "target": sum(int(s.get("targetN") or 0) for s in surveys),
             "ir": m["ir"],
@@ -1249,7 +1258,10 @@ def list_project_surveys(
     pid = str(project["_id"])
     survey_docs = _surveys_of([pid]).get(pid, [])
     metrics = _survey_metrics(survey_docs, cutoff)
-    rows = [_survey_row(s, metrics[str(s["_id"])]) for s in survey_docs]
+    sups = _suppliers_by_survey([str(s["_id"]) for s in survey_docs])
+    legacy = _legacy_docs([r.get("legacyProjectId") for rows_ in sups.values() for r in rows_])
+    rows = [_survey_row(s, metrics[str(s["_id"])], _open_links(sups.get(str(s["_id"]), []), legacy))
+            for s in survey_docs]
 
     counts = {"all": len(rows)}
     for s in SURVEY_STATUSES:

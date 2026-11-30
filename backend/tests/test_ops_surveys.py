@@ -926,3 +926,22 @@ def test_projects_newest_first_breaks_import_ties_by_number(env):
         db[ops.COL_OPS_PROJECTS].update_one({"_id": ObjectId(i)}, {"$set": {"createdAt": same}})
     r = c.get("/api/ops/projects", params={"sort": "createdAt", "order": "desc"})
     assert [i["projectNumber"] for i in r.json()["items"]] == ["P003", "P002", "P001"]
+
+
+def test_open_links_counts_only_links_that_take_traffic(env):
+    """A link paused outside Ops (legacy projectStatus) leaves the survey 'live' but with 0 open links."""
+    c, db = env["client"], env["db"]
+    _seed_vendor(db, "101", "Vendor One")
+    pid = _project(c)
+    sid = _survey(c, pid)["id"]
+    sup = _link(c, db, sid, "101", "L1")
+    c.post(f"/api/ops/surveys/{sid}/status", json={"status": "live"})
+
+    def counts():
+        s = c.get(f"/api/ops/projects/{pid}/surveys").json()["items"][0]
+        p = c.get("/api/ops/projects").json()["items"][0]
+        return s["status"], s["openLinks"], p["openLinks"]
+
+    assert counts() == ("live", 1, 1)
+    db["projects"].update_one({"_id": ObjectId(sup["legacyProjectId"])}, {"$set": {"projectStatus": "pause"}})
+    assert counts() == ("live", 0, 0)

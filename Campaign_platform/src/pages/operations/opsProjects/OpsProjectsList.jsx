@@ -447,7 +447,7 @@ export default function OpsProjectsList() {
                       <td className="ops-td ops-td--num"><Metric value={p.ir} format={fmtPct} /></td>
                       <td className="ops-td ops-td--num"><Metric value={p.conversion} format={fmtPct} /></td>
                       <td className="ops-td ops-td--num"><Metric value={p.loi} format={fmtLoi} /></td>
-                      <td className="ops-td"><StatusBadge status={p.status} /></td>
+                      <td className="ops-td"><StatusBadge status={p.status} openLinks={p.openLinks} /></td>
                       <td className="ops-td">
                         <RfqChip project={p} onReview={() => setRfqTarget(p)} />
                       </td>

@@ -21,9 +21,20 @@ export function Metric({ value, format = (v) => v, className = "" }) {
   return <span className={className}>{text}</span>;
 }
 
-export function StatusBadge({ status }) {
+export function StatusBadge({ status, openLinks }) {
   const label = STATUS_LABELS[status] || status || "—";
-  return <span className={`ops-badge ops-badge--${status || "unknown"}`}>{label}</span>;
+  // Live, but every supplier link is paused or closed: routing sends nobody here.
+  const noLinks = status === "live" && openLinks === 0;
+  return (
+    <span className="ops-status">
+      <span className={`ops-badge ops-badge--${status || "unknown"}`}>{label}</span>
+      {noLinks && (
+        <span className="ops-badge ops-badge--warn" title="All supplier links are paused or closed, so no respondents can enter. Open a link on the Sources page.">
+          No open links
+        </span>
+      )}
+    </span>
+  );
 }
 
 // Pagination footer. `total` is the server total; page is 1-based.

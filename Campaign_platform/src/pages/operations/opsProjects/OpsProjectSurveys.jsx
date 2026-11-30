@@ -368,7 +368,7 @@ export default function OpsProjectSurveys() {
                         </Link>
                       </td>
                       <td className="ops-td">{s.surveyNo ?? "—"}</td>
-                      <td className="ops-td"><StatusBadge status={s.status} /></td>
+                      <td className="ops-td"><StatusBadge status={s.status} openLinks={s.openLinks} /></td>
                       {METRIC_COLUMNS.map((col) => (
                         <td key={col.key} className="ops-td ops-td--num">
                           <Metric
