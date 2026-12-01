@@ -378,8 +378,11 @@ def calculate_velocity_metrics(date_filter: Dict) -> List[VelocityKPI]:
     """Calculate all velocity KPIs"""
     velocities = []
     
-    # Time to First Contact (hours)
-    # Compare leads_raw.created_at to first email_thread date
+    # Time to First Contact (hours): lead record created -> first email WE
+    # sent after that. It used to take email_threads[0] whatever its
+    # direction or date; every lead with threads is a Gmail reply whose
+    # conversation predates the record, so the KPI read -20,363 h
+    # (2026-12-01). Leads with no sent mail after creation are left out.
     pipeline = [
         {"$match": {
             **date_filter,
@@ -387,12 +390,20 @@ def calculate_velocity_metrics(date_filter: Dict) -> List[VelocityKPI]:
         }},
         {"$project": {
             "created_at": 1,
-            "first_email": {"$arrayElemAt": ["$email_threads", 0]}
+            "first_sent": {"$min": {"$map": {
+                "input": {"$filter": {"input": "$email_threads", "as": "m", "cond": {"$and": [
+                    {"$eq": ["$$m.direction", "sent"]},
+                    {"$eq": [{"$type": "$$m.date"}, "date"]},
+                    {"$eq": [{"$type": "$created_at"}, "date"]},
+                    {"$gte": ["$$m.date", "$created_at"]},
+                ]}}},
+                "as": "m", "in": "$$m.date"}}},
         }},
+        {"$match": {"first_sent": {"$ne": None}}},
         {"$project": {
             "hours_to_contact": {
                 "$divide": [
-                    {"$subtract": ["$first_email.date", "$created_at"]},
+                    {"$subtract": ["$first_sent", "$created_at"]},
                     3600000  # ms to hours
                 ]
             }
