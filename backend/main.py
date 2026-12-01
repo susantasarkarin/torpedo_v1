@@ -247,6 +247,22 @@ from auth_guard import AuthGuard
 app.add_middleware(AuthGuard)
 
 
+# Cloudflare's cache-everything rule on this host stores any response that has
+# no Cache-Control for 4 hours and serves it to everyone (2026-12-01: admin
+# /api/rfq and /sales/accounts answers fetched once without a login kept being
+# served after the login fix; /cpx/redirect 404s and the Panel's vendor lookup
+# were cached too). API answers are per-request data: no-store unless a route
+# sets its own Cache-Control. Static files are served by nginx, not here.
+class NoStoreByDefault(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        if "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store, private"
+        return response
+
+app.add_middleware(NoStoreByDefault)
+
+
 # ----------------------------
 # Root Health Check
 # ----------------------------
