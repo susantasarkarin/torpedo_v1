@@ -2804,20 +2804,77 @@ async def create_manual_contact(data: dict = Body(...)):
     a different collection from the one it lists (leads_enriched), so a new
     contact never appeared and edits/deletes of listed ones failed.
     """
-    from leads.canonical_ingestion import ingest_lead
-
     stage = data.pop("stage", None) or "discovery_call"
     if not (data.get("email") or "").strip():
         raise HTTPException(status_code=400, detail="Email is required")
+    out = await _add_manual_contact(data, stage, "contacts_page")
+    if out.get("error"):
+        raise HTTPException(status_code=400, detail=f"Contact not added: {out['error']}")
+    return {"success": True, **out}
+
+
+_CONTACT_IMPORT_STAGES = {"discovery_call", "presentation", "rfq_pricing", "negotiation", "won",
+                          "lost", "onboarding", "project_execution", "payment", "retention"}
+_CONTACT_IMPORT_MAX = 2000
+
+
+async def _add_manual_contact(data: dict, stage: str, source_detail: str) -> dict:
+    """One hand-entered or imported contact into leads_enriched at a pipeline
+    stage: ingest_lead (dedupe by email, leads_raw, leads_enriched), then the
+    stage through update_lead_by_id_endpoint (links or creates the Sales
+    Account). cold_outreach_blocked: never a cold-outreach target.
+    Returns {"action", "contact", "account_created"} or {"error"}."""
+    from leads.canonical_ingestion import ingest_lead
+
     payload = {**data, "cold_outreach_blocked": True}
-    res = await asyncio.to_thread(ingest_lead, payload, "manual", "contacts_page", True)
+    res = await asyncio.to_thread(ingest_lead, payload, "manual", source_detail, True)
     if not res.get("success") or not res.get("lead_id"):
-        reason = res.get("error") or res.get("action") or "not saved"
-        raise HTTPException(status_code=400, detail=f"Contact not added: {reason}")
-    extra = {k: v for k, v in data.items() if v not in (None, "") and k not in ("email",)}
+        return {"error": res.get("error") or res.get("action") or "not saved"}
+    extra = {k: v for k, v in data.items() if v not in (None, "") and k != "email"}
     out = await update_lead_by_id_endpoint(res["lead_id"], {**extra, "stage": stage, "cold_outreach_blocked": True})
-    return {"success": True, "action": res.get("action"), "contact": out.get("lead"),
-            "account_created": out.get("account_created")}
+    return {"action": res.get("action"), "contact": out.get("lead"), "account_created": out.get("account_created")}
+
+
+@router.post("/import/contacts")
+async def import_contacts(data: dict = Body(...)):
+    """
+    POST /leads/import/contacts  {"contacts": [{email, first_name, ...}], "stage": "discovery_call"}
+    Sales > Contacts > Import. Each row goes in like a hand-added contact, so
+    imported people appear on the Contacts page. It used to POST to
+    /upload-csv/ (email_automation.contacts lists), which the page never shows.
+    """
+    rows = data.get("contacts") or []
+    stage = data.get("stage") or "discovery_call"
+    if stage not in _CONTACT_IMPORT_STAGES:
+        raise HTTPException(status_code=400, detail=f"Unknown contact stage: {stage}")
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="No contacts to import")
+    if len(rows) > _CONTACT_IMPORT_MAX:
+        raise HTTPException(status_code=400, detail=f"At most {_CONTACT_IMPORT_MAX} contacts per import; split the file")
+    counts = {"inserted": 0, "updated": 0, "skipped": 0, "failed": 0, "accounts_created": 0}
+    errors = []
+    for i, row in enumerate(rows, start=1):
+        row = {k: (v.strip() if isinstance(v, str) else v) for k, v in (row or {}).items() if k != "stage"}
+        if not row.get("email"):
+            counts["skipped"] += 1
+            errors.append({"row": i, "error": "no email"})
+            continue
+        try:
+            out = await _add_manual_contact(row, stage, "contacts_import")
+        except Exception as e:  # one bad row must not stop the file
+            logger.warning("contacts import row %s failed: %s", i, e)
+            out = {"error": str(e)[:200]}
+        if out.get("error"):
+            counts["skipped" if out["error"] in ("unknown_company", "duplicate", "skipped") else "failed"] += 1
+            errors.append({"row": i, "email": row.get("email"), "error": out["error"]})
+            continue
+        counts["inserted" if out.get("action") == "inserted" else "updated"] += 1
+        if out.get("account_created"):
+            counts["accounts_created"] += 1
+    done = counts["inserted"] + counts["updated"]
+    return {"success": True, **counts, "total": len(rows), "errors": errors[:200],
+            "message": f"{done} of {len(rows)} contacts imported ({counts['inserted']} new, "
+                       f"{counts['updated']} already known), {counts['skipped'] + counts['failed']} not imported"}
 
 
 @router.put("/{lead_id}")

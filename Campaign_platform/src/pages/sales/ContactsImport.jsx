@@ -1,8 +1,29 @@
-import { useState, useRef, useEffect } from "react"
+import { useState, useRef } from "react"
 import { useNavigate } from "react-router-dom"
 import Papa from "papaparse"
 import { API_BASE_URL } from "../../config"
 import { authFetch } from "../../utils/api"
+import { getContactStages } from "../../utils/salesPipeline"
+
+// CSV field -> leads_enriched field. Imported contacts go to the same records
+// Sales > Contacts lists (POST /leads/import/contacts); they used to go to the
+// old contact lists (/upload-csv/), which that page never shows.
+const LEAD_FIELD = {
+  email: "email", firstName: "first_name", lastName: "last_name", name: "name", phone: "phone",
+  company: "company_name", title: "title", address: "address", city: "city", state: "state",
+  country: "country", postalCode: "postal_code", notes: "notes", tags: "tags", source: "import_source",
+}
+const toLeadRow = (contact) => {
+  const out = {}
+  for (const [k, v] of Object.entries(contact)) {
+    const val = typeof v === "string" ? v.trim() : v
+    if (val !== "" && val != null) out[LEAD_FIELD[k] || k] = val
+  }
+  const loc = [out.city, out.state, out.country].filter(Boolean).join(", ")
+  if (loc && !out.location) out.location = loc
+  if (typeof out.tags === "string") out.tags = out.tags.split(/[,;|]/).map((t) => t.trim()).filter(Boolean)
+  return out
+}
 
 // Database fields for contacts
 const DB_FIELDS = [
@@ -74,28 +95,11 @@ function ContactsImport() {
   const [csvData, setCsvData] = useState([])
   const [csvColumns, setCsvColumns] = useState([])
   const [columnMapping, setColumnMapping] = useState({})
-  const [selectedList, setSelectedList] = useState("")
-  const [lists, setLists] = useState([])
+  const contactStages = getContactStages()
+  const [stage, setStage] = useState("discovery_call")
   const [importing, setImporting] = useState(false)
   const [importResult, setImportResult] = useState(null)
   const [error, setError] = useState("")
-
-  // Fetch available lists on mount
-  useEffect(() => {
-    fetchLists()
-  }, [])
-
-  const fetchLists = async () => {
-    try {
-      const res = await authFetch(`${API_BASE_URL}/lists/`)
-      if (res.ok) {
-        const data = await res.json()
-        setLists(data)
-      }
-    } catch (err) {
-      console.error("Failed to fetch lists:", err)
-    }
-  }
 
   const handleFileSelect = (e) => {
     const selectedFile = e.target.files[0]
@@ -166,20 +170,13 @@ function ContactsImport() {
       return
     }
     
-    if (!selectedList) {
-      setError("Please select a list to import contacts into")
-      return
-    }
-    
     setImporting(true)
     setError("")
     
     try {
       // Transform data using mapping
       const transformedContacts = csvData.map((row) => {
-        const contact = {
-          listId: selectedList,
-        }
+        const contact = {}
         
         DB_FIELDS.forEach((field) => {
           const csvCol = columnMapping[field.key]
@@ -188,14 +185,14 @@ function ContactsImport() {
           }
         })
         
-        return contact
-      })
+        return toLeadRow(contact)
+      }).filter((c) => c.email)
       
       // Send to backend
-      const res = await authFetch(`${API_BASE_URL}/upload-csv/`, {
+      const res = await authFetch(`${API_BASE_URL}/leads/import/contacts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contacts: transformedContacts }),
+        body: JSON.stringify({ contacts: transformedContacts, stage }),
       })
       
       if (!res.ok) {
@@ -243,7 +240,7 @@ function ContactsImport() {
           Back to Contacts
         </button>
         <h1 className="text-2xl font-bold text-gray-900 cx-page-title">Import Contacts</h1>
-        <p className="text-gray-600 mt-1">Upload a CSV file to import contacts into your lists</p>
+        <p className="text-gray-600 mt-1">Upload a CSV file; each person becomes a Sales contact at the stage you choose (never cold-emailed)</p>
       </div>
 
       {/* Progress Steps */}
@@ -386,21 +383,21 @@ function ContactsImport() {
             </div>
           </div>
 
-          {/* Select List */}
+          {/* Pipeline stage */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-            <h3 className="font-medium text-gray-900 mb-4">Select Target List</h3>
+            <h3 className="font-medium text-gray-900 mb-4">Pipeline stage for these contacts</h3>
             <select
-              value={selectedList}
-              onChange={(e) => setSelectedList(e.target.value)}
+              value={stage}
+              onChange={(e) => setStage(e.target.value)}
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cogentix-orange-500 focus:border-cogentix-orange-500"
             >
-              <option value="">-- Select a list --</option>
-              {lists.map((list) => (
-                <option key={list._id} value={list._id}>
-                  {list.name}
-                </option>
+              {contactStages.map((s) => (
+                <option key={s.id} value={s.id}>{s.icon} {s.label}</option>
               ))}
             </select>
+            <p className="text-sm text-gray-500 mt-2">
+              People already in the database are updated, not duplicated. Each company gets a Sales Account if it has none.
+            </p>
           </div>
 
           {/* Column Mapping */}
@@ -514,7 +511,7 @@ function ContactsImport() {
             </button>
             <button
               onClick={handleImport}
-              disabled={importing || !columnMapping.email || !selectedList}
+              disabled={importing || !columnMapping.email}
               className="px-6 py-2 bg-cogentix-orange-600 text-white rounded-lg hover:bg-cogentix-orange-700 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center gap-2"
             >
               {importing ? (
@@ -560,6 +557,14 @@ function ContactsImport() {
           </div>
           <h2 className="text-xl font-semibold text-gray-900 mb-2">Import Complete!</h2>
           <p className="text-gray-600 mb-6">{importResult.message}</p>
+          {importResult.errors?.length > 0 && (
+            <div className="text-left max-h-48 overflow-auto mb-6 border border-gray-200 rounded-lg p-3 text-sm text-gray-600">
+              <div className="font-medium text-gray-800 mb-1">Not imported</div>
+              {importResult.errors.map((e) => (
+                <div key={e.row}>Row {e.row}{e.email ? ` (${e.email})` : ""}: {e.error}</div>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-4">
             <button
@@ -570,7 +575,6 @@ function ContactsImport() {
                 setCsvColumns([])
                 setColumnMapping({})
                 setImportResult(null)
-                setSelectedList("")
               }}
               className="px-6 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50"
             >
