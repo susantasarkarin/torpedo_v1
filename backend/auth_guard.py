@@ -53,11 +53,23 @@ READ_PROTECTED_PREFIXES = (
     "/cold-outreach", "/sales-outreach", "/campaigns",
 )
 
-# Reads under READ_PROTECTED_PREFIXES that a server calls without a login.
-# The Panel (surveyService.getPanelVendorConfig) looks up its own vendor ID with
-# GET /api/vendors?search=... and no credentials; it returns the panel vendor
-# list only (names, redirect links), not /vendors/unified with billing data.
-READ_PUBLIC = [re.compile(p) for p in (r"^/vendors/?$",)]
+# Reads a server makes with the shared internal key instead of an admin login:
+# the Panel (surveyService.getPanelVendorConfig) looks up its own vendor ID
+# with GET /api/vendors?search=... and X-Internal-Key (SFW_INTERNAL_KEY, the
+# key the Panel already sends to /api/panel-admin/respondents/*). This list
+# was open to anyone until 2026-12-01.
+INTERNAL_KEY_READS = [re.compile(p) for p in (r"^/vendors/?$",)]
+
+
+def has_internal_key(request) -> bool:
+    import hmac
+    key = os.getenv("SFW_INTERNAL_KEY", "")
+    sent = request.headers.get("x-internal-key", "")
+    return bool(key and sent and hmac.compare_digest(sent, key))
+
+
+def internal_key_allowed(method: str, path: str) -> bool:
+    return method in READING and any(p.search(f) for f in _forms(path) for p in INTERNAL_KEY_READS)
 
 # Endpoints that must work without an admin login: respondents, panel members
 # (their own auth), vendors/clients/platforms calling back, mail links,
@@ -117,15 +129,15 @@ def needs_login(method: str, path: str) -> bool:
         return False
     if method in MUTATING:
         return True
-    if method not in READING or any(p.search(f) for f in _forms(path) for p in READ_PUBLIC):
-        return False
-    return is_read_protected(path)
+    return method in READING and is_read_protected(path)
 
 
 class AuthGuard(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if (os.getenv("AUTH_GUARD_OFF", "").lower() == "true"
                 or not needs_login(request.method, request.url.path)):
+            return await call_next(request)
+        if internal_key_allowed(request.method, request.url.path) and has_internal_key(request):
             return await call_next(request)
         from session_state import verify_session
         try:

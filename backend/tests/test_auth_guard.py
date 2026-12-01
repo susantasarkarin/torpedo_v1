@@ -63,7 +63,6 @@ def test_admin_reads_need_login(client, path):
 @pytest.mark.parametrize("path", [
     "/api/cold-outreach/track/open/abc", "/api/cold-outreach/track/click/abc",
     "/api/cold-outreach/unsubscribe/tok", "/campaigns/unsubscribe/c1/r1",
-    "/api/vendors", "/api/vendors/",            # the Panel's vendor-ID lookup (no login)
     "/salesforce", "/cpx/redirect", "/panel/surveys", "/",
 ])
 def test_public_and_unrelated_reads_stay_open(client, path):
@@ -98,3 +97,18 @@ def test_full_enforce_and_emergency_off(client, monkeypatch):
 def test_panel_admin_is_not_mistaken_for_public_panel(client, monkeypatch):
     assert not auth_guard.is_public("/panel-admin/redemptions/1/hold")
     assert auth_guard.is_public("/api/panel/profile")
+
+
+def test_panel_vendor_lookup_needs_internal_key(client, monkeypatch):
+    monkeypatch.setenv("SFW_INTERNAL_KEY", "k-123")
+    for path in ("/api/vendors", "/api/vendors/"):
+        assert client.get(path).status_code == 401                                   # anyone
+        assert client.get(path, headers={"X-Internal-Key": "wrong"}).status_code == 401
+        assert client.get(path, headers={"X-Internal-Key": "k-123"}).status_code == 200   # the Panel
+        assert client.get(path, headers={"Authorization": "good-token"}).status_code == 200  # admin page
+    # the key opens only that list
+    assert client.get("/api/vendors/unified", headers={"X-Internal-Key": "k-123"}).status_code == 401
+    assert client.get("/api/rfq/", headers={"X-Internal-Key": "k-123"}).status_code == 401
+    assert client.post("/api/vendors/", headers={"X-Internal-Key": "k-123"}).status_code == 401
+    monkeypatch.setenv("SFW_INTERNAL_KEY", "")
+    assert client.get("/api/vendors", headers={"X-Internal-Key": ""}).status_code == 401  # unset key opens nothing
