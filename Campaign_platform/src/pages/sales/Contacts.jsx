@@ -14,6 +14,27 @@ import { confirmAction, notify } from "../../utils/notify"
 import { authFetch } from "../../utils/api"
 import LeadTable from "../../components/leads/LeadTable"
 
+// Contact form (camelCase) -> leads_enriched field names (snake_case).
+const LEAD_FIELD = {
+  name: "name", firstName: "first_name", lastName: "last_name", email: "email",
+  emailStatus: "email_status", title: "title", linkedin: "linkedin_url", location: "location",
+  stage: "stage", companyName: "company_name", companyEmail: "company_email",
+  companyDomain: "company_domain", companyWebsite: "company_website",
+  companyEmployeeCount: "company_employee_count", companyEmployeeCountRange: "company_employee_count_range",
+  companyFounded: "company_founded", companyIndustry: "company_industry", companyType: "company_type",
+  companyHeadquarters: "company_headquarters", companyRevenueRange: "company_revenue_range",
+  companyLinkedinUrl: "company_linkedin_url", companyCrunchbaseUrl: "company_crunchbase_url",
+  companyFundingRounds: "company_funding_rounds",
+  companyLastFundingRoundAmount: "company_last_funding_round_amount",
+  companyLogoPrimary: "company_logo_primary", companyLogoSecondary: "company_logo_secondary",
+}
+const toLeadFields = (form) => {
+  const out = {}
+  for (const [k, v] of Object.entries(form)) out[LEAD_FIELD[k] || k] = typeof v === "string" ? v.trim() : v
+  if (!out.name && (out.first_name || out.last_name)) out.name = [out.first_name, out.last_name].filter(Boolean).join(" ")
+  return out
+}
+
 function Contacts() {
   const navigate = useNavigate();
   const [contacts, setContacts] = useState([])
@@ -171,11 +192,14 @@ function Contacts() {
     }
 
     try {
-      const payload = { ...formData };
+      // The list is leads_enriched (GET /leads?view=contacts), so saves go to
+      // the same records. They used to go to /contacts/, a different
+      // collection: new contacts never showed and edits of listed ones failed.
+      const payload = toLeadFields(formData);
 
       const url = editingId
-        ? buildApiUrl(`/contacts/${editingId}`)
-        : buildApiUrl(`/contacts/`);
+        ? buildApiUrl(`/leads/${editingId}`)
+        : buildApiUrl(`/leads/manual-contact`);
       const method = editingId ? "PUT" : "POST";
 
       const res = await authFetch(url, {
@@ -200,10 +224,11 @@ function Contacts() {
 
       if (editingId) {
         setContacts((prev) =>
-          prev.map((c) => (c._id === editingId ? { ...c, ...payload } : c))
+          prev.map((c) => (c._id === editingId ? { ...c, ...(data.lead || payload) } : c))
         );
-      } else {
-        setContacts((prev) => [...prev, data.contact]);
+      } else if (data.contact) {
+        setContacts((prev) => [data.contact, ...prev.filter((c) => c._id !== data.contact._id)]);
+        setTotal((t) => t + (data.action === "inserted" ? 1 : 0));
       }
 
       setShowForm(false);
@@ -227,7 +252,7 @@ function Contacts() {
     }
 
     try {
-      const res = await authFetch(buildApiUrl(`/contacts/${id}`), {
+      const res = await authFetch(buildApiUrl(`/leads/${id}`), {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
@@ -263,28 +288,29 @@ function Contacts() {
     }
 
     try {
-      const res = await authFetch(buildApiUrl(`/contacts/bulk-delete`), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: sessionId,
-        },
-        body: JSON.stringify({ ids: selectedIds }),
-      });
+      // Same records as the list (leads_enriched), one DELETE /leads/{id} each.
+      const results = await Promise.all(selectedIds.map((id) =>
+        authFetch(buildApiUrl(`/leads/${id}`), {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Authorization: sessionId },
+        }).then((r) => ({ id, ok: r.ok, status: r.status }))
+      ));
 
-      if (res.status === 401) {
+      if (results.some((r) => r.status === 401)) {
         notify("Session expired. Please login again.");
         localStorage.removeItem("session_id");
         navigate("/login");
         return;
       }
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to delete contacts");
-
-      setContacts((prev) => prev.filter((c) => !selectedIds.includes(c._id)));
-      setSelectedIds([]);
-      notify(`✅ ${data.deleted_count} contacts deleted successfully!`);
+      const deleted = results.filter((r) => r.ok).map((r) => r.id);
+      setContacts((prev) => prev.filter((c) => !deleted.includes(c._id)));
+      setTotal((t) => Math.max(0, t - deleted.length));
+      setSelectedIds(selectedIds.filter((id) => !deleted.includes(id)));
+      if (deleted.length < results.length) {
+        throw new Error(`${results.length - deleted.length} of ${results.length} contacts could not be deleted`);
+      }
+      notify(`✅ ${deleted.length} contacts deleted successfully!`);
     } catch (e) {
       setError(e.message || "Bulk delete failed");
     }

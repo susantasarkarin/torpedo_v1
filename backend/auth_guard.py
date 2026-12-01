@@ -10,17 +10,24 @@ login dependency at all, including sending mail from company mailboxes
 settings and replacing the Google service account.
 
 This middleware checks the admin session (session_state.verify_session) on
-every POST/PUT/PATCH/DELETE except the public endpoints listed below:
+every POST/PUT/PATCH/DELETE except the public endpoints listed below, and on
+GET/HEAD under READ_PROTECTED_PREFIXES.
 
-  enforce  -- areas in ENFORCED_PREFIXES (the ones the scanner reached, plus
-              mail sending and settings): refused with 401 without a login;
-  report   -- everything else, until checked: allowed, and logged as
-              "auth-guard: would block ..." so a legitimate caller without a
-              login shows up before enforcement is widened.
+2026-12-01: enforced everywhere by default. Six weeks of "report" mode logged
+no legitimate caller without a login -- only scanners -- while a security
+audit (2026-11-25) created records through /vendor-leads and /api/vendors and
+reached /email-campaigns/send-bulk and /api/mcp/actions. Reads were open too:
+/api/rfq (every RFQ with client emails), /sales/accounts, /sales/dashboard,
+/vendor-leads and /api/vendors/unified answered without a login.
+
+  enforce  -- (default) refused with 401 without a login;
+  report   -- AUTH_GUARD_MODE=report: writes outside ENFORCED_PREFIXES are
+              allowed and logged as "auth-guard: would block ...". Reads under
+              READ_PROTECTED_PREFIXES are always enforced.
 
 Settings (backend/.env):
-  AUTH_GUARD_MODE              "report" (default) or "enforce" for all routes
-  AUTH_GUARD_ENFORCE_PREFIXES  comma list replacing ENFORCED_PREFIXES
+  AUTH_GUARD_MODE              "enforce" (default) or "report"
+  AUTH_GUARD_ENFORCE_PREFIXES  comma list replacing ENFORCED_PREFIXES (report mode)
   AUTH_GUARD_OFF               "true" disables the guard entirely (emergency)
 """
 import logging
@@ -35,6 +42,22 @@ from starlette.middleware.base import BaseHTTPMiddleware
 logger = logging.getLogger("auth_guard")
 
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+READING = {"GET", "HEAD"}
+
+# Admin data that must not be readable without a login (Sales, Campaign,
+# Vendors, CRM). Public links under these (mail tracking, unsubscribe) are in
+# PUBLIC and stay open.
+READ_PROTECTED_PREFIXES = (
+    "/sales", "/rfq", "/vendor-leads", "/vendors", "/contacts", "/lists", "/mcp",
+    "/email-campaigns", "/templates", "/leads", "/crm", "/lead-export", "/email-patterns",
+    "/cold-outreach", "/sales-outreach", "/campaigns",
+)
+
+# Reads under READ_PROTECTED_PREFIXES that a server calls without a login.
+# The Panel (surveyService.getPanelVendorConfig) looks up its own vendor ID with
+# GET /api/vendors?search=... and no credentials; it returns the panel vendor
+# list only (names, redirect links), not /vendors/unified with billing data.
+READ_PUBLIC = [re.compile(p) for p in (r"^/vendors/?$",)]
 
 # Endpoints that must work without an admin login: respondents, panel members
 # (their own auth), vendors/clients/platforms calling back, mail links,
@@ -47,6 +70,7 @@ PUBLIC = [re.compile(p) for p in (
     r"^/surveycomplete", r"^/surveyterminate", r"^/surveyquotafull", r"^/surveysecurity",
     r"^/login", r"^/logout", r"^/auth/", r"^/token", r"^/register",
     r"^/cold-outreach/unsubscribe/", r"^/unsubscribe", r"^/sales-outreach/event$",
+    r"^/cold-outreach/track/(open|click)/", r"^/campaigns/unsubscribe/",
     r"^/marketing/newsletter/(unsubscribe|img)/",
     r"^/campaigns/automation/tracking/", r"^/track",
     r"^/gmail/oauth/callback", r"^/mystery-shopping/public/",
@@ -77,17 +101,31 @@ def enforced_prefixes():
 
 
 def is_enforced(path: str) -> bool:
-    if os.getenv("AUTH_GUARD_MODE", "report").lower() == "enforce":
+    if os.getenv("AUTH_GUARD_MODE", "enforce").lower() != "report":
         return True
     prefixes = enforced_prefixes()
     return any(f == p or f.startswith(p.rstrip("/") + "/") or f.startswith(p)
                for f in _forms(path) for p in prefixes)
 
 
+def is_read_protected(path: str) -> bool:
+    return any(f == p or f.startswith(p + "/") for f in _forms(path) for p in READ_PROTECTED_PREFIXES)
+
+
+def needs_login(method: str, path: str) -> bool:
+    if is_public(path):
+        return False
+    if method in MUTATING:
+        return True
+    if method not in READING or any(p.search(f) for f in _forms(path) for p in READ_PUBLIC):
+        return False
+    return is_read_protected(path)
+
+
 class AuthGuard(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if (request.method not in MUTATING or os.getenv("AUTH_GUARD_OFF", "").lower() == "true"
-                or is_public(request.url.path)):
+        if (os.getenv("AUTH_GUARD_OFF", "").lower() == "true"
+                or not needs_login(request.method, request.url.path)):
             return await call_next(request)
         from session_state import verify_session
         try:
@@ -97,7 +135,7 @@ class AuthGuard(BaseHTTPMiddleware):
             ip = (request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0]
                   or (request.client.host if request.client else ""))
             ua = (request.headers.get("user-agent") or "")[:80]
-            if is_enforced(request.url.path):
+            if request.method in READING or is_enforced(request.url.path):
                 logger.warning("auth-guard: refused %s %s ip=%s ua=%s (%s)", request.method,
                                request.url.path, ip, ua, e.detail)
                 return JSONResponse(status_code=401, content={"detail": "Login required"})

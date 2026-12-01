@@ -13,7 +13,12 @@ from bson import ObjectId
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from jinja2 import Template
+from jinja2.sandbox import SandboxedEnvironment
+
+# Template bodies are user-editable data, so they are rendered in Jinja's
+# sandbox: a plain jinja2.Template ran {{ lipsum.__globals__["os"].popen(..) }}
+# as root (security audit, 2026-11-25). The sandbox refuses dunder/global access.
+_JINJA = SandboxedEnvironment(autoescape=False)
 
 
 def _get_pooled_client():
@@ -44,12 +49,9 @@ class EmailResponse(BaseModel):
 
 def render_template(template_html: str, contact: dict, sender: dict) -> str:
     """Render Jinja2 template with contact and sender data"""
-    try:
-        template = Template(template_html)
-        return template.render(contact=contact, sender=sender)
-    except Exception as e:
-        print(f"❌ Template rendering error: {e}")
-        return template_html
+    # A template that does not render is not sent: the caller counts it as
+    # failed (it used to go out raw, placeholders and all).
+    return _JINJA.from_string(template_html).render(contact=contact, sender=sender)
 
 def send_email(to_email: str, subject: str, html_body: str) -> bool:
     """Send email via SMTP (or simulate if credentials not configured)"""
@@ -68,10 +70,9 @@ def send_email(to_email: str, subject: str, html_body: str) -> bool:
     smtp_password = os.getenv("SMTP_PASSWORD")
     
     if not all([smtp_host, smtp_user, smtp_password]):
-        print(f"📧 SIMULATED EMAIL TO: {to_email}")
-        print(f"   SUBJECT: {subject}")
-        print(f"   (SMTP not configured - set SMTP_HOST, SMTP_USER, SMTP_PASSWORD in .env)")
-        return True  # Simulate success
+        # Not sent, so not reported as sent (this used to "simulate success").
+        print(f"📧 NOT SENT to {to_email}: SMTP not configured (SMTP_HOST, SMTP_USER, SMTP_PASSWORD)")
+        return False
     
     try:
         # Create message

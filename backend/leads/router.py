@@ -2791,6 +2791,35 @@ async def get_lead_by_id_endpoint(lead_id: str):
     return {"lead": lead}
 
 
+@router.post("/manual-contact")
+async def create_manual_contact(data: dict = Body(...)):
+    """
+    POST /leads/manual-contact
+    A contact added by hand on Sales > Contacts. It goes through ingest_lead
+    like every other source (dedupe, leads_raw, leads_enriched) and then gets
+    its pipeline stage through the PUT below, which links or creates the Sales
+    Account. Never cold-emailed: someone we added by hand is already in touch.
+
+    The Contacts page used to POST to /contacts/ (email_automation.contacts),
+    a different collection from the one it lists (leads_enriched), so a new
+    contact never appeared and edits/deletes of listed ones failed.
+    """
+    from leads.canonical_ingestion import ingest_lead
+
+    stage = data.pop("stage", None) or "discovery_call"
+    if not (data.get("email") or "").strip():
+        raise HTTPException(status_code=400, detail="Email is required")
+    payload = {**data, "cold_outreach_blocked": True}
+    res = await asyncio.to_thread(ingest_lead, payload, "manual", "contacts_page", True)
+    if not res.get("success") or not res.get("lead_id"):
+        reason = res.get("error") or res.get("action") or "not saved"
+        raise HTTPException(status_code=400, detail=f"Contact not added: {reason}")
+    extra = {k: v for k, v in data.items() if v not in (None, "") and k not in ("email",)}
+    out = await update_lead_by_id_endpoint(res["lead_id"], {**extra, "stage": stage, "cold_outreach_blocked": True})
+    return {"success": True, "action": res.get("action"), "contact": out.get("lead"),
+            "account_created": out.get("account_created")}
+
+
 @router.put("/{lead_id}")
 async def update_lead_by_id_endpoint(lead_id: str, data: dict = Body(...)):
     """

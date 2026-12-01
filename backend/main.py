@@ -1552,7 +1552,16 @@ except Exception as e:
 # ----------------------------
 # APScheduler for CPX refresh job
 # ----------------------------
-scheduler = BackgroundScheduler()
+# APScheduler's defaults (10 threads, misfire_grace_time=1s) dropped any run
+# that started >1s late: with ~60 jobs sharing the pool, Skrapp re-find was
+# skipped 18 hours in a row after the 2026-11-30 restart and Mail Segregation
+# 164 times in 2 days ("was missed by 0:00:01"). A late run now still runs
+# (up to 15 min late); coalesce folds a backlog into one run.
+from apscheduler.executors.pool import ThreadPoolExecutor as _APThreadPool
+scheduler = BackgroundScheduler(
+    executors={"default": _APThreadPool(20)},
+    job_defaults={"misfire_grace_time": 900, "coalesce": True},
+)
 try:
     from platform_core.job_runs import attach as _attach_job_runs
     _attach_job_runs(scheduler)

@@ -64,7 +64,7 @@ def log_ingestion_event(email: str, source: str, action: str, lead_id: str = Non
 REQUIRED_FIELDS = {'email'}
 ENRICHMENT_REQUIRED_FIELDS = {'first_name', 'company'}  # If missing, trigger enrichment
 
-VALID_SOURCES = {'gmail', 'websearch', 'csv', 'website_form'}   # website_form: contact forms on the company sites (web_tracking/leads.py)
+VALID_SOURCES = {'gmail', 'websearch', 'csv', 'website_form', 'manual'}   # website_form: contact forms on the company sites (web_tracking/leads.py); manual: added on Sales > Contacts (leads/router.py create_manual_contact)
 VALID_CLASSIFICATIONS = {'client', 'vendor', 'irrelevant', 'unknown', 'pending'}
 VALID_BRACKETS = {'lead', 'contact', 'account'}
 UNKNOWN_COMPANY_VALUES = {'unknown', 'n/a', 'na', '-', '--', 'not available', 'none'}

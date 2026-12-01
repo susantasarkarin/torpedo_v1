@@ -65,7 +65,10 @@ def get_scheduler() -> AsyncIOScheduler:
     """Get or create the global scheduler instance"""
     global _scheduler
     if _scheduler is None:
-        _scheduler = AsyncIOScheduler()
+        # misfire_grace_time defaulted to 1s, so any run that started a second
+        # late was dropped (Mail Segregation 164x, Email Classification 156x in
+        # two days, 2026-11-30). Late runs now still run, up to 15 min late.
+        _scheduler = AsyncIOScheduler(job_defaults={"misfire_grace_time": 900, "coalesce": True})
     return _scheduler
 
 

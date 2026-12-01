@@ -49,16 +49,42 @@ def test_public_endpoints_still_work_without_login(client, path):
     assert client.post(path).status_code == 200
 
 
-def test_reads_are_not_touched(client):
-    assert client.get("/api/cold-outreach/campaigns").status_code == 200
+# 2026-12-01: these answered without a login (security audit 2026-11-25).
+@pytest.mark.parametrize("path", [
+    "/api/rfq/", "/sales/accounts", "/sales/dashboard", "/vendor-leads", "/api/vendors/unified",
+    "/contacts/all", "/api/cold-outreach/campaigns", "/leads", "/api/mcp/actions/1",
+    "/email-campaigns/templates", "/templates/",
+])
+def test_admin_reads_need_login(client, path):
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers={"Authorization": "good-token"}).status_code == 200
 
 
-def test_other_areas_are_report_only_until_checked(client, caplog):
+@pytest.mark.parametrize("path", [
+    "/api/cold-outreach/track/open/abc", "/api/cold-outreach/track/click/abc",
+    "/api/cold-outreach/unsubscribe/tok", "/campaigns/unsubscribe/c1/r1",
+    "/api/vendors", "/api/vendors/",            # the Panel's vendor-ID lookup (no login)
+    "/salesforce", "/cpx/redirect", "/panel/surveys", "/",
+])
+def test_public_and_unrelated_reads_stay_open(client, path):
+    assert client.get(path).status_code == 200
+
+
+def test_writes_are_enforced_everywhere_by_default(client):
+    for path in ("/api/vendors/1", "/vendor-leads", "/email-campaigns/send-bulk", "/api/mcp/actions",
+                 "/templates/", "/leads/manual-contact", "/api/v1/validate/code"):
+        assert client.post(path).status_code == 401, path
+
+
+def test_report_mode_still_available_for_writes_only(client, monkeypatch, caplog):
     import logging
+    monkeypatch.setenv("AUTH_GUARD_MODE", "report")
     with caplog.at_level(logging.WARNING, logger="auth_guard"):
         r = client.post("/api/vendors/1")
     assert r.status_code == 200
     assert any("would block POST /api/vendors/1" in m for m in caplog.messages)
+    assert client.post("/api/cold-outreach/dual-fit/enroll").status_code == 401   # enforced prefix
+    assert client.get("/sales/accounts").status_code == 401                         # reads always
 
 
 def test_full_enforce_and_emergency_off(client, monkeypatch):
