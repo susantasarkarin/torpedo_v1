@@ -126,9 +126,13 @@ async def export_all_audits(request: Request, format: str = Query("csv")):
                     df[c] = pd.to_numeric(df[c], errors="coerce")
             tmp = tempfile.NamedTemporaryFile(suffix=".sav", delete=False)
             tmp.close()
-            pyreadstat.write_sav(df, tmp.name)
-            data = pathlib.Path(tmp.name).read_bytes()
-            pathlib.Path(tmp.name).unlink(missing_ok=True)
+            try:
+                pyreadstat.write_sav(df, tmp.name)
+                data = pathlib.Path(tmp.name).read_bytes()
+            finally:
+                # Always removed: a failed export left survey data in /tmp
+                # (29 files found 2026-12-01).
+                pathlib.Path(tmp.name).unlink(missing_ok=True)
             return StreamingResponse(
                 iter([data]),
                 media_type="application/octet-stream",
@@ -350,9 +354,13 @@ async def export_audit(audit_id: str, request: Request, format: str = Query("csv
             df = pd.DataFrame(rows)
             tmp = tempfile.NamedTemporaryFile(suffix=".sav", delete=False)
             tmp.close()
-            pyreadstat.write_sav(df, tmp.name)
-            data = pathlib.Path(tmp.name).read_bytes()
-            pathlib.Path(tmp.name).unlink(missing_ok=True)
+            try:
+                pyreadstat.write_sav(df, tmp.name)
+                data = pathlib.Path(tmp.name).read_bytes()
+            finally:
+                # Always removed: a failed export left survey data in /tmp
+                # (29 files found 2026-12-01).
+                pathlib.Path(tmp.name).unlink(missing_ok=True)
             branch = (vd.get("branch_name") or "audit").replace(" ", "_")[:40]
             filename = f"ms_audit_{branch}_{audit_id[:8]}.sav"
             return StreamingResponse(
