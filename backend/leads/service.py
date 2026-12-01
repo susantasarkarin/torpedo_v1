@@ -614,6 +614,22 @@ def lead_view_clause(view: str) -> dict:
     return {"$and": [{"$nor": [qualified]}, not_contact]}
 
 
+STALE_DAYS = 60
+
+
+def lead_active_clause(now: Optional[datetime] = None) -> dict:
+    """Sales Leads worth showing by default (2026-12-01: of 1,062 leads only 59
+    had mail in 60 days; 714 had none in 180). Active = mail either way, a
+    reply, or a new record within STALE_DAYS -- or a Positive reply, which
+    stays visible however old so it gets followed up. Computed per query, so
+    a stale lead that writes again is back on the page without any flag."""
+    from datetime import timedelta
+    cut = (now or datetime.utcnow()) - timedelta(days=STALE_DAYS)
+    return {"$or": [{f: {"$gte": cut}} for f in (
+        "mail_pool.last_contact_at", "outreach_replied_at", "last_email_at", "last_contact_at",
+        "email_threads.date", "created_at")] + [{"lead_status": "Positive"}]}
+
+
 def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
     """
     Get enriched leads with filtering and pagination.
@@ -635,6 +651,8 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
         # restriction at all), and Leads did not exclude pipeline stages, so
         # one record could sit on all three pages.
         query["$and"] = [lead_view_clause(view)]
+        if view == "leads" and not getattr(filters, "include_stale", False):
+            query["$and"].append(lead_active_clause())
 
     # Filter by lead_stage if provided
     # Maps 'leads' -> early-stage leads, 'contacts' -> active deals (discovery_call onwards)

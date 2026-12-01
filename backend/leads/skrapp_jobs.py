@@ -23,6 +23,10 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 STATE = "skrapp_refind"  # torpedo.<STATE>, one doc per bounced address
+# Bounced / same-brand-duplicate rows moved out of outreach_leads_v2 on
+# 2026-12-01 (archived_reason: "bounced" | "duplicate_brand"). Bounced people
+# are still re-found from here.
+ARCHIVE = "outreach_leads_v2_archive"
 BOUNCED = ("bounced", "needs_human_intervention")
 SERVICE = {"sfw": "data_services", "cogentix": "consumer_insights", "bimwave": "bimwave"}
 BASKET = {"sfw": "A", "cogentix": "B", "bimwave": "C"}
@@ -66,8 +70,11 @@ def refind_bounced(client=None, limit: int = 20, now: Optional[datetime] = None)
     dead = known_dead(client)
     stats: Dict[str, int] = {}
     seen = set()
-    for row in t["outreach_leads_v2"].find({"workflow_status": {"$in": list(BOUNCED)},
-                                            "reply_received": {"$ne": True}}).sort("updated_at", -1):
+    def _bounced_rows():
+        q = {"workflow_status": {"$in": list(BOUNCED)}, "reply_received": {"$ne": True}}
+        yield from t["outreach_leads_v2"].find(q).sort("updated_at", -1)
+        yield from t[ARCHIVE].find({**q, "archived_reason": "bounced"}).sort("updated_at", -1)
+    for row in _bounced_rows():
         old = (row.get("email") or "").lower().strip()
         if not old or old in done or old in seen:
             continue

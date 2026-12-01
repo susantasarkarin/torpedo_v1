@@ -30,6 +30,10 @@ function Leads() {
   const [syncingReplies, setSyncingReplies] = useState(false)
   const [showFilters, setShowFilters] = useState(false)
   const [sort, setSort] = useState({ by: null, order: null })
+  // Leads with no mail in 60 days are hidden unless asked for (positive
+  // replies always show); the server decides (leads/service.lead_active_clause).
+  const [showStale, setShowStale] = useState(false)
+  const [allTotal, setAllTotal] = useState(null)
   const activeFilters = [basket, fitTier, source, leadStatus].filter(Boolean).length
   const fetchLeads = useCallback(async () => {
     if (!sessionId) { navigate("/login"); return }
@@ -43,6 +47,7 @@ function Leads() {
       if (basket) params.set("basket", basket)
       if (source) params.set("source", source)
       if (leadStatus) params.set("lead_status", leadStatus)
+      if (showStale) params.set("include_stale", "true")
 
       const res = await authFetch(buildApiUrl(`/leads?${params}`), {
         headers: { Authorization: sessionId },
@@ -53,12 +58,20 @@ function Leads() {
       setLeads(data.leads || [])
       setTotal(data.total || 0)
       setTotalPages(data.pages || 1)
+      // how many the default view hides, for the toggle label
+      if (!showStale) {
+        const all = new URLSearchParams(params); all.set("include_stale", "true"); all.set("limit", "1"); all.set("page", "1")
+        const r2 = await authFetch(buildApiUrl(`/leads?${all}`), { headers: { Authorization: sessionId } })
+        if (r2.ok) setAllTotal((await r2.json()).total ?? null)
+      } else {
+        setAllTotal(data.total || 0)
+      }
     } catch (e) {
       setError(e.message)
     } finally {
       setLoading(false)
     }
-  }, [page, search, fitTier, basket, source, leadStatus, sort, sessionId, navigate])
+  }, [page, search, fitTier, basket, source, leadStatus, sort, showStale, sessionId, navigate])
 
   useEffect(() => { fetchLeads() }, [fetchLeads])
 
@@ -112,7 +125,17 @@ function Leads() {
       <div className="page-header">
         <div className="header-left">
           <h1 className="cx-page-title">Sales Leads</h1>
-          <p className="subtitle">{total.toLocaleString()} qualified leads (Gmail contacts &amp; outreach replies)</p>
+          <p className="subtitle">
+            {total.toLocaleString()} {showStale ? "" : "active "}qualified leads (Gmail contacts &amp; outreach replies)
+            {allTotal != null && allTotal > total && !showStale && (
+              <> · {(allTotal - total).toLocaleString()} with no mail in 60 days hidden</>
+            )}
+            {" "}
+            <label style={{ marginLeft: 8, fontSize: "0.85em", cursor: "pointer" }}>
+              <input type="checkbox" checked={showStale} onChange={e => { setShowStale(e.target.checked); setPage(1) }} />{" "}
+              Show stale
+            </label>
+          </p>
         </div>
         <div className="header-actions">
           <button

@@ -599,6 +599,7 @@ class LeadFilterParams(BaseModel):
     qualified_only: bool = False  # If True, show only Gmail contacts + outreach-replied leads
     lead_status: Optional[str] = None  # Filter by lead status: Positive, Negative, Neutral
     view: Optional[str] = None  # leads | contacts | ai_database — disjoint record lists
+    include_stale: bool = False  # view=leads: also show leads with no mail activity in STALE_DAYS (lead_active_clause)
     sort_by: Optional[str] = None  # a table column key, see service.SORT_FIELDS
     sort_order: Optional[str] = None  # asc | desc
     page: int = 1

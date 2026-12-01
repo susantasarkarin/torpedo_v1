@@ -298,10 +298,10 @@ def reconcile_crm_spine(self):
         # on the Sales Account page instead of only on the spine.
         _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats)
 
-        # Contacts: same reverse-adoption, into the Contacts page's legacy
-        # collection — see _adopt_spine_contacts_into_legacy's docstring.
-        legacy_contacts = get_db("email_automation")["contacts"]
-        _adopt_spine_contacts_into_legacy(legacy_contacts, crm_service, stats)
+        # Contacts are no longer mirrored into email_automation.contacts: the
+        # Contacts page reads leads_enriched since 2026-12-01, and that
+        # collection was archived (_archived_contacts_20261201) the same day.
+        # _adopt_spine_contacts_into_legacy is kept for reference only.
 
         # Operations projects: backfill ones that predate the inline mirror.
         ops_projects = get_db("torpedo_settings")["projects"]
