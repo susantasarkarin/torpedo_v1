@@ -428,7 +428,7 @@ useEffect(() => {
                 <button
                   className="create-contacts-btn"
                   onClick={() =>
-                    navigate("/admin/sales/campaign/ai-leads", {
+                    navigate("/admin/campaign/ai-leads", {
                       state: { selectedList },
                     })
                   }
@@ -443,7 +443,7 @@ useEffect(() => {
                 <button
                   className="create-contacts-btn"
                   onClick={() =>
-                    navigate("/admin/sales/campaign/workflow", {
+                    navigate("/admin/campaign/workflow", {
                       state: { selectedTemplate, list: selectedList, contacts },
                     })
                   }
@@ -475,7 +475,7 @@ useEffect(() => {
                 <button
                   className="create-contacts-btn"
                   onClick={() =>
-                    navigate("/admin/sales/campaign/ai-leads", {
+                    navigate("/admin/campaign/ai-leads", {
                       state: { selectedList },
                     })
                   }

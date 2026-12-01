@@ -1,6 +1,6 @@
 /**
  * Email Patterns Discovery
- * Path: /admin/sales/campaign/email-patterns
+ * Path: /admin/campaign/email-patterns
  * Discover email patterns from mail pool, lookup domains, guess emails
  */
 

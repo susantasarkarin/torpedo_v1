@@ -11,7 +11,7 @@ import pytest
 import os
 BASE_URL = os.environ.get("SMOKE_URL", "http://localhost:5173")
 
-OUTREACH_URL = f"{BASE_URL}/admin/sales/outreach"
+OUTREACH_URL = f"{BASE_URL}/admin/campaign/outreach"
 
 EXPECTED_BUSINESSES = ["Survey Fieldwork", "Cogentix Research", "BIMwave", "Dual Fit"]
 

@@ -7,21 +7,30 @@
 // group: { label, items }
 
 export const MODULES = [
+  // Campaign is its own module (was the first group of Sales until
+  // 2026-12-01): a record starts in the AI Database, becomes a Sales Lead
+  // once there is two-way mail, and a Contact from the discovery call on.
+  {
+    key: "campaign",
+    label: "Campaign",
+    icon: "🎯",
+    root: "/admin/campaign",
+    groups: [
+      {
+        label: "Campaign",
+        items: [
+          { label: "AI Database", icon: "🤖", to: "/admin/campaign/ai-leads" },
+          { label: "Cold Outreach", icon: "📨", to: "/admin/campaign/outreach" },
+        ],
+      },
+    ],
+  },
   {
     key: "sales",
     label: "Sales",
     icon: "💼",
     root: "/admin/sales",
     groups: [
-      // Campaign first: a record starts in the AI Database, becomes a Lead
-      // once there is two-way mail, and a Contact from the discovery call on.
-      {
-        label: "Campaign",
-        items: [
-          { label: "AI Database", icon: "🤖", to: "/admin/sales/campaign/ai-leads" },
-          { label: "Cold Outreach", icon: "📨", to: "/admin/sales/outreach" },
-        ],
-      },
       {
         label: "Sales",
         items: [
@@ -211,6 +220,8 @@ export const ACCOUNT_LINKS = [
 
 // same rules the old Layout used to pick a sidebar from the URL
 export function moduleKeyFromPath(pathname) {
+  if (pathname.startsWith("/admin/campaign") || pathname.startsWith("/admin/sales/campaign") ||
+      pathname.startsWith("/admin/sales/outreach")) return "campaign"
   if (pathname.startsWith("/admin/sales")) return "sales"
   if (pathname.startsWith("/admin/finance")) return "finance"
   if (pathname.startsWith("/admin/operations") || pathname === "/admin/logs" ||

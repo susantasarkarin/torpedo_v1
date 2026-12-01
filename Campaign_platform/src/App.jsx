@@ -105,6 +105,15 @@ function RedirectOpsSurveySources() {
   const { projectId, surveyId } = useParams()
   return <Navigate to={`/admin/operations/projects/research/${projectId}/surveys/${surveyId}`} replace />
 }
+// /admin/sales/campaign/<rest> -> /admin/campaign/<rest>,
+// /admin/sales/outreach -> /admin/campaign/outreach (query and state kept)
+function LegacyCampaignRedirect() {
+  const { pathname, search, state } = useLocation()
+  const to = pathname
+    .replace(/^\/admin\/sales\/campaign/, "/admin/campaign")
+    .replace(/^\/admin\/sales\/outreach/, "/admin/campaign/outreach")
+  return <Navigate to={to + search} state={state} replace />
+}
 
 // Finance Pages
 const FinanceCustomersImport = lazy(() => import("./pages/finance/CustomersImport"))
@@ -307,7 +316,6 @@ function App() {
 
         {/* Sales Routes */}
         <Route path="sales" element={<LazyPage><SalesDashboard /></LazyPage>} />
-        <Route path="sales/campaign" element={<LazyPage><Campaign /></LazyPage>} />
         <Route path="sales/leads" element={<LazyPage><Leads /></LazyPage>} />
         <Route path="sales/leads/import" element={<LazyPage><LeadsImport /></LazyPage>} />
         <Route path="sales/contacts" element={<LazyPage><Contacts /></LazyPage>} />
@@ -320,12 +328,19 @@ function App() {
             this route was never registered, so the nav item was a dead link. */}
         <Route path="sales/account" element={<LazyPage><Accounts /></LazyPage>} />
         <Route path="sales/accounts" element={<LazyPage><Accounts /></LazyPage>} />
-        <Route path="sales/campaign/list" element={<LazyPage><List /></LazyPage>} />
-        <Route path="sales/campaign/ai-leads" element={<LazyPage><AILeads /></LazyPage>} />
-        <Route path="sales/campaign/ai-leads/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
-        <Route path="sales/campaign/email-patterns" element={<LazyPage><EmailPatterns /></LazyPage>} />
-        <Route path="sales/campaign/workflow" element={<LazyPage><Workflow /></LazyPage>} />
-        <Route path="sales/outreach" element={<LazyPage><ColdOutreach /></LazyPage>} />
+
+        {/* Campaign -- its own module since 2026-12-01 (was Sales > Campaign).
+            The old /admin/sales/campaign/* and /admin/sales/outreach URLs
+            (bookmarks, Command Centre links) redirect here. */}
+        <Route path="campaign" element={<LazyPage><Campaign /></LazyPage>} />
+        <Route path="campaign/list" element={<LazyPage><List /></LazyPage>} />
+        <Route path="campaign/ai-leads" element={<LazyPage><AILeads /></LazyPage>} />
+        <Route path="campaign/ai-leads/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
+        <Route path="campaign/email-patterns" element={<LazyPage><EmailPatterns /></LazyPage>} />
+        <Route path="campaign/workflow" element={<LazyPage><Workflow /></LazyPage>} />
+        <Route path="campaign/outreach" element={<LazyPage><ColdOutreach /></LazyPage>} />
+        <Route path="sales/campaign/*" element={<LegacyCampaignRedirect />} />
+        <Route path="sales/outreach" element={<LegacyCampaignRedirect />} />
 
         {/* AI Agent was retired 2026-10-24 (no job ever ran); lead-gen runs
             from the scheduled pipeline. Old bookmarks land on Leads. */}

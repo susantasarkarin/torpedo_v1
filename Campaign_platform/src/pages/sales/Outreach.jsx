@@ -1,6 +1,6 @@
 /**
  * Cold Outreach Dashboard
- * /admin/sales/outreach
+ * /admin/campaign/outreach
  *
  * Manage 4-step cold email campaigns for 3 businesses:
  *   A — Survey Fieldwork   (indira@surveyfieldwork.com)

@@ -15,7 +15,7 @@ import { authFetch } from "../../utils/api"
 // email has a lead record, else their company's account. /admin/sales/leads/<id>
 // (the old target) is not a route, so every click ended on the error page.
 function personHref(rfq) {
-  if (rfq.lead_record_id) return `/admin/sales/campaign/ai-leads/${rfq.lead_record_id}`
+  if (rfq.lead_record_id) return `/admin/campaign/ai-leads/${rfq.lead_record_id}`
   if (rfq.account_link_id) return `/admin/sales/account?account=${rfq.account_link_id}`
   return null
 }

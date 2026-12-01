@@ -131,7 +131,7 @@ function Leads() {
           >
             {importingRfqs ? "Importing…" : "⬇ Import from RFQs"}
           </button>
-          <button className="btn btn-primary" onClick={() => navigate("/admin/sales/campaign/ai-leads")}>
+          <button className="btn btn-primary" onClick={() => navigate("/admin/campaign/ai-leads")}>
             Open AI Database →
           </button>
         </div>
@@ -177,7 +177,7 @@ function Leads() {
         leads={leads}
         columns={["lead", "email", "company", "icp", "fit", "reply", "status"]}
         storageKey="sales_leads_col_widths"
-        onRowClick={lead => navigate(`/admin/sales/campaign/ai-leads/${lead._id}`)}
+        onRowClick={lead => navigate(`/admin/campaign/ai-leads/${lead._id}`)}
         onStatusUpdated={handleStatusUpdated}
         filterPanel={showFilters && (
           <div className="lead-table-filters">

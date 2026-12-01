@@ -1,6 +1,6 @@
 /**
  * AI Lead Database
- * Path: /admin/sales/campaign/ai-leads
+ * Path: /admin/campaign/ai-leads
  * Light theme matching app styling
  */
 
@@ -1464,7 +1464,7 @@ function AILeads() {
                 notify("No leads found. Please ensure selected leads are from the current tab.");
                 return;
               }
-              navigate("/admin/sales/campaign/workflow", {
+              navigate("/admin/campaign/workflow", {
                 state: { 
                   contacts: selectedLeads,
                   list: { name: "AI Database Leads" }
@@ -1542,7 +1542,7 @@ function AILeads() {
         leads={displayLeads}
         columns={["lead", "email", "company", "icp", "fit", "persona", "reply", "status"]}
         storageKey="ai_database_col_widths"
-        onRowClick={lead => navigate(`/admin/sales/campaign/ai-leads/${lead._id}`)}
+        onRowClick={lead => navigate(`/admin/campaign/ai-leads/${lead._id}`)}
         onStatusUpdated={(id, status) => setLeads(prev => prev.map(l => l._id === id ? { ...l, lead_status: status } : l))}
         selection={{
           isSelected: id => selectedIds.has(id),

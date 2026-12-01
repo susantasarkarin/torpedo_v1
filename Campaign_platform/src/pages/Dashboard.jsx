@@ -74,7 +74,7 @@ function Dashboard() {
   const stats = data?.stats || {}
   const items = data?.items || []
   const statCards = [
-    { label: "Active campaigns", value: stats.active_campaigns, color: "#a15f06", link: "/admin/sales/outreach" },
+    { label: "Active campaigns", value: stats.active_campaigns, color: "#a15f06", link: "/admin/campaign/outreach" },
     { label: "Leads", value: stats.leads, color: "#166534", link: "/admin/sales/leads" },
     { label: "Vendor leads", value: stats.vendor_leads, color: "#8b5cf6", link: "/admin/vendor/leads" },
     { label: "Open RFQs", value: stats.open_rfqs, color: "#b45309", link: "/admin/sales/rfq" },
