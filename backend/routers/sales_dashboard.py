@@ -93,8 +93,86 @@ finance_db = finance()
 leads_raw_collection = email_automation_db["leads_raw"]
 leads_enriched_collection = email_automation_db["leads_enriched"]
 email_leads_collection = email_automation_db["email_leads"]
-rfqs_collection = email_automation_db["rfqs"]
 contacts_collection = email_automation_db["contacts"]
+
+
+class _SpineRFQs:
+    """RFQs for this dashboard, read from crm_db.opportunities (where RFQs have
+    lived since the CRM spine; routers/rfq.py reads the same) in the legacy
+    email_automation.rfqs shape the queries below were written for. That
+    collection is empty, so every RFQ, won/lost, pipeline, ageing and forecast
+    figure on the dashboard was 0 (found 2026-12-01).
+
+    Legacy shape, computed per document before the caller's pipeline:
+      status          pending | quoted | negotiating | won | lost | closed
+                      (open + stage new/rfq/qualified -> pending, proposal ->
+                      quoted, negotiation -> negotiating; closed = no outcome)
+      manual_value    amount (mixed currencies, as before)
+      closed_date     won_at, else closed_at
+    Only RFQ-sourced opportunities count (spine_rfq._rfq_query, as the RFQ page).
+    """
+    def _prefix(self):
+        from app.services import spine_rfq
+        stage_status = {"$switch": {"branches": [
+            {"case": {"$eq": ["$status", "won"]}, "then": "won"},
+            {"case": {"$eq": ["$status", "lost"]}, "then": "lost"},
+            {"case": {"$eq": ["$status", "closed"]}, "then": "closed"},
+            {"case": {"$eq": ["$stage", "proposal"]}, "then": "quoted"},
+            {"case": {"$eq": ["$stage", "negotiation"]}, "then": "negotiating"},
+            {"case": {"$eq": ["$stage", "won"]}, "then": "won"},
+            {"case": {"$eq": ["$stage", "lost"]}, "then": "lost"},
+        ], "default": "pending"}}
+        return [
+            {"$match": spine_rfq._rfq_query()},
+            # Some won_at/closed_at/created_at are ISO strings (backfills):
+            # converted, or date arithmetic in the velocity queries fails.
+            {"$addFields": {"status": stage_status, "extracted_value": None,
+                            "manual_value": {"$multiply": [{"$ifNull": ["$amount", 0]}, self._usd_factor()]},
+                            "created_at": {"$convert": {"input": "$created_at", "to": "date",
+                                                        "onError": None, "onNull": None}},
+                            "closed_date": {"$convert": {"input": {"$ifNull": ["$won_at", "$closed_at"]},
+                                                         "to": "date", "onError": None, "onNull": None}}}},
+            # Backfilled RFQs carry the backfill run as created_at, later than
+            # the real (mail) won/closed date: no cycle time for those.
+            {"$addFields": {"closed_date": {"$cond": [{"$and": [
+                "$closed_date", "$created_at", {"$lt": ["$closed_date", "$created_at"]}]}, None, "$closed_date"]}}},
+        ]
+
+    @staticmethod
+    def _usd_factor():
+        """Amounts are in their own currency (mostly INR and USD); the
+        dashboard reports USD. finance_reports.fx_rates(): INR per unit,
+        live (6 h cache) with fallbacks. No currency is taken as USD."""
+        from app.services.finance_reports import fx_rates
+        rates = fx_rates()
+        usd = rates.get("USD") or 1.0
+        branches = [{"case": {"$eq": [{"$toUpper": {"$ifNull": ["$currency", "USD"]}}, cur]},
+                     "then": round(inr_per_unit / usd, 8)}
+                    for cur, inr_per_unit in rates.items() if inr_per_unit]
+        return {"$switch": {"branches": branches, "default": 1.0}}
+
+    @property
+    def _col(self):
+        from app.services import crm_service
+        return crm_service._col("opportunities")
+
+    def aggregate(self, pipeline):
+        return self._col.aggregate(self._prefix() + list(pipeline))
+
+    def count_documents(self, flt):
+        out = list(self.aggregate([{"$match": flt}, {"$count": "n"}]))
+        return out[0]["n"] if out else 0
+
+    def find(self, flt):
+        outer = self
+
+        class _Q:
+            def limit(self, n):
+                return outer.aggregate([{"$match": flt}, {"$limit": int(n)}])
+        return _Q()
+
+
+rfqs_collection = _SpineRFQs()
 invoices_collection = finance_db["invoices"]
 customers_collection = finance_db["customers"]
 
