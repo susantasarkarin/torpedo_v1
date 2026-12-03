@@ -313,12 +313,32 @@ def _extract_client_variable_from_customer(customer_doc: Optional[Dict[str, Any]
     return ""
 
 
+_CLOSED_PROJECT_STATUSES = {"close", "closed"}
+
+
 async def _resolve_live_project_async(project_number: str) -> Optional[Dict[str, Any]]:
     """
     Resolve a live project from the study pool by project number (surveyNo).
 
     Accepts exact surveyNo; if numeric, also tries zero-padded variants.
     """
+    project_doc = await _find_project_async(project_number)
+    if not project_doc or _normalize_project_status(project_doc.get("projectStatus")) != "live":
+        return None
+    return project_doc
+
+
+async def _resolve_closed_project_async(project_number: str) -> Optional[Dict[str, Any]]:
+    """A closed project by number: its pid-link traffic is diverted to a live project
+    in the same country (2026-12-03)."""
+    project_doc = await _find_project_async(project_number)
+    if not project_doc or _normalize_project_status(project_doc.get("projectStatus")) not in _CLOSED_PROJECT_STATUSES:
+        return None
+    return project_doc
+
+
+async def _find_project_async(project_number: str) -> Optional[Dict[str, Any]]:
+    """A non-deleted project by surveyNo, whatever its status."""
     normalized_number = str(project_number or "").strip()
     if not normalized_number:
         return None
@@ -335,12 +355,6 @@ async def _resolve_live_project_async(project_number: str) -> Optional[Dict[str,
             "surveyNo": {"$in": list(candidates)},
         }
     )
-    if not project_doc:
-        return None
-
-    if _normalize_project_status(project_doc.get("projectStatus")) != "live":
-        return None
-
     return project_doc
 
 
@@ -2520,6 +2534,17 @@ async def routing_landing_config(request: Request):
         project = await _resolve_live_project_async(pid)
         if project:
             projects.append(project)
+        else:
+            # Closed study: ask what the same-country live projects it diverts to screen on
+            closed = await _resolve_closed_project_async(pid)
+            closed_country = survey_routing.norm_country((closed or {}).get("countryCode")) or country
+            if closed and closed_country:
+                try:
+                    projects += await survey_routing.routable_projects(
+                        get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS), closed_country,
+                        same_country_any_live=True)
+                except Exception as e:
+                    print(f"[warn] closed-project landing lookup failed: {e}")
     if survey_routing.routing_enabled() and (pid or str(qp.get("route", "")).lower() in {"1", "true", "yes"}):
         try:
             projects += await survey_routing.routable_projects(
@@ -3698,13 +3723,20 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 print(f"[warn] question bank load failed: {b_err}")
             project_doc = None
             target = None        # the project this respondent is sent to
-            route_reason = ""    # entry_link | prescreen_fail | country | router_link
+            route_reason = ""    # entry_link | prescreen_fail | country | router_link | project_closed
+            route_country = ip_country
             prescreen = None
 
             if is_project_adhoc_flow:
                 print(f"Strategy: PROJECT-BASED (ADHOC). PID={project_number}, SFWID={traffic_id}")
                 project_doc = await _resolve_live_project_async(project_number)
-                if not project_doc:
+                closed_doc = None if project_doc else await _resolve_closed_project_async(project_number)
+                closed_country = survey_routing.norm_country((closed_doc or {}).get("countryCode")) or ip_country
+                if closed_doc and closed_country:
+                    # Closed study: divert to a live project in the same country
+                    print(f"Project {project_number} is closed -> live project in {closed_country}")
+                    route_reason, route_country = "project_closed", closed_country
+                elif not project_doc:
                     allocation_error = f"Live project not found for number: {project_number}"
                 elif not (project_doc.get("liveLink") or project_doc.get("clientLink")):
                     allocation_error = "Project has no live link configured."
@@ -3736,14 +3768,15 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 await async_url_collection.update_one({"_id": ObjectId(traffic_id)}, {"$set": {"prescreen": prescreen}})
 
             # Router link, or the entry project didn't fit: next eligible survey in this country
-            if target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first"):
+            if target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first", "project_closed"):
                 try:
                     candidates = await asyncio.wait_for(survey_routing.eligible_projects(
-                        async_url_collection, projects_col, record, ip_country,
+                        async_url_collection, projects_col, record, route_country,
                         [str(project_number)] if project_number else [],
                         # Panel members: highest chance of completing first (2026-11-24);
                         # live routing-enabled projects without qualifications are included
-                        objective="conversion" if route_reason == "panel_first" else "value"), timeout=5.0)
+                        objective="conversion" if route_reason == "panel_first" else "value",
+                        same_country_any_live=route_reason == "project_closed"), timeout=5.0)
                 except Exception as r_err:
                     candidates = []
                     print(f"[warn] routing lookup failed for {traffic_id}: {r_err}")
@@ -3771,6 +3804,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     "entryType": {"entry_link": "pid_link", "router_link": "router_link",
                                   "prescreen_fail": "rerouted_prescreen",
                                   "country": "rerouted_country",
+                                  "project_closed": "rerouted_closed",
                                   "panel_first": "panel_project"}.get(route_reason, route_reason),
                 }
                 if route_reason != "entry_link":

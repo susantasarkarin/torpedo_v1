@@ -84,6 +84,10 @@ def env(monkeypatch):
     async def resolve_live(pid):
         return next((p for p in projects.docs if p["surveyNo"] == str(pid) and p.get("projectStatus") == "live"), None)
 
+    async def resolve_closed(pid):
+        return next((p for p in projects.docs if p["surveyNo"] == str(pid)
+                     and p.get("projectStatus") in ("close", "closed")), None)
+
     async def client_var(_doc):
         return ""
 
@@ -93,6 +97,7 @@ def env(monkeypatch):
     monkeypatch.setattr(traffic, "url_parameters_collection", object())
     monkeypatch.setattr(traffic, "traffic_service", None)
     monkeypatch.setattr(traffic, "_resolve_live_project_async", resolve_live)
+    monkeypatch.setattr(traffic, "_resolve_closed_project_async", resolve_closed)
     monkeypatch.setattr(traffic, "_resolve_project_client_variable_async", client_var)
     # The landing-page security check (2026-10-13) is tested in test_bot_check.py;
     # these tests post without one, so it passes here. Panel lookups stay offline.
@@ -181,6 +186,42 @@ def test_country_mismatch_without_routing_terminates(env, monkeypatch):
     monkeypatch.setenv("COUNTRY_ROUTING_ENABLED", "true")
     projects.docs.append(_project("80419", country="US"))
     assert _store(client, country="GB").json()["allocation_success"] is False
+
+
+# --- closed project: divert to a live project in the same country (2026-12-03) ---
+
+def test_closed_project_diverts_to_live_project_same_country(env):
+    client, url_col, projects, _ = env
+    projects.docs += [_project("80419", country="US", projectStatus="close"),
+                      _project("90001", country="IN"),                       # other country: never
+                      _project("90002", country="US", qualification={"enabled": True, "ageMax": 30}),  # she's 40
+                      _project("90003", country="US", projectStatus="pause"),
+                      _project("90004", country="US")]                       # routing switch not needed
+    out = _store(client, country="US").json()
+    assert out["allocation_success"] and out["survey_id"] == "90004"
+    rec = url_col.docs[0]
+    assert (rec["entryType"], rec["routedFrom"], rec["entryPid"], rec["params"]["pid"]) == (
+        "rerouted_closed", "80419", "80419", "90004")
+
+
+def test_closed_project_keeps_the_projects_country_not_the_ip(env):
+    client, _, projects, _ = env
+    projects.docs += [_project("80419", country="US", projectStatus="closed"), _project("90001", country="IN")]
+    assert _store(client, country="IN").json()["allocation_success"] is False
+
+
+def test_closed_project_without_a_match_terminates(env):
+    client, url_col, projects, _ = env
+    projects.docs.append(_project("80419", country="US", projectStatus="close"))
+    out = _store(client).json()
+    assert out["allocation_success"] is False and out["redirect_url"].startswith("https://vendor.example/term")
+    assert (url_col.docs[0]["status"], url_col.docs[0]["notRoutedReason"]) == ("NOT_ROUTED", "project_closed")
+
+
+def test_paused_project_is_not_diverted(env):
+    client, _, projects, _ = env
+    projects.docs += [_project("80419", country="US", projectStatus="pause"), _project("90004", country="US")]
+    assert _store(client).json()["allocation_success"] is False
 
 
 def test_router_link_priority_full_and_already_entered(env, monkeypatch):
