@@ -184,3 +184,18 @@ def test_vendor_contact_lands_on_vendor_leads():
     ml.upsert_vendor_leads({"email_automation": {"vendor_leads": col}}, [_row("sheik@cint.com")], datetime.utcnow())
     doc = col.ops[0]._doc
     assert doc["source"] == "mail_pool" and doc["status"] == "new" and doc["company"] == "Cint"
+
+
+def test_rfq_we_sent_and_system_senders_are_not_clients():
+    """AI spot-check 2026-12-03: suppliers answering our RFQ and Zoho Books
+    reminders were filed as clients."""
+    from sales import mailpool_leads as ml
+
+    class _Ctx:
+        def role(self, *a): return None
+    doc = {"ai_tier1_category": "client", "direction": "inbound", "from_email": "anna@alphabet.it",
+           "gmail_thread_id": "t1", "subject": "Re: RFQ - Urgent requirement for online Focus Group", "body": "Our quote"}
+    assert ml.party_for(doc, _Ctx(), {"t1": "us"}) == "vendor"
+    doc2 = {"ai_tier1_category": "client", "direction": "inbound", "from_email": "x@sender.zoho-books.in",
+            "subject": "REMINDER 1 - Payment of 5,540 is outstanding", "body": ""}
+    assert ml.party_for(doc2, _Ctx(), {}) == "automated"

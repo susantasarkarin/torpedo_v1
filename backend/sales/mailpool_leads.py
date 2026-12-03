@@ -48,6 +48,10 @@ from app.services import mail_categorizer as mc
 logger = logging.getLogger(__name__)
 
 PARTY_VERSION = 1
+# Senders that are systems, not people: no-reply/notification mailboxes and
+# invoicing services (Zoho Books reminders for our own invoices).
+_SYSTEM_SENDER = re.compile(r"^(no-?reply|do-?not-?reply|notifications?|alerts?|mailer|billing|invoices?)[^@]*@|"
+                            r"@(sender\.|[^@]*zoho-?books\.)", re.IGNORECASE)
 # The Mail Pool label follows the party where the party is decided by who the
 # message is with, not by its wording. Audit 2026-12-03: the AI label filed
 # 199,742 of our own outreach messages (we pitch as a supplier) as "Vendor"
@@ -132,6 +136,13 @@ def party_for(doc: Dict[str, Any], ctx: "mc.Context", rfq_openers: Dict[str, str
     role = ctx.role(other, doc.get("gmail_thread_id"))
     if role:
         return role
+    # AI spot-check 2026-12-03 (companies nobody reviewed): only 32% of
+    # "client" labels held. Suppliers answering an RFQ we sent were read as
+    # clients, and billing/notification senders as client mail.
+    if _SYSTEM_SENDER.search(other):
+        return "automated"
+    if rfq_openers.get(doc.get("gmail_thread_id") or "") == "us":
+        return "vendor"
     if cat == "vendor":
         return "vendor"
     if mc.normalize_subject(doc.get("subject")) in VENDOR_SOURCING_SUBJECTS:
