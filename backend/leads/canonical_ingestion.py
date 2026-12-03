@@ -226,6 +226,43 @@ def deduplicate_and_merge(existing: Dict[str, Any], new_data: Dict[str, Any]) ->
 # SYNC TO LEADS_ENRICHED (For frontend display)
 # =============================================================================
 
+_SEGMENT_BY_ROLE = {"Client": "client", "Vendor": "vendor", "Both (Client & Vendor)": "both", "Internal / Test": "internal"}
+_ROLE_CACHE: Dict[str, Any] = {"at": 0.0, "map": {}}
+
+
+def company_role(domain: str) -> Optional[str]:
+    """The owner-reviewed role of a company domain (email_automation.company_roles,
+    loaded 2026-12-03 from the owner's file: Client / Vendor / Both (Client & Vendor)
+    / Internal / Test), or None. Cached for 10 minutes."""
+    import time
+    domain = (domain or "").strip().lower().lstrip("@")
+    if not domain:
+        return None
+    if time.time() - _ROLE_CACHE["at"] > 600:
+        try:
+            from db import legacy
+            _ROLE_CACHE["map"] = {d["domain"]: d.get("segment") for d in
+                                  legacy()["company_roles"].find({}, {"domain": 1, "segment": 1}) if d.get("domain")}
+            _ROLE_CACHE["at"] = time.time()
+        except Exception as e:
+            logger.warning("company_roles lookup failed: %s", e)
+    return _ROLE_CACHE["map"].get(domain)
+
+
+def _apply_company_role(normalized: Dict[str, Any]) -> None:
+    """A person at a company the owner marked Client / Vendor / Both / Internal is
+    labelled and never a cold-outreach target (enrollment honours
+    cold_outreach_blocked)."""
+    email = normalized.get("email") or ""
+    domain = email.split("@", 1)[1] if "@" in email else (normalized.get("company_domain") or "")
+    role = company_role(domain)
+    if role and role in _SEGMENT_BY_ROLE:
+        normalized["cold_outreach_blocked"] = True
+        normalized["owner_segment"] = role
+        normalized["segment"] = _SEGMENT_BY_ROLE[role]
+        normalized["segment_how"] = "company_roles"
+
+
 def _build_enriched_doc(lead_data: Dict[str, Any], raw_lead_id: str) -> Dict[str, Any]:
     """Build the leads_enriched upsert document (shared by sync_to_enriched
     and the bulk ingestion fast path). None values stripped; includes the
@@ -340,6 +377,11 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             return None
 
         enriched_doc = _build_enriched_doc(lead_data, raw_lead_id)
+        # Owner-reviewed company role (see _apply_company_role); only when set,
+        # so an update never wipes a label or block already on the record.
+        for _k in ("segment", "segment_how", "owner_segment", "cold_outreach_blocked"):
+            if lead_data.get(_k):
+                enriched_doc[_k] = lead_data[_k]
 
         # Upsert key: email (primary) or linkedin_url (fallback for no-email leads).
         # IMPORTANT: When a lead was originally stored by linkedin_url (no email) and
@@ -1104,6 +1146,7 @@ def ingest_lead(
             result['error'] = non_person
             return result
         result['email'] = normalized['email']
+        _apply_company_role(normalized)
 
         # Step 2a: For CSV leads — store the email pattern from known emails
         if source == 'csv' and normalized.get('email'):
