@@ -2794,6 +2794,18 @@ async def startup_event():
                               max_instances=1, coalesce=True, replace_existing=True)
             print("✅ Lead email builder scheduled (20 min)")
 
+            def _company_role_ai_job():
+                try:
+                    from sales.company_role_ai import run as check_company_roles
+                    check_company_roles(new_limit=60)
+                except Exception as e:
+                    print(f"[CompanyRoleAI] Error: {e}")
+
+            scheduler.add_job(_company_role_ai_job, IntervalTrigger(seconds=1800),
+                              id="company_role_ai", name="AI company check: client or vendor, from its mail",
+                              max_instances=1, coalesce=True, replace_existing=True)
+            print("✅ AI company check scheduled (30 min)")
+
             def _company_fit_job():
                 try:
                     from leads.company_fit import run as type_companies

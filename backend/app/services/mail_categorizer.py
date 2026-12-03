@@ -281,6 +281,19 @@ def load_relationships(client) -> Tuple[Dict[str, str], Dict[str, str]]:
                     defaults[key] = "vendor"
     except Exception:  # an unreadable roles table must not stop mail labelling
         pass
+    # Lowest priority: the AI company check's confident verdicts
+    # (sales/company_role_ai.py).
+    try:
+        for r in client["email_automation"]["company_roles_ai"].find(
+                {"status": "decided", "confident": True, "role": {"$in": ["client", "vendor", "both"]}},
+                {"domain": 1, "role": 1}):
+            key = (r.get("domain") or "").strip().lower()
+            if key and key not in rels and key not in OWN_DOMAINS:
+                rels[key] = r["role"]
+                if r["role"] == "both":
+                    defaults[key] = "vendor"
+    except Exception:
+        pass
     return rels, defaults
 
 
