@@ -2785,7 +2785,7 @@ async def startup_event():
             def _email_builder_job():
                 try:
                     from leads.email_builder import run as build_emails
-                    build_emails(limit=15)
+                    build_emails(limit=60)
                 except Exception as e:
                     print(f"[EmailBuilder] Error: {e}")
 

@@ -191,6 +191,11 @@ def proven_pattern(client, domain: str) -> Optional[Dict[str, Any]]:
                 "examples": [{"email": e, "name": ""} for e in (p.get("examples") or [])[:3]]}
     # A looked-up pattern (Skrapp now; Hunter's stored answers from before
     # 2026-10-15 stay valid data).
+    # The owner's reviewed company formats (2026-12-02 file, each derived from
+    # emails seen verified; High = 0.9, Medium = 0.7 -- Low 0.5 not trusted).
+    if p.get("source") == "owner_review_2026-12-02" and float(p.get("confidence") or 0) >= 0.7:
+        return {"form": p["pattern"].split("@")[0], "source": "owner_format", "confidence": float(p["confidence"]),
+                "examples": [{"email": e, "name": ""} for e in (p.get("examples") or [])[:3]]}
     if p.get("source") in ("skrapp", "hunter_io") and p.get("pattern"):
         return {"form": p["pattern"].split("@")[0], "source": p["source"], "confidence": 0.8,
                 "examples": [{"email": e, "name": ""} for e in (p.get("examples") or [])[:3]]}
@@ -439,7 +444,10 @@ def run(client=None, limit: int = 15, now: Optional[datetime] = None) -> Dict[st
         stats[rec["status"]] = stats.get(rec["status"], 0) + 1
         if rec["status"] == "model_unavailable":
             unavailable += 1
-            if unavailable >= 3:  # the model is down; stop rather than churn
+            # The model is down; stop rather than churn -- unless requests go to
+            # the Claude Code queue (AI_QUEUE_ONLY), where each one simply waits
+            # for the hourly scheduled task and is answered on a later run.
+            if unavailable >= 3 and os.getenv("AI_QUEUE_ONLY", "").strip().lower() not in ("1", "true", "yes"):
                 break
         else:
             unavailable = 0

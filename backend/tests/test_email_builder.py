@@ -170,3 +170,18 @@ def test_structure_of_a_delivered_outreach_address():
     first, last = es.split_name("Priya Sharma")
     label, form = es.structure_of("priya.sharma@acme.com", first, last)
     assert form and "{first}" in form and "{last}" in form
+
+
+def test_owner_reviewed_formats_are_trusted_from_medium_up():
+    """The owner's 2026-12-02 company formats (from verified emails) predict
+    addresses before Skrapp is asked; Low (0.5) formats are not trusted."""
+    from leads.email_pattern_system import render_pattern_email
+    client = {"email_automation": {"email_patterns": _Col([
+        {"domain": "acme.com", "pattern": "{first}.{last}@{domain}", "confidence": 0.7,
+         "source": "owner_review_2026-12-02"},
+        {"domain": "lowco.com", "pattern": "{f}{last}@{domain}", "confidence": 0.5,
+         "source": "owner_review_2026-12-02"}])}}
+    p = eb.proven_pattern(client, "acme.com")
+    assert p["source"] == "owner_format" and p["confidence"] == 0.7
+    assert render_pattern_email(p["form"], "Jane", "Doe", "acme.com") == "jane.doe@acme.com"
+    assert eb.proven_pattern(client, "lowco.com") is None
