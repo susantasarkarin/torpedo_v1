@@ -604,8 +604,12 @@ def lead_view_clause(view: str) -> dict:
       ai_database — everything else (prospects we have not heard from)
     """
     two_way_sources = GMAIL_SOURCES + ["gmail_contact", "gmail_calendar", "gmail_reply", "outreach_reply", "website_form"]
+    # mail_two_way: they wrote to us and we to them in the synced mailbox
+    # (set by the mail-pool pass; 250 such people sat in the AI Database
+    # because their record came from a CSV or search, audit 2026-12-03).
     qualified = {"$or": [{"source": {"$in": two_way_sources}},
-                         {"outreach_replied_at": {"$exists": True}}]}
+                         {"outreach_replied_at": {"$exists": True}},
+                         {"mail_two_way": True}]}
     not_contact = {"stage": {"$nin": CONTACT_STAGES}}
     if view == "contacts":
         return {"stage": {"$in": CONTACT_STAGES}}
