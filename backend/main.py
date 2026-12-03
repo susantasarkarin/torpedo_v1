@@ -1017,6 +1017,8 @@ except Exception as e:
 # "Needs your attention" for the main dashboard
 from routers import attention as attention_router
 app.include_router(attention_router.router, prefix="/api")
+from routers import ai_queue as ai_queue_router
+app.include_router(ai_queue_router.router)
 
 # RFQ (Request for Quote) router
 try:
@@ -2879,7 +2881,7 @@ async def startup_event():
             def _backlog_drain_job():
                 try:
                     from leads.backlog_drain import drain
-                    drain(limit=10)
+                    drain(limit=40)
                 except Exception as e:
                     print(f"[BacklogDrain] Error: {e}")
 

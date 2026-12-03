@@ -74,12 +74,15 @@ def drain(limit: int = 10, now: Optional[datetime] = None, db=None) -> Dict[str,
     fields = set(LeadInput.model_fields) if hasattr(LeadInput, "model_fields") else set(LeadInput.__fields__)
     stats = {"batches": 0, "nothing_new": 0, "profiles": 0, "extracted": 0, "imported": 0, "model_busy": False}
     icps: Dict[str, Optional[str]] = {}
+    tried = []  # batches handled in this run (an unanswered one goes back to pending)
     for _ in range(limit):
-        doc = col.find_one_and_update({"status": "pending"}, {"$set": {"status": "draining", "updated_at": now}},
+        doc = col.find_one_and_update({"status": "pending", "_id": {"$nin": tried}},
+                                      {"$set": {"status": "draining", "updated_at": now}},
                                       sort=[("created_at", 1)])
         if not doc:
             break
         stats["batches"] += 1
+        tried.append(doc["_id"])
         fresh = new_profiles(doc.get("results"), have)
         if not fresh:
             stats["nothing_new"] += 1
@@ -92,9 +95,9 @@ def drain(limit: int = 10, now: Optional[datetime] = None, db=None) -> Dict[str,
         leads = asyncio.run(extract_leads_from_google_results(fresh, query, start=int(doc.get("start") or 1)))
         if not leads:
             back = col.find_one({"_id": doc["_id"]}, {"status": 1}) or {}
-            if back.get("status") == "pending":  # the model was busy; extraction re-stashed it
+            if back.get("status") == "pending":  # no model answered; extraction re-stashed it
                 stats["model_busy"] = True
-                break
+                continue  # its request is now in the Claude Code queue; queue the next batch too
             col.update_one({"_id": doc["_id"]}, {"$set": {"status": "consumed", "consumed_by": "drain",
                                                           "consumed_at": now, "imported": 0}})
             continue

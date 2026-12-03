@@ -80,6 +80,68 @@ DEFAULTS: Dict[str, Any] = {
 }
 
 _UNAVAILABLE: Dict[str, float] = {}       # tier -> retry-after epoch (no credit / bad key / outage)
+
+
+# ---------------------------------------------------------------------------
+# Claude Code queue (owner, 2026-12-03): the owner runs Torpedo's AI work on a
+# Claude Code subscription instead of the Anthropic API. When no API tier
+# answers (or AI_QUEUE_ONLY=1 skips them), the request -- the caller's own
+# system prompt, input and schema -- is saved in ai_governance.ai_queue. A
+# Claude Code cloud scheduled task answers it through routers/ai_queue.py.
+# When the caller retries (every job here already retries), the stored answer
+# is returned and judged by the caller's own checks, exactly like a model
+# answer. Nothing on this server uses the subscription's credentials.
+# ---------------------------------------------------------------------------
+def _queue_only() -> bool:
+    import os
+    return (os.getenv("AI_QUEUE_ONLY") or "").strip().lower() in ("1", "true", "yes")
+
+
+def _queue_key(task: str, system: str, user: str, schema: Optional[Dict[str, Any]]) -> str:
+    import hashlib
+    blob = json.dumps([task, system, user, schema], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _queued_answer(db, task, system, user, schema, check) -> Any:
+    """The Claude Code answer to this exact request, if one passed the caller's
+    checks; a failing answer sends the request back to pending."""
+    try:
+        q = db["ai_queue"]
+        key = _queue_key(task, system, user, schema)
+        doc = q.find_one({"_id": key, "status": {"$in": ["answered", "used"]}}, {"answer": 1})
+        if not doc:
+            return None
+        data = doc.get("answer")
+        problems = []
+        p = _validate(data, schema)
+        if p:
+            problems.append(p)
+        if not problems and check:
+            problems += list(check(data) or [])
+        if problems:
+            q.update_one({"_id": key}, {"$set": {"status": "pending", "answer": None,
+                                                 "rejected_problems": [str(x)[:200] for x in problems[:5]],
+                                                 "rejected_at": datetime.utcnow()}})
+            return None
+        q.update_one({"_id": key}, {"$set": {"status": "used", "used_at": datetime.utcnow()}, "$inc": {"uses": 1}})
+        return data
+    except Exception as e:
+        logger.warning("ai_queue lookup failed: %s", e)
+        return None
+
+
+def _enqueue(db, task, system, user, schema, max_tokens=None) -> None:
+    try:
+        now = datetime.utcnow()
+        db["ai_queue"].update_one(
+            {"_id": _queue_key(task, system, user, schema)},
+            {"$setOnInsert": {"task": task, "system": system, "user": user, "schema": schema,
+                              "max_tokens": max_tokens, "status": "pending", "created_at": now},
+             "$set": {"last_requested_at": now}, "$inc": {"requests": 1}},
+            upsert=True)
+    except Exception as e:
+        logger.warning("ai_queue enqueue failed: %s", e)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<![\w/])\+\d[\d\s\-()]{7,16}\d|\b\d{3,5}[\s-]\d{3,4}[\s-]\d{3,4}\b")
 
@@ -345,6 +407,14 @@ def run(*, task: str, system: str, subject: str = "", body: str = "", body_is_ht
     if not c.get("enabled", True):
         return {"status": "skipped", "data": None, "problems": ["ladder disabled"], "tier": None,
                 "attempts": attempts, "review_item": None, "job_id": None}
+    queued = _queued_answer(db, task, system, clean, schema,
+                            (lambda d: code_check(d, clean)) if code_check else None)
+    if queued is not None:
+        _log(db, task, ref, {"tier": "claude_code", "status": "ok"}, now)
+        attempts.append({"tier": "claude_code", "status": "ok"})
+        return _finish(task, queued, "claude_code", attempts, tcfg, ref, bu, clean, db, now)
+    if _queue_only():
+        ladder = []
     for tier in ladder:
         if tier not in (c.get("models") or {}):
             continue
@@ -363,6 +433,13 @@ def run(*, task: str, system: str, subject: str = "", body: str = "", body_is_ht
             return _finish(task, a["data"], tier, attempts, tcfg, ref, bu, clean, db, now)
         if a.get("data") is not None:
             best = {"tier": tier, "data": a["data"], "problems": a.get("problems") or []}
+    if best is None:
+        # No model answered at all (no API credit, or queue-only): wait for the
+        # Claude Code queue instead of opening a review item on every retry.
+        _enqueue(db, task, system, clean, schema)
+        attempts.append({"tier": "claude_code", "status": "queued", "problems": ["waiting for the Claude Code queue"]})
+        return {"status": "failed", "data": None, "problems": ["waiting for the Claude Code queue"], "tier": None,
+                "attempts": attempts, "review_item": None, "job_id": None}
     # nobody passed the checks: one review item with the best attempt
     problems = (best or {}).get("problems") or [p for at in attempts for p in (at.get("problems") or [])][:6]
     if not enqueue_on_fail:      # the caller already has its own review item (e.g. a reply draft for one)
@@ -414,7 +491,13 @@ def escalate_json(*, task: str, system: str, user: str, schema: Optional[Dict[st
     attempts: List[Dict[str, Any]] = []
     if not c.get("enabled", True):
         return None, None, [{"tier": None, "status": "skipped", "problems": ["ladder disabled"]}]
+    queued = _queued_answer(db, task, system, user, schema, check)
+    if queued is not None:
+        _log(db, task, None, {"tier": "claude_code", "status": "ok"}, None)
+        return queued, "claude_code", [{"tier": "claude_code", "status": "ok"}]
     ladder = list(tiers or (c.get("task_tiers") or {}).get(task) or c.get("default_tiers") or ["haiku", "sonnet"])
+    if _queue_only():
+        ladder = []
     for tier in ladder:
         if tier not in (c.get("models") or {}):
             continue
@@ -432,6 +515,8 @@ def escalate_json(*, task: str, system: str, user: str, schema: Optional[Dict[st
         attempts.append({k: a.get(k) for k in ("tier", "status", "problems", "error", "usd")})
         if a["status"] == "ok":
             return a["data"], tier, attempts
+    _enqueue(db, task, system, user, schema, max_tokens)
+    attempts.append({"tier": "claude_code", "status": "queued", "problems": ["waiting for the Claude Code queue"]})
     return None, None, attempts
 
 
