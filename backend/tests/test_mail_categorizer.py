@@ -253,3 +253,22 @@ def test_model_only_rfq_is_kept_as_a_suggestion_not_a_label(monkeypatch):
 
 def test_reset_password_notice_is_automated():
     assert _in("Reset Password", "researchers@theoremreach.com")["category"] == "automated"
+
+
+def test_owner_company_roles_count_as_person_set_relationships():
+    """Owner-reviewed company roles (2026-12-02) decide client/vendor; an
+    explicit party_relationships entry for the same key still wins."""
+    class _C:
+        def __init__(self, rows): self.rows = rows
+        def find(self, *a, **k): return list(self.rows)
+    db, name = mc.RELATIONSHIPS_COLLECTION
+    client = {db: {name: _C([{"key": "cint.com", "relationship": "client"}])}}
+    client.setdefault("email_automation", {})["company_roles"] = _C([
+        {"domain": "cint.com", "segment": "Vendor"},
+        {"domain": "ipsos.com", "segment": "Client"},
+        {"domain": "toluna.com", "segment": "Both (Client & Vendor)"},
+        {"domain": "cogentixresearch.com", "segment": "Internal / Test"}])
+    rels, defaults = mc.load_relationships(client)
+    assert rels["cint.com"] == "client" and rels["ipsos.com"] == "client"
+    assert rels["toluna.com"] == "both" and defaults["toluna.com"] == "vendor"
+    assert "cogentixresearch.com" not in rels

@@ -48,6 +48,11 @@ from app.services import mail_categorizer as mc
 logger = logging.getLogger(__name__)
 
 PARTY_VERSION = 1
+# The Mail Pool label follows the party where the party is decided by who the
+# message is with, not by its wording. Audit 2026-12-03: the AI label filed
+# 199,742 of our own outreach messages (we pitch as a supplier) as "Vendor"
+# and 31,095 internal ones as "Client".
+PARTY_SEGMENT = {"outreach": "Outreach", "internal": "Internal", "client": "Client", "vendor": "Vendor"}
 CLIENT_CATEGORIES = {"client", "rfq", "active_deal", "proposal", "new_inquiry", "outreach_reply"}
 DEAL_CATEGORIES = {"rfq", "active_deal", "proposal"}
 TRIAGE_SOURCE = "mail_pool_triage"
@@ -190,7 +195,9 @@ def run_message_pass(client, ctx=None, limit: Optional[int] = None, batch_size: 
         party = party_for(doc, ctx, openers)
         stats["processed"] += 1
         stats["by_party"][party] = stats["by_party"].get(party, 0) + 1
+        seg = PARTY_SEGMENT.get(party)
         ops.append(UpdateOne({"_id": doc["_id"]}, {"$set": {
+            **({"segment": seg, "segment_source": "mail_party"} if seg else {}),
             "mail_party": party,
             "mail_counterparty": counterparty(doc),
             "mail_summary": extract_summary(doc.get("subject"), doc.get("body") or doc.get("snippet")),
@@ -203,6 +210,11 @@ def run_message_pass(client, ctx=None, limit: Optional[int] = None, batch_size: 
             ops = []
     if ops:
         col.bulk_write(ops, ordered=False)
+    # The mail AI writes its own label when it reads a message, possibly after
+    # this pass; put the party label back on those.
+    for party, seg in PARTY_SEGMENT.items():
+        col.update_many({"mail_party": party, "segment_source": {"$ne": "mail_party"}},
+                        {"$set": {"segment": seg, "segment_source": "mail_party"}})
     return stats
 
 

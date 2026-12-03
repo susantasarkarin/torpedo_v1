@@ -266,7 +266,25 @@ def load_relationships(client) -> Tuple[Dict[str, str], Dict[str, str]]:
         rels[key] = r["relationship"]
         if r["relationship"] == "both":
             defaults[key] = r.get("default") if r.get("default") in ("client", "vendor") else "vendor"
+    # The owner's reviewed company roles (email_automation.company_roles,
+    # 2026-12-02 file) are person-set too; a party_relationships entry for the
+    # same key still wins. Before this, 2,507 messages from companies the
+    # owner marked Vendor were filed as clients (audit 2026-12-03).
+    try:
+        for r in client["email_automation"]["company_roles"].find(
+                {"domain": {"$type": "string"}}, {"domain": 1, "segment": 1}):
+            key = r["domain"].strip().lower()
+            rel = OWNER_ROLE_TO_RELATIONSHIP.get(str(r.get("segment") or "").split(" ")[0].lower())
+            if key and rel and key not in rels and key not in OWN_DOMAINS:
+                rels[key] = rel
+                if rel == "both":
+                    defaults[key] = "vendor"
+    except Exception:  # an unreadable roles table must not stop mail labelling
+        pass
     return rels, defaults
+
+
+OWNER_ROLE_TO_RELATIONSHIP = {"client": "client", "vendor": "vendor", "both": "both"}
 
 
 def thread_openers(client, keys) -> Dict[str, str]:
