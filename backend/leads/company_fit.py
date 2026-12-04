@@ -62,7 +62,7 @@ COLLECTION = "company_types"
 # a food) -- the LinkedIn lookup settles the rest.
 SEED: Dict[str, str] = {
     "ipsos": "mr_agency", "kantar": "mr_agency", "nielsen": "mr_agency", "nielseniq": "mr_agency",
-    "gfk": "mr_agency", "dynata": "mr_agency", "toluna": "mr_agency", "cint": "mr_agency",
+    "gfk": "mr_agency", "toluna": "mr_agency", "cint": "mr_agency",
     "lucidhq": "mr_agency", "purespectrum": "mr_agency", "yougov": "mr_agency",
     "hansa research": "mr_agency", "market xcel": "mr_agency", "marketxcel": "mr_agency",
     "iqvia": "mr_agency", "circana": "mr_agency", "schlesinger": "mr_agency",
@@ -325,12 +325,8 @@ def set_type(name: str, domain: str, ctype: str, source: str = "manual", evidenc
     return {"rebasketed": rebasket_company(db, name, domain, ctype)}
 
 
-def rebasket_company(db, name: str, domain: str, ctype: str) -> int:
-    """Put every lead at this company in the basket its type gives (E when the
-    company fits no campaign). The periodic enrollment sync picks them up."""
-    basket = BASKET_FOR_TYPE.get(ctype, "E")
-    names = {"A": "Survey Fieldwork", "B": "Cogentix Research", "C": "BIMwave", "E": "Nurture / Unqualified"}
-    tags = {"A": ["survey_fieldwork"], "B": ["cogentix"], "C": ["bimwave"], "E": ["nurture"]}
+def _company_ors(name: str, domain: str) -> List[Dict[str, Any]]:
+    """leads_enriched clauses matching every lead at this company."""
     ors: List[Dict[str, Any]] = []
     d = normalise_domain(domain)
     if d:
@@ -338,6 +334,42 @@ def rebasket_company(db, name: str, domain: str, ctype: str) -> int:
     if name and len(name.strip()) >= 2:
         rx = {"$regex": f"^\\s*{re.escape(name.strip())}\\s*$", "$options": "i"}
         ors += [{"company_name": rx}, {"company": rx}]
+    return ors
+
+
+def set_relationship(name: str, domain: str, relationship: Optional[str],
+                     client=None) -> Optional[str]:
+    """Record that this company is our vendor/client (None clears what was set
+    here), as a person said on a lead's ICP. A company with a relationship is
+    never cold-mailed (decide()). The relationship now in force is copied onto
+    the company's leads as company_relationship for the ICP column."""
+    if relationship is not None and relationship not in EXCLUDED_RELATIONSHIPS:
+        raise ValueError(f"relationship must be one of {EXCLUDED_RELATIONSHIPS}")
+    db = _db(client)
+    col = db["party_relationships"]
+    keys = [k for k in (normalise_domain(domain), (name or "").strip().lower()) if k]
+    now = datetime.utcnow()
+    for k in keys:
+        if relationship:
+            col.update_one({"key": k}, {"$set": {"key": k, "relationship": relationship,
+                                                 "source": "leads_icp", "at": now}}, upsert=True)
+        else:
+            col.delete_many({"key": k, "source": "leads_icp"})
+    rel = _relationship(db, name, domain)
+    ors = _company_ors(name, domain)
+    if ors:
+        upd = {"$set": {"company_relationship": rel}} if rel else {"$unset": {"company_relationship": ""}}
+        db["leads_enriched"].update_many({"$or": ors}, upd)
+    return rel
+
+
+def rebasket_company(db, name: str, domain: str, ctype: str) -> int:
+    """Put every lead at this company in the basket its type gives (E when the
+    company fits no campaign). The periodic enrollment sync picks them up."""
+    basket = BASKET_FOR_TYPE.get(ctype, "E")
+    names = {"A": "Survey Fieldwork", "B": "Cogentix Research", "C": "BIMwave", "E": "Nurture / Unqualified"}
+    tags = {"A": ["survey_fieldwork"], "B": ["cogentix"], "C": ["bimwave"], "E": ["nurture"]}
+    ors = _company_ors(name, domain)
     if not ors:
         return 0
     seg = {"A": "survey_fieldwork", "B": "cogentix", "C": "bimwave"}.get(basket)

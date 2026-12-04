@@ -202,6 +202,7 @@ function Leads() {
         storageKey="sales_leads_col_widths"
         onRowClick={lead => navigate(`/admin/campaign/ai-leads/${lead._id}`)}
         onStatusUpdated={handleStatusUpdated}
+        onIcpUpdated={() => fetchLeads()}
         filterPanel={showFilters && (
           <div className="lead-table-filters">
             <select value={basket} onChange={e => { setBasket(e.target.value); setPage(1) }} aria-label="ICP segment">
@@ -209,6 +210,8 @@ function Leads() {
               <option value="A">A — Survey Fieldwork</option>
               <option value="B">B — Cogentix Research</option>
               <option value="C">C — BIMwave</option>
+              <option value="E">Not ICP</option>
+              <option value="vendor">Vendor</option>
             </select>
             <select value={fitTier} onChange={e => { setFitTier(e.target.value); setPage(1) }} aria-label="Fit tier">
               <option value="">All Fit Tiers</option>

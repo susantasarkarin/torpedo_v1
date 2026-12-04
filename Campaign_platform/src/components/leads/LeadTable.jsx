@@ -95,7 +95,7 @@ export function ReplyCell({ lead }) {
 
 export function LeadStatusBadge({ lead, onUpdated }) {
   const [saving, setSaving] = useState(false)
-  const isNurture = !lead.lead_status && lead.classification_basket === "E"
+  const isNurture = !lead.lead_status && lead.classification_basket === "E" && lead.company_relationship !== "vendor"
   const current = lead.lead_status || (isNurture ? "Nurture" : "Neutral")
   const s = isNurture ? NURTURE_STYLE : (LEAD_STATUS_STYLE[current] || LEAD_STATUS_STYLE.Neutral)
 
@@ -127,6 +127,65 @@ export function LeadStatusBadge({ lead, onUpdated }) {
         {STATUS_OPTIONS.map(opt => (
           <option key={opt} value={opt}>{LEAD_STATUS_STYLE[opt].icon} {opt}</option>
         ))}
+      </select>
+    </div>
+  )
+}
+
+const ICP_CHOICES = [
+  { value: "A", label: "A — Survey Fieldwork" },
+  { value: "B", label: "B — Cogentix Research" },
+  { value: "C", label: "C — BIMwave" },
+  { value: "E", label: "Not ICP" },
+  { value: "vendor", label: "Vendor" },
+]
+const VENDOR_STYLE = { bg: "#f1f5f9", color: "#334155", border: "#cbd5e1" }
+
+// The ICP is the company's: changing it here moves every lead at that
+// company and is kept as a manual type the automatic lookup never replaces.
+export function IcpCell({ lead, onUpdated }) {
+  const [saving, setSaving] = useState(false)
+  const [override, setOverride] = useState(null)
+  const basket = lead.classification_basket
+  const current = override ?? (lead.company_relationship === "vendor" ? "vendor"
+    : ICP_BASKETS.includes(basket) ? basket : basket === "E" ? "E" : "")
+  const s = current === "vendor" ? VENDOR_STYLE : BASKET_COLORS[current] || LEAD_STATUS_STYLE.Neutral
+
+  const handleChange = async (e) => {
+    e.stopPropagation()
+    const segment = e.target.value
+    if (!segment || segment === current) return
+    const company = lead.company_name || lead.company || lead.company_domain || "this company"
+    const label = ICP_CHOICES.find(c => c.value === segment).label
+    if (!window.confirm(`Set ICP to "${label}" for every lead at ${company}?`)) return
+    setSaving(true)
+    try {
+      const res = await authFetch(buildApiUrl(`/leads/${lead._id}/icp`), {
+        method: "PATCH",
+        headers: { Authorization: localStorage.getItem("session_id"), "Content-Type": "application/json" },
+        body: JSON.stringify({ segment }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { window.alert(data.detail || "Could not change the ICP"); return }
+      setOverride(segment)
+      onUpdated?.(lead._id, segment, data)
+    } catch (err) {
+      window.alert(`Could not change the ICP: ${err.message}`)
+    } finally { setSaving(false) }
+  }
+
+  return (
+    <div style={{ display: "inline-block", maxWidth: "100%" }} onClick={e => e.stopPropagation()}>
+      <select
+        value={current}
+        onChange={handleChange}
+        disabled={saving}
+        aria-label="ICP segment"
+        title="Change the ICP for every lead at this company"
+        style={{ ...pill(s), padding: "2px 6px", fontWeight: 700, cursor: "pointer", appearance: "auto" }}
+      >
+        {!current && <option value="">—</option>}
+        {ICP_CHOICES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
       </select>
     </div>
   )
@@ -173,16 +232,7 @@ export const LEAD_COLUMNS = {
   },
   icp: {
     label: "ICP Segment", width: 190,
-    render: (lead) => {
-      if (!ICP_BASKETS.includes(lead.classification_basket)) return DASH
-      const code = lead.classification_basket
-      const name = lead.classification_basket_name?.split(":")[0]?.split("(")[0]?.trim() || code
-      return (
-        <span className="cell-clip" title={`${code} — ${name}`} style={{ ...pill(BASKET_COLORS[code]), fontWeight: 700 }}>
-          {code} — {name}
-        </span>
-      )
-    },
+    render: (lead, { onIcpUpdated }) => <IcpCell lead={lead} onUpdated={onIcpUpdated} />,
   },
   fit: {
     label: "Fit Tier", width: 110,
@@ -378,7 +428,7 @@ function ResizableHeader({ col, width, onResize, onReset, sort, onSort }) {
  *               cells); Finance lists pass their own
  */
 export default function LeadTable({
-  leads, columns, storageKey, onRowClick, selection, onStatusUpdated,
+  leads, columns, storageKey, onRowClick, selection, onStatusUpdated, onIcpUpdated,
   sort, onSort, toolbar, filterPanel, empty, catalog = LEAD_COLUMNS,
 }) {
   const defaults = columns.map(c => (typeof c === "string" ? { key: c, ...catalog[c] } : c))
@@ -459,7 +509,7 @@ export default function LeadTable({
                   />
                 </td>
               )}
-              {cols.map(c => <td key={c.key}>{c.render(lead, { onStatusUpdated })}</td>)}
+              {cols.map(c => <td key={c.key}>{c.render(lead, { onStatusUpdated, onIcpUpdated })}</td>)}
             </tr>
           ))}
         </tbody>

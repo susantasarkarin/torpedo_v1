@@ -721,7 +721,9 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
     if getattr(filters, 'bounce_recovery_status', None):
         query["bounce_recovery_status"] = filters.bounce_recovery_status
 
-    if filters.basket:
+    if filters.basket == "vendor":
+        query["company_relationship"] = "vendor"
+    elif filters.basket:
         query["classification_basket"] = filters.basket
 
     if filters.source:
@@ -757,11 +759,13 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
     if getattr(filters, "lead_status", None):
         unset = {"lead_status": {"$in": [None, ""]}}
         if filters.lead_status == "Nurture":
-            query.setdefault("$and", []).extend([unset, {"classification_basket": "E"}])
+            query.setdefault("$and", []).extend([unset, {"classification_basket": "E"},
+                                                  {"company_relationship": {"$ne": "vendor"}}])
         elif filters.lead_status == "Neutral":
             query.setdefault("$and", []).append({"$or": [
                 {"lead_status": "Neutral"},
                 {"$and": [unset, {"classification_basket": {"$ne": "E"}}]},
+                {"$and": [unset, {"company_relationship": "vendor"}]},
             ]})
         else:
             query["lead_status"] = filters.lead_status

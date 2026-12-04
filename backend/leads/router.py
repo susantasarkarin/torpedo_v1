@@ -3144,6 +3144,49 @@ async def get_enriched_lead_email_endpoint(lead_id: str, email_id: str):
     return {"email": email}
 
 
+ICP_CHOICE_TYPE = {"A": "mr_agency", "B": "brand", "C": "aec", "E": "other", "vendor": "other"}
+
+
+@router.patch("/{lead_id}/icp")
+async def update_lead_icp_endpoint(lead_id: str, data: dict = Body(...)):
+    """
+    PATCH /leads/{lead_id}/icp  {"segment": "A" | "B" | "C" | "E" | "vendor"}
+
+    A person corrects the ICP. It is the COMPANY's ICP, so every lead at the
+    company moves with it, and it is stored as a manual company type that the
+    automatic lookup never replaces. "vendor" records the company as our vendor
+    (never cold-mailed) and parks its leads in E.
+    """
+    from bson import ObjectId
+    from . import company_fit
+
+    segment = data.get("segment")
+    if segment not in ICP_CHOICE_TYPE:
+        raise HTTPException(status_code=400, detail=f"segment must be one of: {', '.join(ICP_CHOICE_TYPE)}")
+    try:
+        obj_id = ObjectId(lead_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid lead ID format")
+    lead = leads_enriched_collection.find_one(
+        {"_id": obj_id}, {"company_name": 1, "company": 1, "company_domain": 1, "email": 1})
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    name = (lead.get("company_name") or lead.get("company") or "").strip()
+    domain = company_fit.normalise_domain(lead.get("company_domain") or "")
+    if not domain and "@" in (lead.get("email") or ""):
+        d = company_fit.normalise_domain(lead["email"].rsplit("@", 1)[1])
+        domain = "" if d in company_fit._WEBMAIL else d
+    if not name and not domain:
+        raise HTTPException(status_code=400, detail="Lead has no company name or domain to set the ICP on")
+
+    rel = company_fit.set_relationship(name, domain, "vendor" if segment == "vendor" else None)
+    result = company_fit.set_type(name, domain, ICP_CHOICE_TYPE[segment], source="manual",
+                                  evidence=f"ICP set to {segment} by a person on lead {lead_id}")
+    return {"success": True, "segment": segment, "company": name or domain,
+            "relationship": rel, "leads_updated": result.get("rebasketed", 0)}
+
+
 @router.patch("/{lead_id}/status")
 async def update_lead_status_endpoint(lead_id: str, data: dict = Body(...)):
     """
