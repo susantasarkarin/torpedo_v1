@@ -42,6 +42,8 @@ def _col():
     if not _indexes_done:
         try:
             col.create_index([("user", 1), ("created_at", -1)], name="user_created")
+            col.create_index([("user", 1), ("conversation_id", 1), ("created_at", 1)],
+                             name="user_conversation")
         except Exception as e:  # pragma: no cover - best effort
             logger.debug("knowledge_base_jobs index: %s", e)
         _indexes_done = True
@@ -80,6 +82,7 @@ def _model_name(tier: Optional[str]) -> str:
 def view(job: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "job_id": job["_id"],
+        "conversation_id": job.get("conversation_id"),
         "kind": job.get("kind"),
         "status": job.get("status"),
         "result_markdown": job.get("result_markdown"),
@@ -94,7 +97,8 @@ def view(job: Dict[str, Any]) -> Dict[str, Any]:
 
 def create(*, user: str, kind: str, task: str, text: str, filters: Dict[str, Any], k: int,
            citations: List[Dict[str, Any]], system: str, prompt: str, max_tokens: int,
-           immediate_markdown: Optional[str] = None) -> Dict[str, Any]:
+           immediate_markdown: Optional[str] = None,
+           conversation_id: Optional[str] = None) -> Dict[str, Any]:
     """Create the job and run it through the ladder once (blocking: call via a thread).
     `immediate_markdown` finishes the job without any AI call (e.g. no sources)."""
     now = _now()
@@ -103,6 +107,7 @@ def create(*, user: str, kind: str, task: str, text: str, filters: Dict[str, Any
         "question_or_brief": text, "filters": filters, "k": k, "citations": citations,
         "status": "queued", "result_markdown": None, "model": None, "error": None,
         "queue_id": None, "created_at": now, "answered_at": None,
+        "conversation_id": conversation_id,
     }
     if immediate_markdown is not None:
         job.update(status="done", result_markdown=immediate_markdown, model="none", answered_at=now)
@@ -166,3 +171,44 @@ def get(job_id: str, user: str) -> Optional[Dict[str, Any]]:
 def recent(user: str, limit: int = 20) -> List[Dict[str, Any]]:
     docs = list(_col().find({"user": user}).sort("created_at", -1).limit(limit))
     return [resolve(d) for d in docs]
+
+
+# ------------------------------------------------------------ chat conversations
+# A conversation is the ordered list of a user's "chat" jobs sharing one
+# conversation_id: each job is one user message plus the assistant's reply.
+
+def conversation_jobs(user: str, conversation_id: str) -> List[Dict[str, Any]]:
+    docs = list(_col().find({"user": user, "conversation_id": conversation_id})
+                .sort("created_at", 1))
+    return [resolve(d) for d in docs]
+
+
+def conversations(user: str, limit: int = 50) -> List[Dict[str, Any]]:
+    for d in _col().find({"user": user, "kind": "chat", "status": "queued"}).limit(50):
+        resolve(d)          # refresh pending flags from the AI queue
+    convs: Dict[str, Dict[str, Any]] = {}
+    docs = _col().find({"user": user, "kind": "chat"},
+                       {"conversation_id": 1, "question_or_brief": 1, "created_at": 1, "status": 1}
+                       ).sort("created_at", -1).limit(3000)
+    for d in docs:                       # newest first
+        cid = d.get("conversation_id")
+        if not cid:
+            continue
+        c = convs.setdefault(cid, {"conversation_id": cid, "updated_at": d.get("created_at"),
+                                   "message_count": 0, "pending": False, "first": None})
+        c["message_count"] += 1
+        c["pending"] = c["pending"] or d.get("status") == "queued"
+        c["first"] = d.get("question_or_brief")      # ends as the oldest message
+    out = sorted(convs.values(), key=lambda c: c["updated_at"] or _now(), reverse=True)[:limit]
+    return [{"conversation_id": c["conversation_id"], "title": title_of(c["first"]),
+             "updated_at": _iso(c["updated_at"]), "message_count": c["message_count"],
+             "pending": c["pending"]} for c in out]
+
+
+def delete_conversation(user: str, conversation_id: str) -> int:
+    return _col().delete_many({"user": user, "conversation_id": conversation_id}).deleted_count
+
+
+def title_of(text: Optional[str]) -> str:
+    t = " ".join(str(text or "").split())
+    return (t[:60] + "…") if len(t) > 60 else (t or "New chat")

@@ -94,6 +94,45 @@ def draft_system(kind: str) -> str:
     )
 
 
+CHAT_SYSTEM = (
+    "You are the AI Assistant of Cogentix Research, a global market-research firm. "
+    "You help the team the way a senior research consultant would: answering questions "
+    "about past projects, proposals, questionnaires, costings, reports and email threads, "
+    "and drafting new proposals, questionnaires, case studies and emails.\n\n"
+    "Each turn comes with numbered SOURCES retrieved from the company knowledge base. "
+    "When you use them, cite inline as [1], [2]. Keep tables as markdown tables. For "
+    "facts about the company, its clients, projects, prices, CPIs, incidence or sample "
+    "sizes, use ONLY the sources; if they do not cover it, say so or write a "
+    "[placeholder]. Never invent figures, client names or prices. For general help "
+    "(rewording, structuring, research methodology, best practice) you may use your own "
+    "expertise.\n\n"
+    "When asked to draft a document, follow these house structures:\n"
+    "- Proposal: " + OUTLINES["proposal"].split(":\n", 1)[1].replace("\n", "; ") + "\n"
+    "- Questionnaire: " + OUTLINES["questionnaire"] + "\n"
+    "- Case study: Challenge, Approach, Results, Impact.\n"
+    "Write \"Cogentix Research\" in full on first mention in client-facing drafts.\n\n"
+    "The CONVERSATION SO FAR is context for follow-up questions; answer the LATEST "
+    "MESSAGE.\n\n" + VOICE + "\n\n" + OUTPUT_FORMAT
+)
+
+MAX_HISTORY_TURNS = 6
+MAX_HISTORY_ANSWER = 3000
+
+
+def chat_prompt(history: List[Dict[str, str]], message: str, sources: str) -> str:
+    """history: [{"user": str, "assistant": str}] oldest first (answered turns only)."""
+    turns = []
+    for h in history[-MAX_HISTORY_TURNS:]:
+        ans = str(h.get("assistant") or "")
+        if len(ans) > MAX_HISTORY_ANSWER:
+            ans = ans[:MAX_HISTORY_ANSWER] + " …[truncated]"
+        turns.append(f"USER: {h.get('user')}\nASSISTANT: {ans}")
+    convo = "\n\n".join(turns) if turns else "(new conversation)"
+    return (f"CONVERSATION SO FAR:\n\n{convo}\n\n=====\n\n"
+            f"SOURCES:\n\n{sources or '(no matching sources in the knowledge base)'}\n\n"
+            f"=====\n\nLATEST MESSAGE:\n{message}")
+
+
 def build_sources(results: List[Dict[str, Any]]) -> Tuple[str, List[Dict[str, Any]]]:
     """Numbered source block for the prompt plus the matching citations list."""
     blocks, citations = [], []

@@ -97,6 +97,12 @@ class FakeCollection:
                 del self.docs[i]
                 return
 
+    def delete_many(self, q):
+        keep = [d for d in self.docs if not _match(d, q)]
+        n = len(self.docs) - len(keep)
+        self.docs[:] = keep
+        return type("DeleteResult", (), {"deleted_count": n})()
+
     @staticmethod
     def _set_path(d, dotted, v):
         parts = dotted.split(".")

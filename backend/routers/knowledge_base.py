@@ -13,6 +13,7 @@ logged-in user.
 import asyncio
 import logging
 import time
+import uuid
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote
 
@@ -78,6 +79,20 @@ class DraftRequest(BaseModel):
         v = v.strip()
         if not v:
             raise ValueError("brief is empty")
+        return v
+
+
+class ChatRequest(BaseModel):
+    conversation_id: Optional[str] = Field(None, max_length=64)
+    message: str = Field(..., min_length=1, max_length=MAX_BRIEF)
+    k: int = Field(12, ge=1)
+
+    @field_validator("message")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("message is empty")
         return v
 
 
@@ -190,6 +205,61 @@ async def kb_draft(body: DraftRequest, user: str = Depends(require_read)):
         filters=filters, k=body.k, citations=citations, system=prompts.draft_system(body.kind),
         prompt=prompts.draft_prompt(body.kind, body.brief, sources), max_tokens=DRAFT_MAX_TOKENS)
     return _queued_view(job)
+
+
+# ------------------------------------------------------------ AI Assistant chat
+
+CHAT_MAX_TOKENS = 8000
+
+
+@router.post("/chat")
+async def kb_chat(body: ChatRequest, user: str = Depends(require_read)):
+    """One chat turn: retrieve sources for the message (plus the previous user
+    message, so short follow-ups still find the right material), then queue a
+    grounded answer that also sees the conversation so far."""
+    cid = body.conversation_id or uuid.uuid4().hex
+    history_jobs = []
+    if body.conversation_id:
+        history_jobs = await asyncio.to_thread(jobs.conversation_jobs, user, cid)
+    prev_user = history_jobs[-1].get("question_or_brief") if history_jobs else ""
+    query = (f"{body.message} {prev_user}" if len(body.message) < 120 and prev_user
+             else body.message)[:1500]
+    data = await kb.search(_search_params(query, body.k, {}))
+    results = data["results"]
+    sources, citations = prompts.build_sources(results)
+    history = [{"user": j.get("question_or_brief"), "assistant": j.get("result_markdown")}
+               for j in history_jobs if j.get("status") == "done" and j.get("result_markdown")]
+    logger.info("kb chat user=%s conversation=%s turn=%s sources=%s",
+                user, cid, len(history_jobs) + 1, len(results))
+    job = await asyncio.to_thread(
+        jobs.create, user=user, kind="chat", task="kb_chat", text=body.message,
+        filters={}, k=body.k, citations=citations, system=prompts.CHAT_SYSTEM,
+        prompt=prompts.chat_prompt(history, body.message, sources),
+        max_tokens=CHAT_MAX_TOKENS, conversation_id=cid)
+    return jobs.view(job)
+
+
+@router.get("/conversations")
+async def kb_conversations(limit: int = Query(50, ge=1, le=200), user: str = Depends(require_read)):
+    return {"conversations": await asyncio.to_thread(jobs.conversations, user, limit)}
+
+
+@router.get("/conversations/{conversation_id}")
+async def kb_conversation(conversation_id: str, user: str = Depends(require_read)):
+    docs = await asyncio.to_thread(jobs.conversation_jobs, user, conversation_id)
+    if not docs:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"conversation_id": conversation_id,
+            "title": jobs.title_of(docs[0].get("question_or_brief")),
+            "messages": [jobs.view(d) for d in docs]}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def kb_delete_conversation(conversation_id: str, user: str = Depends(require_read)):
+    n = await asyncio.to_thread(jobs.delete_conversation, user, conversation_id)
+    if not n:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"ok": True, "deleted": n}
 
 
 @router.get("/jobs")

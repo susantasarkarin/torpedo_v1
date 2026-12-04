@@ -39,7 +39,6 @@ export const MODULES = [
           { label: "Contacts", icon: "📞", to: "/admin/sales/contacts" },
           { label: "Account", icon: "🏢", to: "/admin/sales/account" },
           { label: "RFQ", icon: "📋", to: "/admin/sales/rfq" },
-          { label: "Knowledge Base", icon: "📚", to: "/admin/knowledge-base" },
         ],
       },
     ],
@@ -206,6 +205,13 @@ export const MODULES = [
       },
     ],
   },
+  {
+    key: "ai-assistant",
+    label: "AI Assistant",
+    icon: "✨",
+    root: "/admin/ai-assistant",
+    groups: [{ label: "AI Assistant", items: [{ label: "AI Assistant", icon: "✨", to: "/admin/ai-assistant" }] }],
+  },
 ]
 
 // the profile menu's links (was the top-right dropdown)
@@ -231,6 +237,7 @@ export function moduleKeyFromPath(pathname) {
   if (pathname.startsWith("/admin/marketing")) return "marketing"
   if (pathname.startsWith("/admin/panel-admin")) return "panel-admin"
   if (pathname.startsWith("/admin/hr")) return "hr"
+  if (pathname.startsWith("/admin/ai-assistant")) return "ai-assistant"
   return null
 }
 

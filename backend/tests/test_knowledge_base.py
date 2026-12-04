@@ -276,3 +276,45 @@ def test_export_docx_has_tables_and_branding(client):
     footer = doc.sections[0].footer.paragraphs[0]
     assert "www.cogentixresearch.com" in footer.text
     assert "PAGE" in footer._p.xml
+
+
+def test_chat_conversation_lifecycle(client, calls, ai):
+    r = client.post("/api/kb/chat", json={"message": "What sample did we use for retail?"})
+    assert r.status_code == 200
+    first = r.json()
+    cid = first["conversation_id"]
+    assert cid and first["status"] == "queued" and first["citations"]
+    assert ai.calls[0]["task"] == "kb_chat"
+    assert "(new conversation)" in ai.calls[0]["user"]
+    assert "LATEST MESSAGE:\nWhat sample did we use for retail?" in ai.calls[0]["user"]
+
+    convs = client.get("/api/kb/conversations").json()["conversations"]
+    assert convs[0]["conversation_id"] == cid and convs[0]["pending"] is True
+    assert convs[0]["title"].startswith("What sample")
+
+    # worker answers turn 1; turn 2 sees it as history and searches with context
+    ai.gov["ai_queue"].update_one({}, {"$set": {"status": "answered",
+                                                 "answer": {"markdown": "n=500 in the UK [1]."}}})
+    r2 = client.post("/api/kb/chat", json={"conversation_id": cid, "message": "and the CPI?"})
+    assert r2.json()["conversation_id"] == cid
+    prompt2 = ai.calls[-1]["user"]
+    assert "USER: What sample did we use for retail?" in prompt2
+    assert "ASSISTANT: n=500 in the UK [1]." in prompt2
+    assert "and the CPI? What sample" in calls[-1].url.params["q"]
+
+    conv = client.get(f"/api/kb/conversations/{cid}").json()
+    assert [m["question_or_brief"] for m in conv["messages"]] == [
+        "What sample did we use for retail?", "and the CPI?"]
+    assert conv["messages"][0]["status"] == "done"
+    assert conv["messages"][1]["status"] == "queued"
+
+    assert client.delete(f"/api/kb/conversations/{cid}").json()["ok"] is True
+    assert client.get(f"/api/kb/conversations/{cid}").status_code == 404
+    assert client.get("/api/kb/conversations").json()["conversations"] == []
+
+
+def test_conversations_are_private(client, calls, ai):
+    cid = client.post("/api/kb/chat", json={"message": "hello"}).json()["conversation_id"]
+    client.app.dependency_overrides[kbr.require_read] = lambda: "someone-else"
+    assert client.get(f"/api/kb/conversations/{cid}").status_code == 404
+    assert client.get("/api/kb/conversations").json()["conversations"] == []
