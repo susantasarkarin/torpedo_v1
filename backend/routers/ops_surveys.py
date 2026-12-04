@@ -1452,6 +1452,35 @@ def _supplier_rows(sups: List[Dict[str, Any]], cutoff: datetime) -> List[Dict[st
     return rows
 
 
+def _routed_rows(sups: List[Dict[str, Any]], cutoff: datetime) -> List[Dict[str, Any]]:
+    """One read-only row per vendor (the Panel included) whose respondents were
+    routed onto this survey's links, so all traffic on the survey is visible
+    (owner 2026-12-04). Same metrics as a supplier row, no expense."""
+    if not sups:
+        return []
+    grouped = _read_grouped(sups)
+    by_vendor: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    seen = set()
+    for s in sups:
+        no = s.get("surveyNo")
+        if not no or str(no) in seen:
+            continue
+        seen.add(str(no))
+        _own, routed = _split_own(grouped.get(str(no), []), s.get("vendorId"))
+        for r in routed:
+            by_vendor[str(r.get("vendorId") or "").strip()].append(r)
+    rows = []
+    for vid, recs in by_vendor.items():
+        v = _col(COL_VENDORS).find_one({"vid": vid}) or {}
+        m = _agg(recs, cutoff)
+        rows.append({"id": f"routed-{vid}", "vendorId": vid, "routed": True,
+                     "vendorName": v.get("vendorName") or v.get("name") or f"Vendor {vid}",
+                     "sourceName": "Routed in",
+                     **{k: m[k] for k in _SUPPLIER_METRICS}})
+    rows.sort(key=lambda r: -r["entrants"])
+    return rows
+
+
 def _is_active_vendor(v: Dict[str, Any]) -> bool:
     return not v.get("is_deleted") and str(v.get("status") or "").lower() not in DEAD_VENDOR_STATUSES
 
@@ -1492,10 +1521,12 @@ def list_suppliers(survey_id: str, user: str = Depends(verify_session), window: 
     cutoff = _window(window)
     survey = _get_survey(survey_id)
     project = _get_project(survey["projectId"])
-    rows = _supplier_rows(_active_suppliers(survey_id), cutoff)
+    sups = _active_suppliers(survey_id)
+    rows = _supplier_rows(sups, cutoff)
     if not _can_see_pricing(user):
         rows = _strip_pricing(rows)
     return {
+        "routed": _routed_rows(sups, cutoff),
         "project": _project_view(project, user),
         "survey": {"id": str(survey["_id"]), "surveyName": survey.get("surveyName"),
                    "surveyNo": survey.get("surveyNumber"), "surveyNumber": survey.get("surveyNumber"),

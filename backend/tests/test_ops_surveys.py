@@ -345,6 +345,8 @@ def test_per_supplier_metrics_keyed_by_own_pid(env):
     assert items[b["id"]]["completes"] == 5
     assert items[b["id"]]["expense"] is None and items[b["id"]]["expenseBasis"] is None
     assert items[cc["id"]]["completes"] == 1
+    routed = c.get(f"/api/ops/surveys/{sid}/suppliers").json()["routed"]
+    assert [(r["vendorId"], r["entrants"], r["completes"]) for r in routed] == [("999", 1, 1)]
 
 
 def test_survey_metrics_equal_sum_of_suppliers_and_loi_is_median(env):

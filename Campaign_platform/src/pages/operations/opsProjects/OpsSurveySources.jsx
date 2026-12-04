@@ -74,11 +74,6 @@ function SupplierRow({ row, onChange, onRemove, onAttach }) {
         ) : (
           <div className="ops-subtle">link {row.surveyNo}</div>
         )}
-        {row.routedIn?.entrants > 0 && (
-          <div className="ops-subtle" title="Respondents other vendors or the Panel were routed onto this link. Not counted in this row.">
-            + {row.routedIn.entrants} routed in ({row.routedIn.completes} complete{row.routedIn.completes === 1 ? "" : "s"})
-          </div>
-        )}
       </td>
       <td className="ops-td">{row.sourceName || "—"}</td>
       {metric("entrants", fmtInt)}
@@ -133,7 +128,7 @@ export default function OpsSurveySources() {
   const { projectId, surveyId } = useParams();
   const canPrice = canSeePricing();
 
-  const [data, setData] = useState({ project: null, survey: null, items: [] });
+  const [data, setData] = useState({ project: null, survey: null, items: [], routed: [] });
   const [unverified, setUnverified] = useState([]);
   const [inflightMinutes, setInflightMinutes] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -150,7 +145,7 @@ export default function OpsSurveySources() {
     listSurveySuppliers(surveyId)
       .then((res) => {
         if (ignore) return;
-        setData({ project: res.project || null, survey: res.survey || null, items: res.items || [] });
+        setData({ project: res.project || null, survey: res.survey || null, items: res.items || [], routed: res.routed || [] });
         setUnverified(res.meta?.unverifiedMetrics || []);
         setInflightMinutes(res.meta?.inflightMinutes ?? null);
       })
@@ -165,7 +160,7 @@ export default function OpsSurveySources() {
     };
   }, [surveyId, reloadKey]);
 
-  const { project, survey, items } = data;
+  const { project, survey, items, routed } = data;
 
   const updateRow = (next) =>
     setData((d) => ({ ...d, items: d.items.map((r) => (r.id === next.id ? next : r)) }));
@@ -265,6 +260,22 @@ export default function OpsSurveySources() {
                     onAttach={setLinkRow}
                   />
                 ))}
+                {routed.map((row) => (
+                  <tr key={row.id} className="ops-row--routed" style={{ background: "#faf9f7" }}
+                      title="Respondents routed onto this survey's links from another source. Read only: not a supplier of this survey.">
+                    <td className="ops-td">
+                      <div>{row.vendorName}</div>
+                      <div className="ops-subtle">routed in · vendor {row.vendorId}</div>
+                    </td>
+                    <td className="ops-td">{row.sourceName}</td>
+                    {[["entrants", fmtInt], ["terms", fmtInt], ["abandons", fmtInt], ["completes", fmtInt],
+                      ["ir", fmtPct], ["conversion", fmtPct], ["loi", fmtLoi]].map(([k, f]) => (
+                      <td key={k} className="ops-td ops-td--num"><Metric value={row[k]} format={f} /></td>
+                    ))}
+                    <td className="ops-td"><span className="ops-subtle">—</span></td>
+                    <td className="ops-td" />
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -272,7 +283,7 @@ export default function OpsSurveySources() {
         {!error && items.length > 0 && inflightMinutes != null && (
           <p className="ops-subtle">
             Abandons = started more than {inflightMinutes} min ago without a final status.
-            {" "}Counts are each supplier's own respondents; people routed onto a link from other vendors or the Panel are listed under it as "routed in".
+            {" "}Counts are each supplier's own respondents; respondents routed onto this survey from other sources (the Panel included) have their own "Routed in" rows.
           </p>
         )}
       </div>
