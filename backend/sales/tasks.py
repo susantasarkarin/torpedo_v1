@@ -18,21 +18,21 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 
 from celery_app import celery_app
-from db_pools import get_background_db, get_background_collection
+from db import panel
 
 logger = logging.getLogger(__name__)
 
 
 def _get_leads_col():
-    return get_background_db()["leads"]
+    return panel()["leads"]
 
 
 def _get_events_col():
-    return get_background_db()["email_events"]
+    return panel()["email_events"]
 
 
 def _get_domains_col():
-    return get_background_db()["company_domains"]
+    return panel()["company_domains"]
 
 
 # ══════════════════════════════════════════════
@@ -627,7 +627,7 @@ def generate_email_draft(self, lead_id: str, instruction: Optional[str] = None, 
         )
 
         # Notification for rep
-        db = get_background_db()
+        db = panel()
         db["notifications"].insert_one({
             "type": "draft_ready",
             "title": f"New draft ready for {name} at {company}",
@@ -651,7 +651,7 @@ def _get_icp_outreach_config(slug: Optional[str]) -> Dict[str, Any]:
     if not slug:
         return {}
     try:
-        db = get_background_db()
+        db = panel()
         seg = db["icp_segments"].find_one({"slug": slug}, {"outreach_config": 1, "_id": 0})
         if seg and seg.get("outreach_config"):
             return seg["outreach_config"]

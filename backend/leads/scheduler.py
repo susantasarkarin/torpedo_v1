@@ -520,9 +520,9 @@ async def run_cint_health_check() -> dict:
         from ..app.integrations.cint_integration import CintIntegration
         from ..app.models.cint import OpportunitiesSubscriptionConfig
         
-        cint = CintIntegration()
+        cint = CintIntegration.load_from_env()
         await cint.initialize()
-        
+
         if not cint.cint_service:
             return {"healthy": False, "message": "Cint service not available"}
         

@@ -69,8 +69,8 @@ class WorkflowEngine:
         """Create necessary indexes"""
         try:
             # Leads indexes
-            self.leads_collection.create_index([("lead_id", 1)], unique=True)
-            self.leads_collection.create_index([("email", 1)], unique=True)
+            self.leads_collection.create_index([("lead_id", 1)])
+            self.leads_collection.create_index([("email", 1)])
             self.leads_collection.create_index([
                 ("workflow_id", 1),
                 ("workflow_status", 1),
@@ -79,7 +79,7 @@ class WorkflowEngine:
             self.leads_collection.create_index([("assigned_mailbox_id", 1)])
             
             # Sends indexes
-            self.sends_collection.create_index([("message_id", 1)], unique=True)
+            self.sends_collection.create_index([("gmail_message_id", 1)], sparse=True)
             self.sends_collection.create_index([("campaign_id", 1), ("lead_id", 1)])
             self.sends_collection.create_index([("status", 1), ("scheduled_at", 1)])
             

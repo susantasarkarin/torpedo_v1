@@ -107,6 +107,9 @@ celery_app.conf.update(
     ),
     
     # Task routing
+    # NO WORKER ON PROD (checked 2026-11-16): email_sync, api_tasks, finance, traffic, surveys.
+    # Live workers: sales (-Q sales,ai_processing), panel (-Q default), linkedin (-Q linkedin_automation).
+    # A task routed to an unconsumed queue stays PENDING forever. Routes below are kept as-is.
     task_routes={
         'backend.tasks.email_tasks.*': {'queue': 'email_sync', 'routing_key': 'email.sync'},
         'backend.tasks.ai_tasks.*': {'queue': 'ai_processing', 'routing_key': 'ai.process'},
@@ -122,11 +125,9 @@ celery_app.conf.update(
     
     # Beat scheduler (for periodic tasks)
     beat_schedule={
-        'sync-all-accounts-hourly': {
-            'task': 'backend.tasks.email_tasks.sync_all_accounts',
-            'schedule': 3600.0,  # Every hour
-            'options': {'queue': 'email_sync'}
-        },
+        # 'sync-all-accounts-hourly' removed 2026-11-16: it targeted queue email_sync, which has no
+        # consumer on prod (messages piled up, 5,042 at removal). Mail sync runs via the
+        # EmailSyncOrchestrator started in main.py startup and background_job_scheduler.py.
         # 'linkedin-daily-automation' removed 2026-10-25 (MARKETING_PLAN: official APIs only, no
         # personal-profile automation). It drove personal accounts with Selenium and had never run
         # (0 accounts stored). Company pages move to the LinkedIn Community Management API (3.5.1).

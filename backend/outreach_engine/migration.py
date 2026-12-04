@@ -428,8 +428,8 @@ class MigrationEngine:
         
         # Leads indexes
         leads = self.db[self.NEW_COLLECTIONS["leads"]]
-        leads.create_index([("lead_id", 1)], unique=True)
-        leads.create_index([("email", 1)], unique=True)
+        leads.create_index([("lead_id", 1)])
+        leads.create_index([("email", 1)])
         leads.create_index([("workflow_id", 1), ("workflow_status", 1)])
         leads.create_index([("assigned_mailbox_id", 1)])
         leads.create_index([("next_send_at", 1)])
@@ -452,7 +452,7 @@ class MigrationEngine:
         
         # Sends indexes
         sends = self.db[self.NEW_COLLECTIONS["sends"]]
-        sends.create_index([("message_id", 1)], unique=True)
+        sends.create_index([("gmail_message_id", 1)], sparse=True)
         sends.create_index([("campaign_id", 1), ("lead_id", 1)])
         sends.create_index([("status", 1), ("scheduled_at", 1)])
         

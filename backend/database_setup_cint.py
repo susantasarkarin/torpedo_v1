@@ -248,7 +248,7 @@ def setup_survey_allocation_extensions(mongo_uri: str = None, db_name: str = "su
         collections["survey_metrics"] = db["survey_metrics"]
         
         # Ensure time-series indexes for real-time metrics
-        db["survey_metrics"].create_index([("survey_id", ASCENDING)])
+        db["survey_metrics"].create_index([("survey_id", ASCENDING)], unique=True)
         db["survey_metrics"].create_index([("provider", ASCENDING)])
         db["survey_metrics"].create_index([("last_updated", DESCENDING)])
         

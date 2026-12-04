@@ -29,8 +29,8 @@ logger = logging.getLogger(__name__)
 
 def check_database() -> Dict[str, Any]:
     try:
-        from db_pools import get_background_db
-        db = get_background_db()
+        from db import panel
+        db = panel()
         db.command("ping")
         leads_count = db["leads"].estimated_document_count()
         return {"ok": True, "leads_total": leads_count}
@@ -45,8 +45,8 @@ def check_database() -> Dict[str, Any]:
 
 def check_ai_leads_pipeline() -> Dict[str, Any]:
     try:
-        from db_pools import get_background_db
-        db = get_background_db()
+        from db import panel
+        db = panel()
         leads = db["leads"]
 
         since = datetime.utcnow() - timedelta(hours=24)
@@ -185,8 +185,8 @@ def check_celery_workers() -> Dict[str, Any]:
 
 def check_enrichment_health() -> Dict[str, Any]:
     try:
-        from db_pools import get_background_db
-        db = get_background_db()
+        from db import panel
+        db = panel()
         leads = db["leads"]
 
         total_enrichable = leads.count_documents({"stage": {"$in": ["verified", "enriched"]}})
@@ -216,8 +216,8 @@ def check_enrichment_health() -> Dict[str, Any]:
 
 def check_email_construction_queue() -> Dict[str, Any]:
     try:
-        from db_pools import get_background_db
-        db = get_background_db()
+        from db import panel
+        db = panel()
         leads = db["leads"]
 
         needs_construction = leads.count_documents({

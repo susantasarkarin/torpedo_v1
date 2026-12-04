@@ -70,6 +70,7 @@ router = APIRouter(
 # matches, and the pool is capped at maxPoolSize=30 instead of pymongo's
 # default 100 — which is the whole point on a 2 GB box shared with mongod.
 from database import get_client
+from db import by_name
 mongo_client = get_client()
 gmail_db = mongo_client["torpedo_gmail"]
 accounts_collection = gmail_db["accounts"]
@@ -1751,7 +1752,8 @@ email_automation_db = mongo_client["email_automation"]
 mail_pool_mailboxes = email_automation_db["mailboxes"]  # Old IMAP mailbox accounts
 
 # Legacy gmail_archive for backward compatibility (if needed)
-gmail_archive_db = mongo_client["gmail_archive"]
+# database absent on prod (inventory 2026-11-16); endpoint returns empty. Retire.
+gmail_archive_db = by_name("gmail_archive")
 mail_pool_legacy_emails = gmail_archive_db["emails"]
 
 # Additional collections for leads data

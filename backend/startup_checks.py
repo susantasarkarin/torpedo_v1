@@ -89,12 +89,16 @@ def assert_routes_mounted(app, required=REQUIRED_ROUTE_PREFIXES) -> int:
 def _log_index_summary(summary: dict) -> None:
     """One-line roll-up of an ensure_indexes() result, WARNING if anything is wrong."""
     def total(key):
-        return sum(len(s[key]) if isinstance(s[key], list) else s[key] for s in summary.values())
+        n = 0
+        for s in summary.values():
+            v = s.get(key, [])  # .get: older summary shapes have no "drift"
+            n += len(v) if isinstance(v, list) else v
+        return n
 
     line = ("index registry: created=%d existing=%d missing=%d conflicts=%d failed=%d "
-            "(%d databases)")
+            "drift=%d (%d databases)")
     args = (total("created"), total("existing"), total("missing"),
-            total("conflicts"), total("failed"), len(summary))
+            total("conflicts"), total("failed"), total("drift"), len(summary))
     if total("conflicts") or total("failed"):
         logger.warning(line, *args)
     else:

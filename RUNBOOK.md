@@ -419,3 +419,16 @@ cd /var/www/campaign_platform/backend && set -a && . ./.env && set +a
 - Every write is stamped `backfill.<step>`, and a replaced value is kept under `legacy.<field>`. To undo a step, find the documents by `backfill.<step>` and reverse them.
 - Runs are recorded in `email_automation.backfill_runs` and `crm_db.audit_log`.
 - The parallel ledger is in `finance_db.journal`. Its per-entity trial balance comes from `accounting.ledger.trial_balance`.
+
+## 9. Celery queues (checked 2026-11-16)
+
+Prod runs three workers and one beat (`celery_app.py`):
+
+| Service | Consumes | Notes |
+|---|---|---|
+| `torpedo-sales-worker` | `sales`, `ai_processing` | sales tasks, AI lead classification |
+| `torpedo-panel-worker` | `default` | panel crons, CRM reconcile, untagged tasks |
+| `torpedo-linkedin-worker` | `linkedin_automation` | LinkedIn cleanup |
+| `torpedo-linkedin-beat` | (beat only) | schedules all periodic tasks |
+
+**No consumer on prod:** `email_sync`, `api_tasks`, `finance`, `traffic`, `surveys`. A task routed there stays PENDING forever. Check with `redis-cli llen <queue>`. Before adding a route or `.delay()` to any of these, add a worker or route the task to `default`. Mail sync does not use Celery; it runs from the EmailSyncOrchestrator (started in `main.py` startup) and `background_job_scheduler.py`.
