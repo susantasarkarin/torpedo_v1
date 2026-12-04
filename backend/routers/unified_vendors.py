@@ -3,7 +3,7 @@ Unified Vendors Router
 Provides a combined view of panel vendors (Operations) and billing vendors (Finance)
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from typing import Optional, List
 from bson import ObjectId
 from datetime import datetime
@@ -195,6 +195,7 @@ async def get_all_unified_vendors(
             panel_query = {}
             if search:
                 panel_query["$or"] = [
+                    {"vendorName": {"$regex": search, "$options": "i"}},
                     {"vendor_name": {"$regex": search, "$options": "i"}},
                     {"name": {"$regex": search, "$options": "i"}},
                     {"email": {"$regex": search, "$options": "i"}}
@@ -206,8 +207,8 @@ async def get_all_unified_vendors(
                     "_id": str(pv["_id"]),
                     "source_id": str(pv["_id"]),
                     "vendor_type": "panel",
-                    "display_name": pv.get("vendor_name") or pv.get("name") or "Unknown",
-                    "email": pv.get("email") or pv.get("contact_email") or "",
+                    "display_name": pv.get("vendorName") or pv.get("vendor_name") or pv.get("name") or "Unknown",
+                    "email": pv.get("vendorEmail") or pv.get("email") or pv.get("contact_email") or "",
                     "phone": pv.get("phone") or "",
                     "status": pv.get("status", "active"),
                     "linked_billing_vendor_id": pv.get("linked_billing_vendor_id"),
@@ -254,6 +255,26 @@ async def get_all_unified_vendors(
         return vendors
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/company/not-vendor")
+async def company_not_vendor(data: dict = Body(...)):
+    """A company listed as a vendor is not one: drop its vendor marks and move
+    its people from Vendor > Leads back to Sales > Leads."""
+    from leads import company_fit
+    from leads.vendor_module import move_company_back
+    name = (data.get("name") or "").strip()
+    domains = [d for d in (data.get("domains") or []) if isinstance(d, str) and d.strip()]
+    if not name and not domains:
+        raise HTTPException(status_code=400, detail="name or domains required")
+    keys = [company_fit.normalise_domain(d) for d in domains] + ([name.lower()] if name else [])
+    removed = operations_db["party_relationships"].delete_many(
+        {"key": {"$in": keys}, "relationship": {"$in": ["vendor", "both"]}}).deleted_count
+    for d in domains or [""]:
+        operations_db["leads_enriched"].update_many(
+            {"$or": company_fit._company_ors(name, d)}, {"$unset": {"company_relationship": ""}})
+    stats = move_company_back(operations_db, name, domains)
+    return {"success": True, "relationships_removed": removed, **stats}
+
 
 @router.get("/unified/stats")
 async def get_vendor_stats():

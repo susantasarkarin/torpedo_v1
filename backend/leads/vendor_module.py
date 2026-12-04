@@ -2,26 +2,50 @@
 Vendor companies belong in the Vendor module, not Sales > Leads (owner,
 2026-12-04: "all vendors should come under the Vendor module").
 
-A company is a vendor when party_relationships says so (set by a person in
-Mail review, or from the ICP dropdown on Sales > Leads). Then:
-  - its people are copied to Vendor > Leads (email_automation.vendor_leads)
-    and their sales lead is flagged transferred_to_vendor_leads, which takes
-    it off Sales > Leads and out of outreach (same as
-    scripts/move_vendor_leads.py; nothing is deleted, clearing the flag puts
-    a lead back);
-  - the company is listed on Vendor > All Vendors as a "company" vendor until
-    it is set up as a panel or billing vendor.
+A lead is a vendor when its company is marked vendor in party_relationships
+(Mail review, or the ICP dropdown on Sales > Leads) or the party check labelled
+the record vendor (leads.party_type -> leads_enriched.party_type). Then:
+  - its person is copied to Vendor > Leads (email_automation.vendor_leads) and
+    the sales lead is flagged transferred_to_vendor_leads, which takes it off
+    Sales > Leads and out of outreach. Nothing is deleted; clearing the flag
+    puts a lead back. sync_vendor_marked() does this every 30 minutes.
+  - Vendor > All Vendors lists every vendor company (vendor_companies()):
+    panel and billing vendors come from their own collections, the rest from
+    party_relationships and the people in Vendor > Leads.
+A company a person set to an ICP basket (manual company type A/B/C) is never
+moved, whatever the party check says (owner 2026-12-04: Kantar, Ipsos, GfK,
+Schlesinger are Survey Fieldwork, not vendors).
 """
 import re
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional
 
-from .company_fit import _company_ors, normalise_domain
+from .company_fit import (BASKET_FOR_TYPE, COLLECTION, _WEBMAIL, _company_ors, company_key,
+                          normalise_domain)
 
 VENDOR_RELATIONSHIPS = ("vendor", "both")
+_SUFFIX = re.compile(r"[,.]?\s+(inc|llc|ltd|limited|pvt|private|gmbh|ab|bv|sa|plc|corp|co|group|"
+                     r"corporation|company)\.?$", re.I)
 
 
-def _vendor_lead_doc(lead: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+def norm_company(name: str) -> str:
+    """'Prodege, LLC' and 'Prodege' -> 'prodege'."""
+    n = re.sub(r"\s+", " ", (name or "").strip().lower())
+    prev = None
+    while prev != n:
+        prev, n = n, _SUFFIX.sub("", n).strip(" ,.")
+    return n
+
+
+def _email_domain(email: str) -> str:
+    d = (email or "").rsplit("@", 1)[-1].strip().lower() if "@" in (email or "") else ""
+    return "" if d in _WEBMAIL else d
+
+
+# ---------------------------------------------------------------------------
+# moving people between Sales > Leads and Vendor > Leads
+# ---------------------------------------------------------------------------
+def _vendor_lead_doc(lead: Dict[str, Any], now: datetime, reason: str) -> Dict[str, Any]:
     """Same field mapping as POST /vendor-leads/transfer-from-ai-database."""
     s = lambda v: v.strip() if isinstance(v, str) else ""
     return {
@@ -39,7 +63,7 @@ def _vendor_lead_doc(lead: Dict[str, Any], now: datetime) -> Dict[str, Any]:
         "seniority_level": lead.get("seniority_level"),
         "department": lead.get("department"),
         "status": "new",
-        "notes": f"Moved from Sales > Leads on {now:%Y-%m-%d} (company is a vendor)",
+        "notes": f"Moved from Sales > Leads on {now:%Y-%m-%d} ({reason.replace('_', ' ')})",
         "source": "sales_leads",
         "source_lead_id": str(lead["_id"]),
         "source_collection": "leads_enriched",
@@ -49,79 +73,188 @@ def _vendor_lead_doc(lead: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     }
 
 
+def _move_lead(db, lead: Dict[str, Any], reason: str, now: datetime) -> None:
+    vendors = db["vendor_leads"]
+    email = (lead.get("email") or "").strip().lower()
+    existing = vendors.find_one({"email": email}, {"_id": 1}) if email else None
+    vid = existing["_id"] if existing else vendors.insert_one(_vendor_lead_doc(lead, now, reason)).inserted_id
+    db["leads_enriched"].update_one({"_id": lead["_id"]}, {"$set": {
+        "transferred_to_vendor_leads": True, "transferred_at": now,
+        "vendor_lead_id": str(vid), "vendor_move_reason": reason}})
+
+
 def move_company_leads(db, name: str, domain: str) -> int:
     """Move every lead at this company to Vendor > Leads. -> leads moved."""
     ors = _company_ors(name, domain)
     if not ors:
         return 0
-    leads, vendors = db["leads_enriched"], db["vendor_leads"]
     now = datetime.utcnow()
     moved = 0
-    for lead in leads.find({"$or": ors, "transferred_to_vendor_leads": {"$ne": True}}):
-        email = (lead.get("email") or "").strip().lower()
-        existing = vendors.find_one({"email": email}, {"_id": 1}) if email else None
-        if existing:
-            vid = existing["_id"]
-        else:
-            vid = vendors.insert_one(_vendor_lead_doc(lead, now)).inserted_id
-        leads.update_one({"_id": lead["_id"]}, {"$set": {
-            "transferred_to_vendor_leads": True, "transferred_at": now,
-            "vendor_lead_id": str(vid), "vendor_move_reason": "company_is_vendor"}})
+    for lead in db["leads_enriched"].find({"$or": ors, "transferred_to_vendor_leads": {"$ne": True}}):
+        _move_lead(db, lead, "company_is_vendor", now)
         moved += 1
     return moved
 
 
+def _icp_set_by_person(db, lead: Dict[str, Any], cache: Dict[str, bool]) -> bool:
+    """True when a person put this lead's company in basket A/B/C."""
+    name = lead.get("company_name") or lead.get("company") or ""
+    dom = normalise_domain(lead.get("company_domain") or "") or _email_domain(lead.get("email") or "")
+    keys = [k for k in {company_key(name, dom), company_key(name)} if k]
+    out = False
+    for k in keys:
+        if k not in cache:
+            doc = db[COLLECTION].find_one({"_id": k}, {"type": 1, "source": 1}) or {}
+            cache[k] = doc.get("source") == "manual" and doc.get("type") in BASKET_FOR_TYPE
+        out = out or cache[k]
+    return out
+
+
+def sync_vendor_marked(db, apply: bool = True, limit: int = 5000) -> Dict[str, int]:
+    """Move every Sales lead marked vendor (party check, or company_relationship)
+    that is still on Sales > Leads. Run every 30 minutes by the scheduler."""
+    q = {"$or": [{"party_type": "vendor"}, {"company_relationship": "vendor"}],
+         "transferred_to_vendor_leads": {"$ne": True}, "superseded_by": {"$exists": False},
+         "junk": {"$exists": False}}
+    now = datetime.utcnow()
+    cache: Dict[str, bool] = {}
+    stats = {"moved": 0, "skipped_icp_set_by_person": 0, "skipped_status_set_by_person": 0}
+    for lead in db["leads_enriched"].find(q).limit(limit):
+        if _icp_set_by_person(db, lead, cache):
+            stats["skipped_icp_set_by_person"] += 1
+            continue
+        if lead.get("lead_status_source") == "human" and lead.get("lead_status") in ("Positive", "Needs Human"):
+            stats["skipped_status_set_by_person"] += 1
+            continue
+        if apply:
+            _move_lead(db, lead, "marked_vendor", now)
+        stats["moved"] += 1
+    return stats
+
+
+def move_company_back(db, name: str, domains: Iterable[str] = (), apply: bool = True) -> Dict[str, int]:
+    """A company is not a vendor after all: its people go from Vendor > Leads
+    back to Sales > Leads. A person who came from a Sales lead gets that lead
+    back; one who came from the mail pool gets a new Sales lead (no outreach
+    enrollment). The vendor_leads record is archived to vendor_leads_moved_back."""
+    domains = [normalise_domain(d) for d in domains if d]
+    ors: List[Dict[str, Any]] = []
+    n = norm_company(name)
+    if n and len(n) >= 2:
+        ors.append({"company": {"$regex": f"^\\s*{re.escape(n)}\\b", "$options": "i"}})
+    for d in domains:
+        ors.append({"email": {"$regex": f"@{re.escape(d)}$", "$options": "i"}})
+    if not ors:
+        return {"returned": 0, "created": 0}
+    L, V = db["leads_enriched"], db["vendor_leads"]
+    now = datetime.utcnow()
+    stats = {"returned": 0, "created": 0}
+    for v in list(V.find({"$or": ors})):
+        email = (v.get("email") or "").strip().lower()
+        lead = None
+        if v.get("source_lead_id"):
+            try:
+                from bson import ObjectId
+                lead = L.find_one({"_id": ObjectId(v["source_lead_id"])}, {"_id": 1})
+            except Exception:
+                lead = None
+        if not lead and email:
+            lead = L.find_one({"email": email}, {"_id": 1})
+        if apply:
+            back = {"$unset": {"transferred_to_vendor_leads": "", "transferred_at": "", "vendor_lead_id": "",
+                               "vendor_move_reason": "", "company_relationship": ""},
+                    "$set": {"party_type": "potential_client", "party_type_how": "owner: not a vendor",
+                             "moved_back_from_vendor_leads_at": now, "updated_at": now}}
+            if lead:
+                L.update_one({"_id": lead["_id"]}, back)
+            elif email:
+                L.insert_one({
+                    "name": v.get("name") or "", "first_name": v.get("first_name") or "",
+                    "last_name": v.get("last_name") or "", "email": email, "title": v.get("title") or "",
+                    "company_name": v.get("company") or name, "company_domain": _email_domain(email),
+                    "phone": v.get("phone") or "", "linkedin_url": v.get("linkedin_url") or "",
+                    "source": "mail_pool", "mail_two_way": True, "party_type": "potential_client",
+                    "party_type_how": "owner: not a vendor", "moved_back_from_vendor_leads_at": now,
+                    "created_at": v.get("created_at") or now, "updated_at": now})
+            db["vendor_leads_moved_back"].insert_one({**v, "moved_back_at": now})
+            V.delete_one({"_id": v["_id"]})
+        stats["returned" if lead else "created"] += 1
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# the All Vendors list
+# ---------------------------------------------------------------------------
 def vendor_companies(db, search: str = "") -> List[Dict[str, Any]]:
-    """Companies marked vendor in party_relationships, one row per domain
-    (a bare-name key is listed only when no domain key covers it)."""
-    rels = list(db["party_relationships"].find(
-        {"relationship": {"$in": list(VENDOR_RELATIONSHIPS)}, "key": {"$type": "string"}}))
-    domains = {normalise_domain(r["key"]) for r in rels if "." in r["key"] and "@" not in r["key"]}
-    rows = []
-    for r in rels:
-        key = r["key"].strip().lower()
-        if "@" in key:
+    """One row per vendor company that is not (yet) a panel or billing vendor:
+    every company with people in Vendor > Leads, plus every company marked
+    vendor in party_relationships."""
+    rows: Dict[str, Dict[str, Any]] = {}
+    by_domain: Dict[str, str] = {}
+
+    def row_for(key: str, name: str) -> Dict[str, Any]:
+        if key not in rows:
+            rows[key] = {"_id": f"company:{key}", "source_id": key, "vendor_type": "company",
+                         "display_name": name, "domain": "", "domains": [], "email": "",
+                         "contact_person": "", "phone": "", "status": "active", "contacts": 0,
+                         "relationship": None, "created_at": None}
+        return rows[key]
+
+    def add_domain(row: Dict[str, Any], key: str, d: str) -> None:
+        if d and d not in row["domains"]:
+            row["domains"].append(d)
+            by_domain.setdefault(d, key)
+
+    # people in Vendor > Leads, by company
+    pipeline = [{"$group": {
+        "_id": {"$toLower": {"$trim": {"input": {"$ifNull": ["$company", ""]}}}},
+        "name": {"$first": "$company"}, "contacts": {"$sum": 1},
+        "email": {"$first": "$email"}, "person": {"$first": "$name"},
+        "emails": {"$push": "$email"}, "created_at": {"$min": "$created_at"}}},
+        {"$sort": {"contacts": -1}}]
+    for g in db["vendor_leads"].aggregate(pipeline, allowDiskUse=True):
+        doms = {_email_domain(e) for e in (g.get("emails") or []) if e}
+        doms.discard("")
+        key = norm_company(g["_id"]) or (sorted(doms)[0] if doms else "")
+        if not key:
             continue
-        is_domain = "." in key
-        if not is_domain and any(d.split(".")[0] == key.replace(" ", "") or key in d for d in domains):
+        # a company with no name but a domain another company already has joins it
+        if not norm_company(g["_id"]) and any(d in by_domain for d in doms):
+            key = by_domain[next(d for d in doms if d in by_domain)]
+        row = row_for(key, (g.get("name") or "").strip() or key)
+        row["contacts"] += g["contacts"]
+        if not row["email"]:
+            row["email"], row["contact_person"] = g.get("email") or "", g.get("person") or ""
+        row["created_at"] = row["created_at"] or g.get("created_at")
+        for d in sorted(doms):
+            add_domain(row, key, d)
+
+    # companies marked vendor
+    for r in db["party_relationships"].find(
+            {"relationship": {"$in": list(VENDOR_RELATIONSHIPS)}, "key": {"$type": "string"}}):
+        k = r["key"].strip().lower()
+        if "@" in k:
             continue
-        k = re.escape(key)
-        q = {"$or": [{"website": {"$regex": f"{k}/?$", "$options": "i"}},
-                     {"email": {"$regex": f"@{k}$", "$options": "i"}}]} if is_domain \
-            else {"company": {"$regex": f"^\\s*{k}\\s*$", "$options": "i"}}
-        contacts = db["vendor_leads"].count_documents(q)
-        one = db["vendor_leads"].find_one(q, {"company": 1, "email": 1, "name": 1}) or {}
-        name = r.get("name") or one.get("company") or key
-        if search and search.lower() not in f"{name} {key}".lower():
+        if "." in k:
+            d = normalise_domain(k)
+            parent = next((p for p in by_domain if d != p and d.endswith("." + p)), None)
+            key = by_domain.get(d) or (by_domain[parent] if parent else None) \
+                or norm_company(r.get("name") or "") or d
+            row = row_for(key, r.get("name") or d)
+            add_domain(row, key, d)
+        else:
+            key = norm_company(r.get("name") or k)
+            row = row_for(key, r.get("name") or k)
+        row["relationship"] = r.get("relationship")
+        # a name a person gave beats a domain used as a name
+        if r.get("name") and "." in row["display_name"]:
+            row["display_name"] = r["name"]
+
+    out = []
+    for row in rows.values():
+        row["domains"].sort(key=lambda x: (len(x), x))
+        row["domain"] = row["domains"][0] if row["domains"] else ""
+        if search and search.lower() not in f"{row['display_name']} {' '.join(row['domains'])}".lower():
             continue
-        rows.append({
-            "_id": f"company:{key}", "source_id": str(r["_id"]), "vendor_type": "company",
-            "display_name": name, "domain": key if is_domain else "",
-            "email": one.get("email") or "", "contact_person": one.get("name") or "",
-            "phone": "", "status": "active", "contacts": contacts,
-            "relationship": r.get("relationship"), "created_at": r.get("at") or r.get("updated_at"),
-        })
-    # One row per company: a subdomain folds into its parent domain, and the
-    # domains of one company (toluna.com, toluna-group.com) into one row.
-    by_dom = {row["domain"]: row for row in rows if row["domain"]}
-    merged: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        d = row["domain"]
-        parent = next((p for p in by_dom if d and d != p and d.endswith("." + p)), None)
-        name = (by_dom[parent]["display_name"] if parent else row["display_name"]).strip()
-        key = name.lower() if name.lower() != d else d
-        m = merged.get(key)
-        if not m:
-            merged[key] = {**row, "domains": [d] if d else []}
-            continue
-        m["contacts"] += row["contacts"]
-        if d and d not in m["domains"]:
-            m["domains"].append(d)
-        if not m["email"] and row["email"]:
-            m["email"], m["contact_person"] = row["email"], row["contact_person"]
-        if row["contacts"] > 0 and not m["domain"]:
-            m["domain"] = d
-    for m in merged.values():
-        m["domains"].sort(key=lambda x: (len(x), x))
-        m["domain"] = m["domains"][0] if m["domains"] else m["domain"]
-    return list(merged.values())
+        out.append(row)
+    return out

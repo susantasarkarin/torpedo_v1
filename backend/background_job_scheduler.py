@@ -936,6 +936,24 @@ def initialize_scheduler(loop=None):
         except Exception as e:
             logger.warning(f"[Scheduler] Could not add website blog posts sync: {e}")
 
+        # Sales leads marked vendor -> Vendor > Leads (owner 2026-12-04).
+        try:
+            def _run_vendor_marked_sync():
+                try:
+                    from database import get_client
+                    from leads.vendor_module import sync_vendor_marked
+                    rep = sync_vendor_marked(get_client()["email_automation"])
+                    if rep.get("moved"):
+                        logger.info(f"[Scheduler/VendorSync] {rep}")
+                except Exception as _e:
+                    logger.error(f"[Scheduler/VendorSync] Error: {_e}")
+
+            scheduler.add_job(_run_vendor_marked_sync, "interval", minutes=30, id="vendor_marked_sync",
+                              name="Vendor-marked sales leads -> Vendor Leads", max_instances=1)
+            logger.info("[Scheduler] Added vendor-marked leads sync (every 30 min)")
+        except Exception as e:
+            logger.warning(f"[Scheduler] Could not add vendor-marked leads sync: {e}")
+
         # Mail pool backfill — drain unprocessed inbound emails via rule-based extraction.
         # Runs every 15 minutes, processes 1000 records per run.
         # Uses ai_is_sales_lead pre-filter (no new AI calls) to skip non-leads cheaply.

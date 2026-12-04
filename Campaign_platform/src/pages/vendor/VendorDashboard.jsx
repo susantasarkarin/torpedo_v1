@@ -26,15 +26,15 @@ function VendorDashboard() {
   const fetchStats = async () => {
     try {
       // Fetch unified vendors from the unified vendors endpoint
-      const unifiedRes = await authFetch(buildApiUrl(`/vendors/unified`))
+      const unifiedRes = await authFetch(buildApiUrl(`/api/vendors/unified`))
       const unifiedData = unifiedRes.ok ? await unifiedRes.json() : []
-      
-      // Count by type
-      const panelData = (unifiedData || []).filter(v => v.source === 'panel')
-      const billingData = (unifiedData || []).filter(v => v.source === 'billing')
+
+      // Count by type (panel | billing | company)
+      const panelData = (unifiedData || []).filter(v => v.vendor_type === 'panel')
+      const billingData = (unifiedData || []).filter(v => v.vendor_type === 'billing')
 
       setStats({
-        totalVendors: (panelData?.length || 0) + (billingData?.length || 0),
+        totalVendors: (unifiedData || []).length,
         panelVendors: panelData?.length || 0,
         billingVendors: billingData?.length || 0,
         totalLeads: 0,
