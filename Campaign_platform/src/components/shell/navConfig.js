@@ -39,6 +39,7 @@ export const MODULES = [
           { label: "Contacts", icon: "📞", to: "/admin/sales/contacts" },
           { label: "Account", icon: "🏢", to: "/admin/sales/account" },
           { label: "RFQ", icon: "📋", to: "/admin/sales/rfq" },
+          { label: "Knowledge Base", icon: "📚", to: "/admin/knowledge-base" },
         ],
       },
     ],

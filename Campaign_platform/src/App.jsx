@@ -183,6 +183,7 @@ const MarketingReport = lazy(() => import("./pages/marketing/MarketingReport"))
 const MarketingDecisions = lazy(() => import("./pages/marketing/MarketingDecisions"))
 const MarketingDashboard = lazy(() => import("./pages/marketing/MarketingDashboard"))
 const MarketingNewsletter = lazy(() => import("./pages/marketing/MarketingNewsletter"))
+const KnowledgeBase = lazy(() => import("./pages/knowledge/KnowledgeBase"))
 
 // Wrapper for lazy loaded pages with consistent loading state. The error
 // boundary keeps the shell (sidebar, top bar) when a page fails, and resets
@@ -360,6 +361,7 @@ function App() {
         <Route path="marketing/decisions" element={<LazyPage><MarketingDecisions /></LazyPage>} />
         <Route path="marketing/dashboard" element={<LazyPage><MarketingDashboard /></LazyPage>} />
         <Route path="marketing/newsletter" element={<LazyPage><MarketingNewsletter /></LazyPage>} />
+        <Route path="knowledge-base" element={<LazyPage><KnowledgeBase /></LazyPage>} />
 
         {/* Finance Routes - Flat structure like Operations */}
         <Route path="finance" element={<LazyPage><Finance /></LazyPage>} />
