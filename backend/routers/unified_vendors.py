@@ -128,6 +128,11 @@ def create_panel_vendor(vendor_data: dict):
     vendor_data["vendorNo"] = vendor_no
     vendor_data["vendorNumber"] = vendor_no
 
+    from vendor_activation import activation_problem
+    problem = activation_problem(vendor_data)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+
     vendor_data["createdAt"] = datetime.utcnow().isoformat()
     result = panel_vendors_collection.insert_one(vendor_data)
     created = panel_vendors_collection.find_one({"_id": result.inserted_id})
@@ -154,6 +159,11 @@ def update_panel_vendor(vendor_id: str, vendor_data: dict):
         vendor_data.pop("vendorNo", None)
     if "vendorNumber" in vendor_data and not _normalize_string(vendor_data.get("vendorNumber")):
         vendor_data.pop("vendorNumber", None)
+
+    from vendor_activation import activation_problem
+    problem = activation_problem({**existing, **vendor_data})
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
 
     vendor_data["updatedAt"] = datetime.utcnow().isoformat()
     result = panel_vendors_collection.update_one({"_id": oid}, {"$set": vendor_data})

@@ -2223,6 +2223,20 @@ def get_invoice(request: Request, invoice_id: str):
         raise HTTPException(status_code=500, detail=f"Error fetching invoice: {str(e)}")
 
 
+def _require_positive_total(status, total, doc) -> None:
+    """Owner 2026-12-04: an invoice past draft must have a total above 0,
+    unless it is recorded as a zero-value document (credit, informational)
+    with zero_value_reason."""
+    if (status or "draft") in ("draft", "cancelled", "void", "deleted"):
+        return
+    try:
+        amount = float(total or 0)
+    except (TypeError, ValueError):
+        amount = 0
+    if amount <= 0 and not (doc.get("zero_value_reason") or "").strip():
+        raise HTTPException(status_code=400, detail="Invoice total must be above 0 (or give zero_value_reason)")
+
+
 @router.post("/invoices/")
 @require_any_permission(Permissions.FINANCE_INVOICE_CREATE, Permissions.ADMIN_ALL)
 def create_invoice(request: Request, invoice_data: Dict[str, Any] = Body(...)):
@@ -2246,7 +2260,8 @@ def create_invoice(request: Request, invoice_data: Dict[str, Any] = Body(...)):
         invoice_data["total_amount"] = subtotal + tax_total
         invoice_data["balance_due"] = invoice_data["total_amount"]
         invoice_data["amount_paid"] = 0
-        
+        _require_positive_total(invoice_data["status"], invoice_data["total_amount"], invoice_data)
+
         result = invoices_collection.insert_one(invoice_data)
         invoice_data["_id"] = str(result.inserted_id)
 
@@ -2288,7 +2303,13 @@ def update_invoice(request: Request, invoice_id: str, invoice_data: Dict[str, An
         invoice_data.pop("_id", None)
         invoice_data.pop("invoice_number", None)  # Don't allow changing invoice number
         invoice_data["updated_at"] = datetime.utcnow()
-        
+        current = invoices_collection.find_one({"_id": ObjectId(invoice_id)},
+                                               {"status": 1, "total": 1, "total_amount": 1, "zero_value_reason": 1}) or {}
+        merged = {**current, **invoice_data}
+        _require_positive_total(merged.get("status"),
+                                merged.get("total_amount") if merged.get("total_amount") is not None else merged.get("total"),
+                                merged)
+
         result = invoices_collection.update_one(
             {"_id": ObjectId(invoice_id)},
             {"$set": invoice_data}

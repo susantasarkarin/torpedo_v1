@@ -43,7 +43,7 @@ export const FINANCE_KINDS = {
     columns: [
       { key: "name", label: "Customer", width: 260, required: true, render: (r) => <strong className="cell-clip">{r.name}</strong> },
       // prospect = quoted (estimates / RFQs) but never invoiced (owner 2026-12-04)
-      { key: "status", label: "Status", width: 110, sortable: false, render: (r) => clip(r.status === "prospect" ? "Prospect" : "Client") },
+      { key: "status", label: "Status", width: 110, sortable: false, render: (r) => clip({ prospect: "Prospect", internal: "Internal", unverified: "Unverified", inactive: "Inactive" }[r.status] || "Client") },
       { key: "legal_name", label: "Billed as", width: 220, sortable: false, render: (r) => clip(r.legal_name || r.company_name) },
       { key: "estimate_count", label: "Estimates", width: 100, sortable: false, render: (r) => clip(r.estimate_count) },
       { key: "invoice_count", label: "Invoices", width: 100, sortable: false, render: (r) => clip(r.invoice_count) },
@@ -57,7 +57,7 @@ export const FINANCE_KINDS = {
       ["Tax & terms", ["gstin", "pan", "gst_treatment", "currency_code", "payment_terms", "credit_limit"]],
       ["Notes", ["notes"]],
     ],
-    statuses: ["active", "prospect"],
+    statuses: ["active", "prospect", "inactive", "unverified", "internal"],
   },
   estimates: {
     title: "Estimates", singular: "Estimate", numberField: "estimate_number", lines: true,
@@ -139,6 +139,9 @@ export const FINANCE_KINDS = {
       { key: "total", label: "Amount", width: 140, render: (r) => money(r.total, r.currency_code) },
     ],
     fields: [["Bill", ["bill_number", "status", "bill_date", "due_date", "currency_code", "reference", "notes"]]],
+    // pending_verification: read from the vendor's PDF in mail, not yet checked
+    // against Zoho Books / payments (owner 2026-12-04)
+    statuses: ["draft", "pending_verification", "open", "overdue", "partially_paid", "paid", "void"],
   },
   purchase_orders: {
     title: "Purchase Orders", singular: "Purchase order", numberField: "po_number", lines: true, subtitle: "Orders placed with vendors",

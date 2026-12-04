@@ -53,6 +53,7 @@ jobs:
               echo "No local VM edits to preserve"
             fi
 
+            PREV=$(git rev-parse HEAD)
             git fetch origin main
             git reset --hard origin/main
 
@@ -63,18 +64,23 @@ jobs:
               }
             fi
 
-            # Frontend build first so backend + dist go live together
+            # Frontend: build beside the live dist and swap, so a failed build
+            # never leaves the site half-built (owner plan 2026-12-04)
             cd /var/www/campaign_platform/Campaign_platform
             npm install
-            npm run build
+            T=$(date +%Y%m%d%H%M%S)
+            npx vite build --outDir "dist_new_$T"
+            mv dist "dist_prev_$T" && mv "dist_new_$T" dist
+            ls -dt dist_prev_* 2>/dev/null | tail -n +4 | xargs -r rm -rf   # keep 3
             cd /var/www/campaign_platform
 
             source /var/www/campaign_platform/backend/venv/bin/activate
             pip install -r /var/www/campaign_platform/backend/requirements-outreach.txt
 
-            sudo systemctl restart torpedo-backend torpedo-sales-worker \
-              torpedo-linkedin-worker torpedo-linkedin-beat \
-              torpedo-panel-worker torpedo-lead-gen-mcp
+            restart() {
+              sudo systemctl restart torpedo-backend torpedo-sales-worker                 torpedo-linkedin-worker torpedo-linkedin-beat                 torpedo-panel-worker torpedo-lead-gen-mcp
+            }
+            restart
 
             if [ "${SKIP_QRE_RESTART:-}" = "true" ]; then
               echo "SKIP_QRE_RESTART set - leaving qre-backend on old code"
@@ -83,17 +89,18 @@ jobs:
               echo "qre-backend restarted"
             fi
 
+            healthy=0
             for i in $(seq 1 30); do
-              if curl -sf -o /dev/null http://127.0.0.1:8000/docs; then
-                echo "Backend healthy"
-                break
-              fi
-              if [ "$i" = "30" ]; then
-                echo "Backend failed health check after 300s" >&2
-                systemctl status torpedo-backend --no-pager >&2 || true
-                exit 1
-              fi
+              if curl -sf -o /dev/null http://127.0.0.1:8000/docs; then healthy=1; echo "Backend healthy"; break; fi
               sleep 10
             done
+            if [ "$healthy" != "1" ]; then
+              echo "Backend failed health check after 300s - rolling back to $PREV" >&2
+              systemctl status torpedo-backend --no-pager >&2 || true
+              git reset --hard "$PREV"
+              cd Campaign_platform && rm -rf dist && mv "dist_prev_$T" dist && cd ..
+              restart
+              exit 1
+            fi
             sudo nginx -s reload
             echo "Deploy complete: $(git rev-parse --short HEAD)"

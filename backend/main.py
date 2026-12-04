@@ -4507,6 +4507,11 @@ async def create_vendor(vendor_data: Dict[str, Any] = Body(...)):
                                 detail=f"Invalid {url_field} URL: {error_msg}"
                             )
 
+        from vendor_activation import activation_problem
+        problem = activation_problem(vendor_data)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+
         vendor_data["vid"] = generate_vid()
         result = vendors_collection.insert_one(vendor_data)
         vendor_data["_id"] = str(result.inserted_id)
@@ -4546,6 +4551,11 @@ async def update_vendor(vendor_id: str, vendor_data: Dict[str, Any] = Body(...))
                                 detail=f"Invalid {url_field} URL: {error_msg}"
                             )
         
+        from vendor_activation import activation_problem
+        existing = vendors_collection.find_one({"_id": ObjectId(vendor_id)}) or {}
+        problem = activation_problem({**existing, **vendor_data})
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
         result = vendors_collection.update_one({"_id": ObjectId(vendor_id)}, {"$set": vendor_data})
         if result.matched_count == 0:
             raise HTTPException(status_code=404, detail="Vendor not found")

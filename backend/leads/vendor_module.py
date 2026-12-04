@@ -92,7 +92,13 @@ def move_company_leads(db, name: str, domain: str) -> int:
         return 0
     now = datetime.utcnow()
     moved = 0
+    cache: Dict[str, bool] = {}
     for lead in db["leads_enriched"].find({"$or": ors, "transferred_to_vendor_leads": {"$ne": True}}):
+        # a person whose own company was put in A/B/C by the owner stays, even
+        # when a shared website matched (Schlesinger people with website
+        # sago.com were moved when Sago was marked vendor, 2026-12-04)
+        if _icp_set_by_person(db, lead, cache):
+            continue
         _move_lead(db, lead, "company_is_vendor", now)
         moved += 1
     return moved
@@ -255,8 +261,9 @@ def vendor_companies(db, search: str = "") -> List[Dict[str, Any]]:
             key = norm_company(r.get("name") or k)
             row = row_for(key, r.get("name") or k)
         row["relationship"] = r.get("relationship")
-        # a name a person gave beats a domain used as a name
-        if r.get("name") and "." in row["display_name"]:
+        # the name the company was marked vendor under beats one derived from
+        # a mail domain ("luc.id" -> "Luc" showed instead of Lucid, 2026-12-04)
+        if r.get("name"):
             row["display_name"] = r["name"]
 
     out = []

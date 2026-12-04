@@ -7,6 +7,8 @@ import { buildApiUrl } from "../../config"
 import { confirmAction, notify } from "../../utils/notify"
 
 // Helper functions to map between client UI format and customer API format
+const CLASSIFICATION = { prospect: "Prospect", internal: "Internal", unverified: "Unverified", inactive: "Inactive client" };
+
 const customerToClient = (customer) => ({
   _id: customer._id,
   clientNo: customer.customer_number || customer._id?.substring(0, 7) || 'N/A',
@@ -17,7 +19,11 @@ const customerToClient = (customer) => ({
   clientVariable: customer.notes || "",
   currency: customer.currency || "INR",
   clientType: customer.customer_type === "business" ? "Offline" : customer.customer_type === "api" ? "API" : "Online",
-  status: customer.status === "active" ? "Active" : "Inactive",
+  // a customer with no status is active; prospect/internal/unverified are
+  // classifications (owner 2026-12-04), not inactive
+  status: customer.status === "inactive" ? "Inactive" : "Active",
+  rawStatus: customer.status || "active",
+  classification: CLASSIFICATION[customer.status] || "Client",
   linked_contacts: customer.linked_contacts || [],
   linked_contacts_count: customer.linked_contacts_count || 0,
 });
@@ -53,7 +59,9 @@ const clientToCustomer = (clientData) => ({
   currency: clientData.currency || "INR",
   opening_balance: 0,
   notes: clientData.clientVariable || "",
-  status: clientData.status === "Active" ? "active" : "inactive",
+  // keep a prospect / internal / unverified classification unless the user deactivates it
+  status: clientData.status !== "Active" ? "inactive"
+    : (["prospect", "internal", "unverified"].includes(clientData.rawStatus) ? clientData.rawStatus : "active"),
 });
 
 function ClientsPage() {
@@ -64,6 +72,8 @@ function ClientsPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [search, setSearch] = useState("")
+  // default: real clients only; prospects etc. one click away (owner 2026-12-04)
+  const [classFilter, setClassFilter] = useState("Client")
   const [currentPage, setCurrentPage] = useState(1)
   const [recordsPerPage, setRecordsPerPage] = useState(10)
   
@@ -233,6 +243,7 @@ function ClientsPage() {
       currency: c.currency || "",
       clientType: c.clientType || "Offline",
       status: c.status || "Active",
+      rawStatus: c.rawStatus,
     })
     setShowForm(true)
   }
@@ -341,13 +352,14 @@ function ClientsPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return clients;
-    return clients.filter((c) =>
+    const inClass = classFilter === "All" ? clients : clients.filter((c) => c.classification === classFilter);
+    if (!q) return inClass;
+    return inClass.filter((c) =>
       ["clientNo", "name", "email", "contactPerson", "address", "clientVariable"].some((field) =>
         String(c[field] || "").toLowerCase().includes(q)
       )
     );
-  }, [clients, search]);
+  }, [clients, search, classFilter]);
 
   const totalPages = Math.ceil(filtered.length / recordsPerPage);
   const startIdx = (currentPage - 1) * recordsPerPage;
@@ -398,6 +410,19 @@ function ClientsPage() {
         />
         <select
           style={styles.recordsPerPageSelect}
+          value={classFilter}
+          onChange={e => { setClassFilter(e.target.value); setCurrentPage(1) }}
+          aria-label="Classification"
+        >
+          <option value="Client">Clients</option>
+          <option value="Prospect">Prospects</option>
+          <option value="Inactive client">Inactive clients</option>
+          <option value="Unverified">Unverified</option>
+          <option value="Internal">Internal</option>
+          <option value="All">All</option>
+        </select>
+        <select
+          style={styles.recordsPerPageSelect}
           value={recordsPerPage}
           onChange={e => handleRecordsPerPageChange(e.target.value)}
         >
@@ -408,6 +433,8 @@ function ClientsPage() {
           <option value={200}>200 per page</option>
         </select>
         <div style={styles.stats}>
+          <span>Clients: <strong>{clients.filter(c => c.classification === "Client").length}</strong></span>
+          <span>Prospects: <strong>{clients.filter(c => c.classification === "Prospect").length}</strong></span>
           <span>Total: <strong>{clients.length}</strong></span>
           <span>Active: <strong>{clients.filter(c => c.status === "Active").length}</strong></span>
           <span>Inactive: <strong>{clients.filter(c => c.status === "Inactive").length}</strong></span>
@@ -424,6 +451,7 @@ function ClientsPage() {
               <th style={styles.th}>Email</th>
               <th style={styles.th}>Phone</th>
               <th style={styles.th}>Contacts</th>
+              <th style={styles.th}>Classification</th>
               <th style={styles.th}>Status</th>
               <th style={styles.th}>Actions</th>
             </tr>
@@ -461,6 +489,7 @@ function ClientsPage() {
                     <span style={{ color: '#6f6f6f', fontSize: '14px' }}>—</span>
                   )}
                 </td>
+                <td style={styles.td}>{c.classification}</td>
                 <td style={styles.td}>
                   <span style={{
                     ...styles.statusBadge,
@@ -479,7 +508,7 @@ function ClientsPage() {
             ))}
             {paginatedClients.length === 0 && filtered.length === 0 && (
               <tr>
-                <td colSpan={7} style={styles.emptyState}>
+                <td colSpan={8} style={styles.emptyState}>
                   No clients found.
                 </td>
               </tr>
