@@ -23,6 +23,7 @@ from rbac.decorators import require_permission
 from rbac.permissions import Permissions
 from routers.ops_surveys import (
     _TRACK_PROJECTION,
+    _split_own,
     _TS,
     _active_suppliers,
     _agg,
@@ -384,6 +385,8 @@ def project_report(project_id: str, user: str = Depends(verify_session),
             vendor_sids[v].add(sid)
             name_hint.setdefault(v, sup.get("vendorName"))
             recs = grouped.get(str(sup.get("surveyNo")), []) if sup.get("surveyNo") else []
+            # Only the vendor's own rows: routed-in respondents belong to whoever sent them.
+            recs, _routed = _split_own(recs, sup.get("vendorId"))
             by_vendor[v].extend(recs)
             if sup.get("buyPrice") not in (None, ""):
                 comp = sum(1 for r in recs if _is_complete(r))

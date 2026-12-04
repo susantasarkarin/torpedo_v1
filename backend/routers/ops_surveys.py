@@ -1418,8 +1418,23 @@ def _supplier_out(row: Dict[str, Any]) -> Dict[str, Any]:
     return _supplier_view(row, _effective_status(row, legacy.get(str(row.get("legacyProjectId")))))
 
 
+def _split_own(records: List[Dict[str, Any]], vendor_id: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(own, routed_in) rows of one link. Routing (on for every study since
+    2026-11-28) lands other vendors' and Panel respondents on any live link's pid;
+    those are not this supplier's traffic (owner 2026-12-04: Quora Ads showed
+    Dynata/Panel completes). A row with no vendorId is legacy and counts as own."""
+    vid = str(vendor_id or "").strip()
+    own, routed = [], []
+    for r in records:
+        rv = str(r.get("vendorId") or "").strip()
+        (own if not rv or not vid or rv == vid else routed).append(r)
+    return own, routed
+
+
 def _supplier_rows(sups: List[Dict[str, Any]], cutoff: datetime) -> List[Dict[str, Any]]:
-    """Each participation's metrics come from its own pid only. Unlinked: zeros, loi None."""
+    """Each participation's metrics come from its own vendor's rows on its own pid.
+    Rows other vendors were routed onto the pid are reported apart as routedIn.
+    Unlinked: zeros, loi None."""
     if not sups:
         return []
     grouped = _read_grouped(sups)
@@ -1427,9 +1442,12 @@ def _supplier_rows(sups: List[Dict[str, Any]], cutoff: datetime) -> List[Dict[st
     rows = []
     for s in sups:
         no = s.get("surveyNo")
-        m = _agg(grouped.get(str(no), []) if no else [], cutoff)
+        own, routed = _split_own(grouped.get(str(no), []) if no else [], s.get("vendorId"))
+        m = _agg(own, cutoff)
+        rm = _agg(routed, cutoff)
         view = _supplier_view(s, _effective_status(s, legacy.get(str(s.get("legacyProjectId")))))
         rows.append({**view, **{k: m[k] for k in _SUPPLIER_METRICS},
+                     "routedIn": {k: rm[k] for k in ("entrants", "completes", "terms", "oqs", "abandons", "inFlights")},
                      **_expense(m["completes"], s.get("buyPrice"))})
     return rows
 

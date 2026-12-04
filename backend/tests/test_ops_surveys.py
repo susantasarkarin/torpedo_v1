@@ -328,18 +328,19 @@ def test_per_supplier_metrics_keyed_by_own_pid(env):
     _rec(t, "L1", "101", "Complete", minutes=10)
     _rec(t, "L1", "101", "Complete", minutes=20)
     _rec(t, "L1", "101", "Terminate")
-    _rec(t, "L1", "999", "Complete", minutes=5)  # pid is link-specific: counts for L1 whatever the vendor field
+    _rec(t, "L1", "999", "Complete", minutes=5)  # another vendor routed onto L1: reported as routedIn, not L1's own
     for _ in range(5):
         _rec(t, "L2", "102", "Complete", minutes=5)
     _rec(t, "L3", "101", "Complete", minutes=5)
     _rec(t, "OTHER", "101", "Complete", minutes=5)  # no participation has this pid
 
     items = {i["id"]: i for i in c.get(f"/api/ops/surveys/{sid}/suppliers").json()["items"]}
-    assert items[a["id"]]["entrants"] == 4
-    assert items[a["id"]]["completes"] == 3
+    assert items[a["id"]]["entrants"] == 3
+    assert items[a["id"]]["completes"] == 2
     assert items[a["id"]]["terms"] == 1
-    assert items[a["id"]]["completesWindow"] == 3
-    assert items[a["id"]]["expense"] == 7.5           # 3 completes * 2.50
+    assert items[a["id"]]["completesWindow"] == 2
+    assert items[a["id"]]["routedIn"]["entrants"] == 1 and items[a["id"]]["routedIn"]["completes"] == 1
+    assert items[a["id"]]["expense"] == 5.0           # own 2 completes * 2.50
     assert items[a["id"]]["expenseBasis"] == "completes*buyPrice"
     assert items[b["id"]]["completes"] == 5
     assert items[b["id"]]["expense"] is None and items[b["id"]]["expenseBasis"] is None

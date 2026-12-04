@@ -74,6 +74,11 @@ function SupplierRow({ row, onChange, onRemove, onAttach }) {
         ) : (
           <div className="ops-subtle">link {row.surveyNo}</div>
         )}
+        {row.routedIn?.entrants > 0 && (
+          <div className="ops-subtle" title="Respondents other vendors or the Panel were routed onto this link. Not counted in this row.">
+            + {row.routedIn.entrants} routed in ({row.routedIn.completes} complete{row.routedIn.completes === 1 ? "" : "s"})
+          </div>
+        )}
       </td>
       <td className="ops-td">{row.sourceName || "—"}</td>
       {metric("entrants", fmtInt)}
@@ -267,6 +272,7 @@ export default function OpsSurveySources() {
         {!error && items.length > 0 && inflightMinutes != null && (
           <p className="ops-subtle">
             Abandons = started more than {inflightMinutes} min ago without a final status.
+            {" "}Counts are each supplier's own respondents; people routed onto a link from other vendors or the Panel are listed under it as "routed in".
           </p>
         )}
       </div>
