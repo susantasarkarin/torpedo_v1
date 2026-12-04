@@ -1,13 +1,13 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { useNavigate } from "react-router-dom"
 import { API_BASE_URL } from "../../config"
 import { DEFAULT_CURRENCY, formatCurrency as formatCurrencyUtil } from "../../utils/currency"
-import { FileText, Plus, Search, Eye, Camera, X, Loader2, Trash2, CreditCard, Upload, Download } from "lucide-react"
+import { Plus, Camera, X, Trash2, Upload, Download } from "lucide-react"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
-import Pagination from "../../components/ui/Pagination"
+import { L, Th, Row, Pager } from "../../components/ui/ListTable"
 import { confirmAction, notify } from "../../utils/notify"
 import { formatDate } from "../../utils/format"
 
@@ -683,153 +683,67 @@ function BillsPage() {
         </div>
       </div>
 
-      <div style={styles.searchSection}>
-        <div style={{ position: "relative", flex: "1", maxWidth: "400px" }}>
-          <Search
-            style={{
-              position: "absolute",
-              left: "12px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              width: "16px",
-              height: "16px",
-              color: "#6f6f6f",
-            }}
-          />
-          <input
-            type="text"
-            placeholder="Search by bill #, vendor..."
-            value={searchTerm}
-            onChange={(e) => handleSearch(e.target.value)}
-            style={styles.searchInput}
-          />
+      <div className="card">
+        <div style={L.filters}>
+          <input type="text" style={L.search} placeholder="Search by bill #, vendor…" value={searchTerm}
+                 onChange={(e) => handleSearch(e.target.value)} aria-label="Search bills" />
+          <select value={statusFilter} onChange={(e) => handleStatusFilter(e.target.value)} style={L.select} aria-label="Status">
+            <option value="all">All statuses</option>
+            {["draft", "pending_verification", "open", "overdue", "partially_paid", "paid", "void"].map((s) => (
+              <option key={s} value={s}>{s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}</option>
+            ))}
+          </select>
+          <button style={L.refresh} onClick={() => fetchBills(currentPage, recordsPerPage, searchTerm, statusFilter)}>↻ Refresh</button>
         </div>
-        <select value={statusFilter} onChange={(e) => handleStatusFilter(e.target.value)} style={styles.statusSelect}>
-          <option value="all">All Status</option>
-          <option value="pending">Pending</option>
-          <option value="paid">Paid</option>
-          <option value="partial">Partially Paid</option>
-          <option value="overdue">Overdue</option>
-        </select>
-        <select
-          style={styles.recordsPerPageSelect}
-          value={recordsPerPage}
-          onChange={(e) => handleRecordsPerPageChange(e.target.value)}
-        >
-          <option value={10}>10 per page</option>
-          <option value={20}>20 per page</option>
-          <option value={50}>50 per page</option>
-          <option value={100}>100 per page</option>
-        </select>
-        <div style={styles.stats}>
-          <span>Total: <strong>{totalBills}</strong></span>
-        </div>
-      </div>
+        <div style={L.count}>{loading ? "Loading…" : `${Number(totalBills || 0).toLocaleString("en-IN")} bills`}</div>
 
-      {loading ? (
-        <div style={styles.tableContainer}>
-          <div style={{ textAlign: "center", padding: "3rem" }}>
-            <Loader2
-              style={{
-                width: "32px",
-                height: "32px",
-                animation: "spin 1s linear infinite",
-                margin: "0 auto 1rem",
-                color: "#a15f06",
-              }}
-            />
-            <p style={{ color: "#5c5c5c" }}>Loading bills…</p>
-          </div>
-        </div>
-      ) : (
-        <div style={styles.tableContainer}>
-          <table style={styles.table}>
-            <thead style={styles.thead}>
-              <tr style={styles.tr}>
-                <th style={styles.th}>Bill #</th>
-                <th style={styles.th}>Vendor</th>
-                <th style={styles.th}>Date</th>
-                <th style={styles.th}>Due Date</th>
-                <th style={styles.th}>Amount</th>
-                <th style={styles.th}>Balance</th>
-                <th style={styles.th}>Status</th>
-                <th style={styles.th}>Actions</th>
+        <div style={L.scroll}>
+          <table style={L.table}>
+            <thead>
+              <tr style={L.headRow}>
+                <Th>Bill #</Th><Th>Vendor</Th><Th>Date</Th><Th>Due Date</Th>
+                <Th style={{ textAlign: "right" }}>Amount</Th><Th style={{ textAlign: "right" }}>Balance</Th>
+                <Th>Status</Th><Th>Actions</Th>
               </tr>
             </thead>
             <tbody>
-              {bills.map((bill) => (
-                <tr key={bill._id} style={styles.tr}>
-                  <td style={styles.td}>
-                    <code
-                      style={{
-                        fontSize: "0.875rem",
-                        backgroundColor: "#f5f3ef",
-                        padding: "0.375rem 0.75rem",
-                        borderRadius: "0.375rem",
-                        fontFamily: "monospace",
-                      }}
-                    >
-                      {bill.bill_number}
-                    </code>
-                  </td>
-                  <td style={styles.td}>{bill.vendor_name || "N/A"}</td>
-                  <td style={styles.td}>{formatDate(bill.bill_date)}</td>
-                  <td style={styles.td}>{formatDate(bill.due_date)}</td>
-                  <td style={{ ...styles.td, fontWeight: "600" }}>{formatCurrency(bill.total_amount)}</td>
-                  <td
-                    style={{
-                      ...styles.td,
-                      color: bill.balance_due > 0 ? "#b45309" : "#4a4a4a",
-                      fontWeight: bill.balance_due > 0 ? "500" : "normal",
-                    }}
-                  >
+              {bills.length === 0 ? (
+                <tr><td colSpan={8} style={L.empty}>{loading ? "Loading bills…" : "No bills found. Click \"Create Bill\" to add one."}</td></tr>
+              ) : bills.map((bill) => (
+                <Row key={bill._id} onClick={() => navigate(`/admin/finance/bills/${bill._id}`)}>
+                  <td style={{ ...L.td, ...L.first }}>{bill.bill_number}</td>
+                  <td style={L.td}>{bill.vendor_name || "N/A"}</td>
+                  <td style={{ ...L.td, ...L.muted }}>{formatDate(bill.bill_date)}</td>
+                  <td style={{ ...L.td, ...L.muted }}>{formatDate(bill.due_date)}</td>
+                  <td style={{ ...L.td, ...L.num, fontWeight: 600 }}>{formatCurrency(bill.total_amount)}</td>
+                  <td style={{ ...L.td, ...L.num, color: bill.balance_due > 0 ? "#b45309" : "#4a4a4a",
+                               fontWeight: bill.balance_due > 0 ? 500 : "normal" }}>
                     {formatCurrency(bill.balance_due)}
                   </td>
-                  <td style={styles.td}>
-                    <span style={getStatusStyle(bill.status)}>{bill.status}</span>
-                  </td>
-                  <td style={styles.td}>
-                    <div style={styles.actionButtons}>
-                      <Link to={`/admin/finance/bills/${bill._id}`}>
-                        <button style={styles.btnEdit} aria-label="View" title="View">
-                          <Eye style={{ width: "16px", height: "16px" }} />
-                        </button>
-                      </Link>
-                      <button style={styles.btnEdit} aria-label="Record payment" title="Record payment"
+                  <td style={L.td}><span style={getStatusStyle(bill.status)}>{bill.status}</span></td>
+                  <td style={{ ...L.td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: "flex", gap: "0.4rem" }}>
+                      <button style={L.action} onClick={() => navigate(`/admin/finance/bills/${bill._id}`)}>View</button>
+                      <button style={{ ...L.action, opacity: bill.balance_due > 0 ? 1 : 0.4 }} title="Record payment"
                               disabled={!(bill.balance_due > 0)}
                               onClick={() => {
                                 setPaying(bill)
                                 setPayForm({ amount: bill.balance_due ?? bill.total_amount ?? "", payment_date: new Date().toISOString().split("T")[0],
                                              payment_method: "bank_transfer", reference_number: "" })
                               }}>
-                        <CreditCard style={{ width: "16px", height: "16px" }} />
+                        Pay
                       </button>
                     </div>
                   </td>
-                </tr>
+                </Row>
               ))}
-              {bills.length === 0 && (
-                <tr style={styles.tr}>
-                  <td colSpan={8} style={styles.emptyState}>
-                    <FileText style={{ width: "48px", height: "48px", margin: "0 auto 1rem", opacity: "0.5" }} />
-                    <p>No bills found. Click "Create Bill" to add one.</p>
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
         </div>
-      )}
 
-      <Pagination
-        currentPage={currentPage}
-        totalPages={totalPages}
-        totalRecords={totalBills}
-        pageSize={recordsPerPage}
-        onPageChange={handlePageChange}
-        onPageSizeChange={handleRecordsPerPageChange}
-        loading={loading}
-      />
+        <Pager page={currentPage} pages={totalPages} total={totalBills} noun="bills" onPage={handlePageChange}
+               pageSize={recordsPerPage} onPageSize={handleRecordsPerPageChange} sizes={[10, 20, 50, 100]} />
+      </div>
 
       {paying && (
         <div style={styles.modal} onClick={() => setPaying(null)}>

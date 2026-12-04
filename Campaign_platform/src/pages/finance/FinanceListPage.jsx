@@ -1,16 +1,18 @@
 /**
- * Every Finance tab (owner 2026-10-26): the Sales list look (LeadTable), server
- * paging / search / sort, no row actions — a row opens the record in a new tab,
- * where it is edited.
+ * Every Finance tab: the Panel › Members list look (owner 2026-12-04, was the
+ * Sales LeadTable), server paging / search / sort, no row actions — a row opens
+ * the record in a new tab, where it is edited.
  */
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
-import LeadTable from "../../components/leads/LeadTable"
-import Pagination from "../../components/ui/Pagination"
+import { L, Th, Row, Pager } from "../../components/ui/ListTable"
 import { FINANCE_KINDS, apiKind } from "../../components/finance/financeKinds"
 import "../../styles/SalesPages.css"
+
+const NUMERIC = /total|amount|balance|payable|rate|_count$/
+const DATE = /date$|^date$/
 
 export default function FinanceListPage({ kind, importPath }) {
   const cfg = FINANCE_KINDS[kind]
@@ -25,6 +27,7 @@ export default function FinanceListPage({ kind, importPath }) {
   const [sort, setSort] = useState({ by: null, order: null })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -50,7 +53,14 @@ export default function FinanceListPage({ kind, importPath }) {
       }
     }, search ? 300 : 0)
     return () => { live = false; clearTimeout(t) }
-  }, [kind, page, pageSize, search, statusFilter, sort])
+  }, [kind, page, pageSize, search, statusFilter, sort, reload])
+
+  // Click cycles a column: ascending → descending → unsorted.
+  const sortBy = (key) => {
+    const next = sort.by !== key ? { by: key, order: "asc" } : sort.order === "asc" ? { by: key, order: "desc" } : { by: null, order: null }
+    setSort(next)
+    setPage(1)
+  }
 
   const open = (id) => window.open(`/admin/finance/record/${kind}/${id}`, "_blank", "noopener")
 
@@ -69,36 +79,53 @@ export default function FinanceListPage({ kind, importPath }) {
 
       {error && <div className="error-alert">{error}</div>}
 
-      <LeadTable
-        leads={rows}
-        columns={cfg.columns}
-        catalog={{}}
-        storageKey={`finance_${kind}_cols`}
-        onRowClick={(r) => open(r._id)}
-        sort={sort}
-        onSort={(by, order) => { setSort({ by, order }); setPage(1) }}
-        toolbar={
-          <>
-            <input type="text" placeholder={`Search ${cfg.title.toLowerCase()}…`} value={search} style={{ minWidth: 260 }}
-                   onChange={(e) => { setSearch(e.target.value); setPage(1) }} aria-label={`Search ${cfg.title}`} />
-            {cfg.statuses && (
-              <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1) }} aria-label="Status">
-                <option value="">All statuses</option>
-                {cfg.statuses.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}</option>)}
-              </select>
-            )}
-            {loading && <span style={{ color: "#6f6f6f", fontSize: "0.85rem" }}>Loading…</span>}
-          </>
-        }
-        empty={
-          <div style={{ textAlign: "center", padding: 64, color: "#5c5c5c" }}>
-            <h3>{loading ? `Loading ${cfg.title.toLowerCase()}…` : `No ${cfg.title.toLowerCase()} found`}</h3>
-          </div>
-        }
-      />
+      <div className="card">
+        <div style={L.filters}>
+          <input type="text" placeholder={`Search ${cfg.title.toLowerCase()}…`} value={search} style={L.search}
+                 onChange={(e) => { setSearch(e.target.value); setPage(1) }} aria-label={`Search ${cfg.title}`} />
+          {cfg.statuses && (
+            <select value={statusFilter} style={L.select} onChange={(e) => { setStatusFilter(e.target.value); setPage(1) }} aria-label="Status">
+              <option value="">All statuses</option>
+              {cfg.statuses.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}</option>)}
+            </select>
+          )}
+          <button style={L.refresh} onClick={() => setReload((n) => n + 1)}>↻ Refresh</button>
+        </div>
+        <div style={L.count}>{loading ? "Loading…" : `${total.toLocaleString("en-IN")} ${cfg.title.toLowerCase()}`}</div>
 
-      <Pagination currentPage={page} totalPages={pages} totalRecords={total} pageSize={pageSize}
-                  onPageChange={setPage} onPageSizeChange={(v) => { setPageSize(parseInt(v, 10)); setPage(1) }} loading={loading} />
+        <div style={L.scroll}>
+          <table style={L.table}>
+            <thead>
+              <tr style={L.headRow}>
+                {cfg.columns.map((c) => (
+                  <Th key={c.key} style={NUMERIC.test(c.key) ? { textAlign: "right" } : undefined}
+                      active={sort.by === c.key} dir={sort.order}
+                      onSort={c.sortable === false ? undefined : () => sortBy(c.key)}>{c.label}</Th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr><td colSpan={cfg.columns.length} style={L.empty}>
+                  {loading ? `Loading ${cfg.title.toLowerCase()}…` : `No ${cfg.title.toLowerCase()} found`}
+                </td></tr>
+              ) : rows.map((r) => (
+                <Row key={r._id} onClick={() => open(r._id)}>
+                  {cfg.columns.map((c, i) => (
+                    <td key={c.key} style={{ ...L.td, ...(i === 0 ? L.first : {}), ...(NUMERIC.test(c.key) ? L.num : {}),
+                                             ...(DATE.test(c.key) ? L.muted : {}) }}>
+                      {c.render(r)}
+                    </td>
+                  ))}
+                </Row>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <Pager page={page} pages={pages} total={total} noun={cfg.title.toLowerCase()} onPage={setPage}
+               pageSize={pageSize} onPageSize={(v) => { setPageSize(v); setPage(1) }} />
+      </div>
     </div>
   )
 }

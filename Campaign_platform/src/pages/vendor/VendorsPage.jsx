@@ -14,6 +14,7 @@ import "./VendorPages.css"
 import { buildApiUrl } from "../../config"
 import { confirmAction, notify } from "../../utils/notify"
 import { authFetch } from "../../utils/api"
+import { L, Th, Row, Pager } from "../../components/ui/ListTable"
 
 const TYPE_LABEL = { panel: "🎯 Panel", billing: "💰 Billing", company: "🏢 Company" }
 const TYPE_STYLE = {
@@ -202,106 +203,77 @@ function VendorsPage() {
         </div>
       </div>
 
-      <div className="filters-bar">
-        <input
-          className="search-input"
-          type="text"
-          placeholder="Search by name, domain, email, contact…"
-          value={search}
-          onChange={e => { setSearch(e.target.value); setCurrentPage(1) }}
-        />
-        <select value={typeFilter} onChange={e => { setTypeFilter(e.target.value); setCurrentPage(1) }}
-                style={{ padding: "10px 16px", borderRadius: "8px", border: "1px solid #e8e4dc" }} aria-label="Type">
-          <option value="">All types</option>
-          <option value="panel">🎯 Panel</option>
-          <option value="billing">💰 Billing</option>
-          <option value="company">🏢 Company</option>
-        </select>
-        <select
-          className="records-select"
-          value={recordsPerPage}
-          onChange={e => { setRecordsPerPage(parseInt(e.target.value)); setCurrentPage(1) }}
-          style={{ padding: "10px 16px", borderRadius: "8px", border: "1px solid #e8e4dc" }}
-        >
-          <option value={20}>20 per page</option>
-          <option value={50}>50 per page</option>
-          <option value={100}>100 per page</option>
-        </select>
-      </div>
-
-      <div className="table-container">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Email</th>
-              <th>Contact Person</th>
-              <th>Type</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {paginatedVendors.length === 0 ? (
-              <tr>
-                <td colSpan="6" style={{ textAlign: "center", padding: "48px" }}>No vendors found</td>
-              </tr>
-            ) : paginatedVendors.map(vendor => {
-              const t = vendor.vendor_type
-              return (
-                <tr key={vendor._id}>
-                  <td className="name-cell">
-                    <span className="name-link" onClick={() => openVendor(vendor)}>{nameOf(vendor) || "-"}</span>
-                    {vendor.domain && (
-                      <div style={{ fontSize: "0.8rem", color: "#6f6f6f" }} title={(vendor.domains || []).join(", ")}>
-                        {vendor.domain}{vendor.domains?.length > 1 ? ` +${vendor.domains.length - 1}` : ""}
-                      </div>
-                    )}
-                  </td>
-                  <td>{vendor.email || "-"}</td>
-                  <td>{vendor.contact_person || "-"}</td>
-                  <td>
-                    <span className="stage-badge" style={TYPE_STYLE[t] || TYPE_STYLE.company}>
-                      {TYPE_LABEL[t] || t}{t === "company" ? ` · ${vendor.contacts || 0}` : ""}
-                    </span>
-                  </td>
-                  <td>
-                    <span className="status-badge" style={STATUS_STYLE[vendor.status] || { backgroundColor: "#f5f3ef", color: "#4a4a4a" }}>
-                      {vendor.status || "active"}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="actions-cell">
-                      <button className="action-btn" onClick={() => openVendor(vendor)}
-                              title={t === "company" ? "Show its people in Vendor Leads" : t === "panel" ? "Open in Operations > Vendors" : "Edit"}>→</button>
-                      {t === "billing" && <>
-                        <button className="action-btn edit" onClick={() => openVendor(vendor)} title="Edit">✏️</button>
-                        <button className="action-btn delete" onClick={() => deleteVendor(vendor)} title="Delete">🗑️</button>
-                      </>}
-                      {t === "company" && (
-                        <button className="action-btn" onClick={() => notVendor(vendor)}
-                                title="Not a vendor: move its people back to Sales > Leads">↩︎</button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {totalPages > 1 && (
-        <div className="pagination-bar">
-          <button className="btn btn-outline" onClick={() => setCurrentPage(Math.max(1, page - 1))} disabled={page === 1}>
-            Previous
-          </button>
-          <span className="page-info">Page {page} of {totalPages} · {filteredVendors.length} vendors</span>
-          <button className="btn btn-outline" onClick={() => setCurrentPage(Math.min(totalPages, page + 1))} disabled={page === totalPages}>
-            Next
-          </button>
+      <div className="card">
+        <div style={L.filters}>
+          <input type="text" style={L.search} placeholder="Search by name, domain, email, contact…" value={search}
+                 onChange={e => { setSearch(e.target.value); setCurrentPage(1) }} aria-label="Search vendors" />
+          <select value={typeFilter} style={L.select} onChange={e => { setTypeFilter(e.target.value); setCurrentPage(1) }} aria-label="Type">
+            <option value="">All types</option>
+            <option value="panel">🎯 Panel</option>
+            <option value="billing">💰 Billing</option>
+            <option value="company">🏢 Company</option>
+          </select>
+          <button style={L.refresh} onClick={fetchVendors}>↻ Refresh</button>
         </div>
-      )}
+        <div style={L.count}>{filteredVendors.length.toLocaleString("en-IN")} vendors</div>
+
+        <div style={L.scroll}>
+          <table style={L.table}>
+            <thead>
+              <tr style={L.headRow}>
+                <Th>Name</Th><Th>Email</Th><Th>Contact Person</Th><Th>Type</Th><Th>Status</Th><Th>Actions</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {paginatedVendors.length === 0 ? (
+                <tr><td colSpan="6" style={L.empty}>No vendors found</td></tr>
+              ) : paginatedVendors.map(vendor => {
+                const t = vendor.vendor_type
+                return (
+                  <Row key={vendor._id} onClick={() => openVendor(vendor)}>
+                    <td style={{ ...L.td, ...L.first }}>
+                      {nameOf(vendor) || "-"}
+                      {vendor.domain && (
+                        <div style={{ fontSize: "0.8rem", color: "#6f6f6f", fontWeight: 400 }} title={(vendor.domains || []).join(", ")}>
+                          {vendor.domain}{vendor.domains?.length > 1 ? ` +${vendor.domains.length - 1}` : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td style={L.td}>{vendor.email || "-"}</td>
+                    <td style={L.td}>{vendor.contact_person || "-"}</td>
+                    <td style={L.td}>
+                      <span className="stage-badge" style={TYPE_STYLE[t] || TYPE_STYLE.company}>
+                        {TYPE_LABEL[t] || t}{t === "company" ? ` · ${vendor.contacts || 0}` : ""}
+                      </span>
+                    </td>
+                    <td style={L.td}>
+                      <span className="status-badge" style={STATUS_STYLE[vendor.status] || { backgroundColor: "#f5f3ef", color: "#4a4a4a" }}>
+                        {vendor.status || "active"}
+                      </span>
+                    </td>
+                    <td style={{ ...L.td, whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
+                      <div style={{ display: "flex", gap: "0.4rem" }}>
+                        <button style={L.action} onClick={() => openVendor(vendor)}
+                                title={t === "company" ? "Show its people in Vendor Leads" : t === "panel" ? "Open in Operations > Vendors" : "Edit"}>
+                          {t === "billing" ? "Edit" : "Open"}
+                        </button>
+                        {t === "billing" && <button style={L.del} onClick={() => deleteVendor(vendor)}>Delete</button>}
+                        {t === "company" && (
+                          <button style={L.action} onClick={() => notVendor(vendor)}
+                                  title="Not a vendor: move its people back to Sales > Leads">Not a vendor</button>
+                        )}
+                      </div>
+                    </td>
+                  </Row>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <Pager page={page} pages={totalPages} total={filteredVendors.length} noun="vendors" onPage={setCurrentPage}
+               pageSize={recordsPerPage} onPageSize={v => { setRecordsPerPage(v); setCurrentPage(1) }} sizes={[20, 50, 100]} />
+      </div>
 
       {showForm && (
         <div className="modal-overlay" onClick={() => setShowForm(false)}>

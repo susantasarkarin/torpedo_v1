@@ -10,6 +10,7 @@ import { buildApiUrl } from "../../config"
 import { confirmAction, notify } from "../../utils/notify"
 import { formatDateTime } from "../../utils/format"
 import { authFetch } from "../../utils/api"
+import { L, Th, Row, Pager } from "../../components/ui/ListTable"
 
 function VendorLeadsPage() {
   const navigate = useNavigate()
@@ -330,83 +331,43 @@ function VendorLeadsPage() {
         </div>
       </div>
 
-      {/* Filters Bar */}
-      <div className="filters-bar">
-        <input
-          className="search-input"
-          type="text"
-          placeholder="Search leads by name, company, title..."
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-        <select
-          className="records-select"
-          value={recordsPerPage}
-          onChange={e => {
-            setRecordsPerPage(parseInt(e.target.value))
-            setCurrentPage(1)
-          }}
-          style={{ padding: "10px 16px", borderRadius: "8px", border: "1px solid #e8e4dc" }}
-        >
-          <option value={10}>10 per page</option>
-          <option value={20}>20 per page</option>
-          <option value={50}>50 per page</option>
-          <option value={100}>100 per page</option>
-        </select>
-      </div>
+      <div className="card">
+        <div style={L.filters}>
+          <input type="text" style={L.search} placeholder="Search leads by name, email, company, title…" value={search}
+                 onChange={e => { setSearch(e.target.value); setCurrentPage(1) }} aria-label="Search vendor leads" />
+          <button style={L.refresh} onClick={() => fetchLeads()}>↻ Refresh</button>
+        </div>
+        <div style={L.count}>{loading ? "Loading…" : `${filteredLeads.length.toLocaleString("en-IN")} vendor leads`}</div>
 
-      {/* Leads Table */}
-      <div className="table-container">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th className="checkbox-col">
-                <input
-                  type="checkbox"
-                  checked={paginatedLeads.length > 0 && paginatedLeads.every(l => selectedIds.includes(l._id))}
-                  onChange={toggleSelectAll}
-                />
-              </th>
-              <th>Name</th>
-              <th>Email</th>
-              <th>Title</th>
-              <th>Company</th>
-              <th>Vendor</th>
-              <th>Mail</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {paginatedLeads.length === 0 ? (
-              <tr>
-                <td colSpan="9" style={{ textAlign: "center", padding: "48px" }}>
-                  No vendor leads found
-                </td>
+        <div style={L.scroll}>
+          <table style={L.table}>
+            <thead>
+              <tr style={L.headRow}>
+                <Th style={{ width: 36 }}>
+                  <input type="checkbox" aria-label="Select all"
+                         checked={paginatedLeads.length > 0 && paginatedLeads.every(l => selectedIds.includes(l._id))}
+                         onChange={toggleSelectAll} />
+                </Th>
+                <Th>Name</Th><Th>Email</Th><Th>Title</Th><Th>Company</Th><Th>Vendor</Th><Th>Mail</Th><Th>Status</Th><Th>Actions</Th>
               </tr>
-            ) : (
-              paginatedLeads.map(lead => (
-                <tr key={lead._id} className={selectedIds.includes(lead._id) ? "selected" : ""}>
-                  <td className="checkbox-col">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(lead._id)}
-                      onChange={() => toggleSelect(lead._id)}
-                    />
+            </thead>
+            <tbody>
+              {paginatedLeads.length === 0 ? (
+                <tr><td colSpan="9" style={L.empty}>No vendor leads found</td></tr>
+              ) : paginatedLeads.map(lead => (
+                <Row key={lead._id} onClick={() => openDetail(lead)}
+                     style={selectedIds.includes(lead._id) ? { background: "#fdf4e7" } : undefined}>
+                  <td style={L.td} onClick={e => e.stopPropagation()}>
+                    <input type="checkbox" checked={selectedIds.includes(lead._id)} onChange={() => toggleSelect(lead._id)}
+                           aria-label={`Select ${lead.name || lead.email}`} />
                   </td>
-                  <td className="name-cell">
-                    <span className="name-link" onClick={() => openDetail(lead)}>
-                      {lead.name || "-"}
-                    </span>
-                  </td>
-                  <td>{lead.email || "-"}</td>
-                  <td>{lead.title || "-"}</td>
-                  <td>{lead.company || "-"}</td>
-                  <td>{lead.vendor_name || "-"}</td>
-                  <td
-                    style={{ fontSize: "0.875rem", maxWidth: 240 }}
-                    title={lead.mail_pool ? `${lead.mail_pool.last_subject || ""}\n\n${lead.mail_pool.model_summary || lead.mail_pool.last_summary || ""}` : ""}
-                  >
+                  <td style={{ ...L.td, ...L.first }}>{lead.name || "-"}</td>
+                  <td style={L.td}>{lead.email || "-"}</td>
+                  <td style={L.td}>{lead.title || "-"}</td>
+                  <td style={L.td}>{lead.company || "-"}</td>
+                  <td style={L.td}>{lead.vendor_name || "-"}</td>
+                  <td style={{ ...L.td, maxWidth: 240 }}
+                      title={lead.mail_pool ? `${lead.mail_pool.last_subject || ""}\n\n${lead.mail_pool.model_summary || lead.mail_pool.last_summary || ""}` : ""}>
                     {lead.mail_pool ? (
                       <>
                         <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -419,56 +380,28 @@ function VendorLeadsPage() {
                       </>
                     ) : "-"}
                   </td>
-                  <td>
-                    <span className="stage-badge" style={getStatusBadge(lead.status)}>
-                      {lead.status || "New"}
-                    </span>
+                  <td style={L.td}>
+                    <span className="stage-badge" style={getStatusBadge(lead.status)}>{lead.status || "New"}</span>
                   </td>
-                  <td>
-                    <div className="actions-cell">
+                  <td style={{ ...L.td, whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
+                    <div style={{ display: "flex", gap: "0.4rem" }}>
                       {lead.status === "qualified" && (
-                        <button 
-                          className="action-btn" 
-                          style={{ backgroundColor: "#dcfce7", color: "#166534" }}
-                          onClick={() => openConvertModal(lead)} 
-                          title="Convert to Vendor"
-                        >
-                          🎯
-                        </button>
+                        <button style={{ ...L.action, background: "#dcfce7", color: "#166534", borderColor: "#bbf7d0" }}
+                                onClick={() => openConvertModal(lead)} title="Convert to Vendor">Convert</button>
                       )}
-                      <button className="action-btn edit" onClick={() => openEdit(lead)} title="Edit">✏️</button>
-                      <button className="action-btn delete" onClick={() => deleteLead(lead._id)} title="Delete">🗑️</button>
+                      <button style={L.action} onClick={() => openEdit(lead)}>Edit</button>
+                      <button style={L.del} onClick={() => deleteLead(lead._id)}>Delete</button>
                     </div>
                   </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="pagination-bar">
-          <button
-            className="btn btn-outline"
-            onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-            disabled={currentPage === 1}
-          >
-            Previous
-          </button>
-          <span className="page-info">
-            Page {currentPage} of {totalPages}
-          </span>
-          <button
-            className="btn btn-outline"
-            onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-            disabled={currentPage === totalPages}
-          >
-            Next
-          </button>
+                </Row>
+              ))}
+            </tbody>
+          </table>
         </div>
-      )}
+
+        <Pager page={currentPage} pages={totalPages} total={filteredLeads.length} noun="vendor leads" onPage={setCurrentPage}
+               pageSize={recordsPerPage} onPageSize={v => { setRecordsPerPage(v); setCurrentPage(1) }} sizes={[10, 20, 50, 100]} />
+      </div>
 
       {/* Add/Edit Modal */}
       {showForm && (
