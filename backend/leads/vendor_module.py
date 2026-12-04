@@ -18,6 +18,8 @@ Schlesinger are Survey Fieldwork, not vendors).
 """
 import re
 from datetime import datetime
+
+from pymongo.errors import DuplicateKeyError
 from typing import Any, Dict, Iterable, List, Optional
 
 from .company_fit import (BASKET_FOR_TYPE, COLLECTION, _WEBMAIL, _company_ors, company_key,
@@ -168,14 +170,21 @@ def move_company_back(db, name: str, domains: Iterable[str] = (), apply: bool = 
             if lead:
                 L.update_one({"_id": lead["_id"]}, back)
             elif email:
-                L.insert_one({
-                    "name": v.get("name") or "", "first_name": v.get("first_name") or "",
-                    "last_name": v.get("last_name") or "", "email": email, "title": v.get("title") or "",
+                doc = {
+                    "name": v.get("name"), "first_name": v.get("first_name"),
+                    "last_name": v.get("last_name"), "email": email, "title": v.get("title"),
                     "company_name": v.get("company") or name, "company_domain": _email_domain(email),
-                    "phone": v.get("phone") or "", "linkedin_url": v.get("linkedin_url") or "",
+                    "phone": v.get("phone"), "linkedin_url": v.get("linkedin_url"),
                     "source": "mail_pool", "mail_two_way": True, "party_type": "potential_client",
                     "party_type_how": "owner: not a vendor", "moved_back_from_vendor_leads_at": now,
-                    "created_at": v.get("created_at") or now, "updated_at": now})
+                    "created_at": v.get("created_at") or now, "updated_at": now}
+                # linkedin_url and email are unique (sparse) indexes: a blank
+                # value must be left out, not stored as ""
+                try:
+                    L.insert_one({k: val for k, val in doc.items() if val not in (None, "")})
+                except DuplicateKeyError:
+                    stats["skipped_duplicate"] = stats.get("skipped_duplicate", 0) + 1
+                    continue
             db["vendor_leads_moved_back"].insert_one({**v, "moved_back_at": now})
             V.delete_one({"_id": v["_id"]})
         stats["returned" if lead else "created"] += 1
