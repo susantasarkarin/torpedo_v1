@@ -540,3 +540,14 @@
 .rfq-state-badge.state-won    { background: #e6f6ec; color: #17703b; }
 .rfq-state-badge.state-lost   { background: #fdecec; color: #b3261e; }
 .rfq-state-badge.state-closed { background: #eef0f4; color: #5c5c5c; }
+
+/* ---- Panel › Members list look (owner 2026-12-04) ---- */
+.rfq-filters { margin-bottom: 1rem; align-items: center; }
+.rfq-search { min-width: 220px; }
+.rfq-table-container { box-shadow: none; }
+.rfq-table { font-size: 0.875rem; }
+.rfq-table th {
+  padding: 0.75rem; font-size: 0.8rem; color: #5c5c5c; text-transform: uppercase; letter-spacing: 0.03em;
+}
+.rfq-table td { padding: 0.75rem; font-size: 0.875rem; }
+.rfq-table tbody tr:hover { background-color: #fdf4e7; }

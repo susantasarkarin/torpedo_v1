@@ -5,6 +5,7 @@ import { API_BASE_URL } from "../../config"
 import { fetchAllClients, authFetch } from "../../utils/api"
 import { buildApiUrl } from "../../config"
 import { confirmAction, notify } from "../../utils/notify"
+import { L, Th, Row, Pager } from "../../components/ui/ListTable"
 
 // Helper functions to map between client UI format and customer API format
 const CLASSIFICATION = { prospect: "Prospect", internal: "Internal", unverified: "Unverified", inactive: "Inactive client" };
@@ -399,145 +400,73 @@ function ClientsPage() {
 
       {error && <div style={styles.errorAlert}>{error}</div>}
 
-      {/* Search and Stats */}
-      <div style={styles.searchSection}>
-        <input
-          style={styles.searchInput}
-          type="text"
-          placeholder="Search clients by number, name, email..."
-          value={search}
-          onChange={e => handleSearch(e.target.value)}
-        />
-        <select
-          style={styles.recordsPerPageSelect}
-          value={classFilter}
-          onChange={e => { setClassFilter(e.target.value); setCurrentPage(1) }}
-          aria-label="Classification"
-        >
-          <option value="Client">Clients</option>
-          <option value="Prospect">Prospects</option>
-          <option value="Inactive client">Inactive clients</option>
-          <option value="Unverified">Unverified</option>
-          <option value="Internal">Internal</option>
-          <option value="All">All</option>
-        </select>
-        <select
-          style={styles.recordsPerPageSelect}
-          value={recordsPerPage}
-          onChange={e => handleRecordsPerPageChange(e.target.value)}
-        >
-          <option value={10}>10 per page</option>
-          <option value={20}>20 per page</option>
-          <option value={50}>50 per page</option>
-          <option value={100}>100 per page</option>
-          <option value={200}>200 per page</option>
-        </select>
-        <div style={styles.stats}>
-          <span>Clients: <strong>{clients.filter(c => c.classification === "Client").length}</strong></span>
-          <span>Prospects: <strong>{clients.filter(c => c.classification === "Prospect").length}</strong></span>
-          <span>Total: <strong>{clients.length}</strong></span>
-          <span>Active: <strong>{clients.filter(c => c.status === "Active").length}</strong></span>
-          <span>Inactive: <strong>{clients.filter(c => c.status === "Inactive").length}</strong></span>
+      <div className="card">
+        <div style={L.filters}>
+          <input style={L.search} type="text" placeholder="Search clients by number, name, email…" value={search}
+                 onChange={e => handleSearch(e.target.value)} aria-label="Search clients" />
+          <select style={L.select} value={classFilter} onChange={e => { setClassFilter(e.target.value); setCurrentPage(1) }} aria-label="Classification">
+            <option value="Client">Clients</option>
+            <option value="Prospect">Prospects</option>
+            <option value="Inactive client">Inactive clients</option>
+            <option value="Unverified">Unverified</option>
+            <option value="Internal">Internal</option>
+            <option value="All">All</option>
+          </select>
+          <button style={L.refresh} onClick={() => fetchClients()}>↻ Refresh</button>
         </div>
-      </div>
+        <div style={L.count}>
+          {filtered.length.toLocaleString("en-IN")} shown · Clients {clients.filter(c => c.classification === "Client").length}
+          {" "}· Prospects {clients.filter(c => c.classification === "Prospect").length} · Total {clients.length}
+          {" "}· Active {clients.filter(c => c.status === "Active").length} · Inactive {clients.filter(c => c.status === "Inactive").length}
+        </div>
 
-      {/* Clients Table */}
-      <div style={styles.tableContainer}>
-        <table style={styles.table}>
-          <thead style={styles.thead}>
-            <tr>
-              <th style={styles.th}>Client No</th>
-              <th style={styles.th}>Client Name</th>
-              <th style={styles.th}>Email</th>
-              <th style={styles.th}>Phone</th>
-              <th style={styles.th}>Contacts</th>
-              <th style={styles.th}>Classification</th>
-              <th style={styles.th}>Status</th>
-              <th style={styles.th}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {paginatedClients.map(c => (
-              <tr key={c._id} style={styles.tr}>
-                <td style={styles.td}>
-                  <span style={styles.clientNo}>{c.clientNo || 'N/A'}</span>
-                </td>
-                <td style={styles.td}>{c.name}</td>
-                <td style={styles.td}>{c.email}</td>
-                <td style={styles.td}>{c.contactPerson}</td>
-                <td style={styles.td}>
-                  {c.linked_contacts_count > 0 ? (
-                    <span 
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        padding: '4px 8px',
-                        background: '#fdf4e7',
-                        color: '#d17f08',
-                        borderRadius: '12px',
-                        fontSize: '14px',
-                        fontWeight: '500',
-                        cursor: 'pointer',
-                      }}
-                      onClick={() => navigate('/admin/sales/contacts')}
-                      title={c.linked_contacts.map(ct => ct.name || ct.email).join(', ')}
-                    >
-                      👤 {c.linked_contacts_count} contact{c.linked_contacts_count > 1 ? 's' : ''}
+        <div style={L.scroll}>
+          <table style={L.table}>
+            <thead>
+              <tr style={L.headRow}>
+                <Th>Client No</Th><Th>Client Name</Th><Th>Email</Th><Th>Phone</Th><Th>Contacts</Th>
+                <Th>Classification</Th><Th>Status</Th><Th>Actions</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {paginatedClients.length === 0 ? (
+                <tr><td colSpan={8} style={L.empty}>No clients found.</td></tr>
+              ) : paginatedClients.map(c => (
+                <Row key={c._id} onClick={() => openEdit(c)}>
+                  <td style={{ ...L.td, ...L.muted }}>{c.clientNo || "N/A"}</td>
+                  <td style={{ ...L.td, ...L.first }}>{c.name}</td>
+                  <td style={L.td}>{c.email}</td>
+                  <td style={L.td}>{c.contactPerson}</td>
+                  <td style={L.td} onClick={e => e.stopPropagation()}>
+                    {c.linked_contacts_count > 0 ? (
+                      <span style={{ color: "#15803d", fontWeight: 600, cursor: "pointer" }}
+                            onClick={() => navigate("/admin/sales/contacts")}
+                            title={c.linked_contacts.map(ct => ct.name || ct.email).join(", ")}>
+                        {c.linked_contacts_count} contact{c.linked_contacts_count > 1 ? "s" : ""}
+                      </span>
+                    ) : <span style={{ color: "#6f6f6f" }}>—</span>}
+                  </td>
+                  <td style={L.td}>{c.classification}</td>
+                  <td style={L.td}>
+                    <span style={{ ...styles.statusBadge, ...(c.status === "Active" ? styles.statusActive : styles.statusInactive) }}>
+                      {c.status || "Active"}
                     </span>
-                  ) : (
-                    <span style={{ color: '#6f6f6f', fontSize: '14px' }}>—</span>
-                  )}
-                </td>
-                <td style={styles.td}>{c.classification}</td>
-                <td style={styles.td}>
-                  <span style={{
-                    ...styles.statusBadge,
-                    ...(c.status === 'Active' ? styles.statusActive : styles.statusInactive)
-                  }}>
-                    {c.status || "Active"}
-                  </span>
-                </td>
-                <td style={styles.td}>
-                  <div style={styles.actionButtons}>
-                    <button style={styles.btnEdit} onClick={() => openEdit(c)}>✏️</button>
-                    <button style={styles.btnDelete} onClick={() => deleteClient(c._id)}>🗑️</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {paginatedClients.length === 0 && filtered.length === 0 && (
-              <tr>
-                <td colSpan={8} style={styles.emptyState}>
-                  No clients found.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {totalPages > 1 && (
-        <div style={styles.paginationContainer}>
-          <button
-            style={{...styles.paginationBtn, ...(currentPage === 1 ? styles.paginationBtnDisabled : {})}}
-            onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
-            disabled={currentPage === 1}
-          >
-            ← Previous
-          </button>
-          <div style={styles.pageInfo}>
-            Page <strong>{currentPage}</strong> of <strong>{totalPages}</strong>
-          </div>
-          <button
-            style={{...styles.paginationBtn, ...(currentPage === totalPages ? styles.paginationBtnDisabled : {})}}
-            onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
-            disabled={currentPage === totalPages}
-          >
-            Next →
-          </button>
+                  </td>
+                  <td style={{ ...L.td, whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
+                    <div style={{ display: "flex", gap: "0.4rem" }}>
+                      <button style={L.action} onClick={() => openEdit(c)}>Edit</button>
+                      <button style={L.del} onClick={() => deleteClient(c._id)}>Delete</button>
+                    </div>
+                  </td>
+                </Row>
+              ))}
+            </tbody>
+          </table>
         </div>
-      )}
+
+        <Pager page={currentPage} pages={totalPages} total={filtered.length} noun="clients" onPage={setCurrentPage}
+               pageSize={recordsPerPage} onPageSize={handleRecordsPerPageChange} sizes={[10, 20, 50, 100, 200]} />
+      </div>
 
       {/* Add/Edit Modal */}
       {showForm && (

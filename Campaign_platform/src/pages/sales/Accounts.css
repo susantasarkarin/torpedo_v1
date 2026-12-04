@@ -273,3 +273,17 @@
   text-transform: uppercase;
   letter-spacing: 0.4px;
 }
+
+/* ---- Panel › Members list look (owner 2026-12-04) ---- */
+.accounts-filters { gap: 0.75rem; flex-wrap: wrap; }
+.accounts-search, .accounts-filters select { padding: 0.5rem 0.75rem; border: 1px solid #d4cec3; border-radius: 6px; font-size: 0.875rem; }
+.accounts-search { flex: 1; min-width: 220px; }
+.accounts-table-wrap { border: 1px solid #e8e4dc; }
+.accounts-table { font-size: 0.875rem; }
+.accounts-table th {
+  padding: 0.75rem; background: #faf9f7; border-bottom: 2px solid #e8e4dc;
+  font-size: 0.8rem; letter-spacing: 0.03em;
+}
+.accounts-table td { padding: 0.75rem; border-bottom: 1px solid #f5f3ef; }
+.accounts-table tbody tr:hover { background: #fdf4e7; }
+.accounts-table tbody td:first-child { font-weight: 600; }

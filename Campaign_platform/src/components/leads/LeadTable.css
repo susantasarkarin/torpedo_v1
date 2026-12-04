@@ -277,3 +277,19 @@
     flex-wrap: wrap;
   }
 }
+
+/* ---- Panel › Members list look (owner 2026-12-04) ---- */
+.lead-table-scroll { border-radius: 8px; }
+.lead-table { font-size: 0.875rem; }
+.lead-table th {
+  font-size: 0.8rem; color: #5c5c5c; text-transform: uppercase; letter-spacing: 0.03em;
+}
+.lead-table th, .lead-table td { padding: 0.75rem; }
+.lead-table tbody tr:hover { background: #fdf4e7; }
+.lead-table tbody td:first-child:not(.lead-table-check),
+.lead-table tbody td.lead-table-check + td { color: #1a1a1a; font-weight: 600; }
+.lead-table-toolbar input[type="text"] { flex: 1; min-width: 220px; }
+.lead-table-toolbar input[type="text"],
+.lead-table-toolbar select,
+.lead-table-toolbar .toolbar-btn,
+.column-picker-btn { padding: 0.5rem 0.75rem; border: 1px solid #d4cec3; border-radius: 6px; }
