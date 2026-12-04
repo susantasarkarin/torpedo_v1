@@ -66,6 +66,7 @@
 .cx-module-switch.is-open .cx-chevron { transform: rotate(180deg); }
 .cx-module-list { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
 
+.cx-sidebar-pinned { padding: 8px 12px; border-top: 1px solid var(--cx-border); }
 .cx-sidebar-footer { position: relative; margin-top: auto; padding: 12px; border-top: 1px solid var(--cx-border); }
 .cx-user-card {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px;

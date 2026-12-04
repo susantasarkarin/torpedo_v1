@@ -25,6 +25,7 @@ function Sidebar({ moduleKey, onModuleChange, open, onClose }) {
   const accountRef = useRef(null)
   const user = readUser()
   const current = MODULES.find((m) => m.key === moduleKey) || null
+  const pinned = MODULES.filter((m) => m.pinned)
 
   // menus close when the page changes
   useEffect(() => {
@@ -82,7 +83,7 @@ function Sidebar({ moduleKey, onModuleChange, open, onClose }) {
 
           {showModuleList && (
             <div className="cx-module-list">
-              {MODULES.map((mod) => (
+              {MODULES.filter((m) => !m.pinned).map((mod) => (
                 <button
                   key={mod.key}
                   type="button"
@@ -116,6 +117,25 @@ function Sidebar({ moduleKey, onModuleChange, open, onClose }) {
             </nav>
           ))}
       </div>
+
+      {pinned.length > 0 && (
+        <nav className="cx-sidebar-pinned" aria-label="Pinned">
+          {pinned.map((mod) => {
+            const active = location.pathname.startsWith(mod.root)
+            return (
+              <Link
+                key={mod.key}
+                to={mod.root}
+                className={`cx-nav-item ${active ? "is-active" : ""}`}
+                aria-current={active ? "page" : undefined}
+              >
+                <span className="cx-nav-icon">{mod.icon}</span>
+                <span className="cx-nav-text">{mod.label}</span>
+              </Link>
+            )
+          })}
+        </nav>
+      )}
 
       <div className="cx-sidebar-footer" ref={accountRef}>
         {accountOpen && (

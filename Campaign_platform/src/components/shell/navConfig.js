@@ -210,6 +210,7 @@ export const MODULES = [
     label: "AI Assistant",
     icon: "✨",
     root: "/admin/ai-assistant",
+    pinned: true, // shown as a fixed link above the account card, not in the module list
     groups: [{ label: "AI Assistant", items: [{ label: "AI Assistant", icon: "✨", to: "/admin/ai-assistant" }] }],
   },
 ]
