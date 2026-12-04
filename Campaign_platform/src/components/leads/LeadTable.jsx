@@ -157,7 +157,10 @@ export function IcpCell({ lead, onUpdated }) {
     if (!segment || segment === current) return
     const company = lead.company_name || lead.company || lead.company_domain || "this company"
     const label = ICP_CHOICES.find(c => c.value === segment).label
-    if (!window.confirm(`Set ICP to "${label}" for every lead at ${company}?`)) return
+    const msg = segment === "vendor"
+      ? `Mark ${company} as a vendor? Every lead there moves to Vendor > Leads and leaves this list.`
+      : `Set ICP to "${label}" for every lead at ${company}?`
+    if (!window.confirm(msg)) return
     setSaving(true)
     try {
       const res = await authFetch(buildApiUrl(`/leads/${lead._id}/icp`), {

@@ -351,7 +351,7 @@ def set_relationship(name: str, domain: str, relationship: Optional[str],
     now = datetime.utcnow()
     for k in keys:
         if relationship:
-            col.update_one({"key": k}, {"$set": {"key": k, "relationship": relationship,
+            col.update_one({"key": k}, {"$set": {"key": k, "relationship": relationship, "name": name,
                                                  "source": "leads_icp", "at": now}}, upsert=True)
         else:
             col.delete_many({"key": k, "source": "leads_icp"})

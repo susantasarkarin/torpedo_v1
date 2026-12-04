@@ -67,10 +67,14 @@ function VendorsPage() {
   }
 
   // Filter vendors
+  // /vendors/unified sends display_name and vendor_type (panel | billing | company)
+  const nameOf = (v) => v.display_name || v.vendor_name || v.name || ""
+  const typeOf = (v) => v.vendor_type || v.source
   const filteredVendors = vendors.filter(vendor => {
     const searchLower = search.toLowerCase()
     return (
-      (vendor.vendor_name || vendor.name || "").toLowerCase().includes(searchLower) ||
+      nameOf(vendor).toLowerCase().includes(searchLower) ||
+      (vendor.domain || "").toLowerCase().includes(searchLower) ||
       (vendor.email || "").toLowerCase().includes(searchLower) ||
       (vendor.contact_person || "").toLowerCase().includes(searchLower)
     )
@@ -84,8 +88,9 @@ function VendorsPage() {
   // Stats
   const stats = {
     total: vendors.length,
-    panel: vendors.filter(v => v.source === "panel").length,
-    billing: vendors.filter(v => v.source === "billing").length,
+    panel: vendors.filter(v => typeOf(v) === "panel").length,
+    billing: vendors.filter(v => typeOf(v) === "billing").length,
+    company: vendors.filter(v => typeOf(v) === "company").length,
     active: vendors.filter(v => v.status === "active").length
   }
 
@@ -109,7 +114,8 @@ function VendorsPage() {
   const getTypeBadge = (type) => {
     const styles = {
       panel: { backgroundColor: "#fdf4e7", color: "#d17f08" },
-      billing: { backgroundColor: "#fef3c7", color: "#92400e" }
+      billing: { backgroundColor: "#fef3c7", color: "#92400e" },
+      company: { backgroundColor: "#f1f5f9", color: "#334155" }
     }
     return styles[type] || { backgroundColor: "#f5f3ef", color: "#4a4a4a" }
   }
@@ -131,15 +137,24 @@ function VendorsPage() {
   const openEdit = (vendor) => {
     setEditingVendor(vendor)
     setFormData({
-      name: vendor.vendor_name || vendor.name || "",
+      name: nameOf(vendor),
       email: vendor.email || "",
       contact_person: vendor.contact_person || "",
       phone: vendor.phone || "",
-      type: vendor.source || "panel",
+      type: typeOf(vendor) || "panel",
       status: vendor.status || "active",
       address: vendor.address || ""
     })
     setShowForm(true)
+  }
+
+  // A vendor company has no panel/billing record yet: open its people.
+  const openVendor = (vendor) => {
+    if (typeOf(vendor) === "company") {
+      navigate(`/admin/vendor/leads?search=${encodeURIComponent(vendor.domain || nameOf(vendor))}`)
+    } else {
+      openEdit(vendor)
+    }
   }
 
   const deleteVendor = async (id) => {
@@ -199,6 +214,10 @@ function VendorsPage() {
         <div className="stat-card warning">
           <div className="stat-value">{stats.billing}</div>
           <div className="stat-label">💰 Billing</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-value">{stats.company}</div>
+          <div className="stat-label">🏢 Vendor companies</div>
         </div>
         <div className="stat-card success">
           <div className="stat-value">{stats.active}</div>
@@ -269,15 +288,17 @@ function VendorsPage() {
                     />
                   </td>
                   <td className="name-cell">
-                    <span className="name-link" onClick={() => openEdit(vendor)}>
-                      {vendor.vendor_name || vendor.name || "-"}
+                    <span className="name-link" onClick={() => openVendor(vendor)}>
+                      {nameOf(vendor) || "-"}
                     </span>
+                    {vendor.domain && <div style={{ fontSize: "0.8rem", color: "#6f6f6f" }}>{vendor.domain}</div>}
                   </td>
                   <td>{vendor.email || "-"}</td>
                   <td>{vendor.contact_person || "-"}</td>
                   <td>
-                    <span className="stage-badge" style={getTypeBadge(vendor.source)}>
-                      {vendor.source === "panel" ? "🎯 Panel" : "💰 Billing"}
+                    <span className="stage-badge" style={getTypeBadge(typeOf(vendor))}>
+                      {typeOf(vendor) === "panel" ? "🎯 Panel" : typeOf(vendor) === "company"
+                        ? `🏢 Company · ${vendor.contacts || 0} contact${vendor.contacts === 1 ? "" : "s"}` : "💰 Billing"}
                     </span>
                   </td>
                   <td>
@@ -287,9 +308,12 @@ function VendorsPage() {
                   </td>
                   <td>
                     <div className="actions-cell">
-                      <button className="action-btn" title="View">→</button>
-                      <button className="action-btn edit" onClick={() => openEdit(vendor)} title="Edit">✏️</button>
-                      <button className="action-btn delete" onClick={() => deleteVendor(vendor._id)} title="Delete">🗑️</button>
+                      <button className="action-btn" title={typeOf(vendor) === "company" ? "Show its people in Vendor Leads" : "View"}
+                              onClick={() => openVendor(vendor)}>→</button>
+                      {typeOf(vendor) !== "company" && <>
+                        <button className="action-btn edit" onClick={() => openEdit(vendor)} title="Edit">✏️</button>
+                        <button className="action-btn delete" onClick={() => deleteVendor(vendor._id)} title="Delete">🗑️</button>
+                      </>}
                     </div>
                   </td>
                 </tr>

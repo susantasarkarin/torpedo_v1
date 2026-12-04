@@ -240,6 +240,14 @@ async def get_all_unified_vendors(
                     "original_data": serialize_doc(bv)
                 })
         
+        # Vendor companies (party_relationships) not yet set up as a panel or
+        # billing vendor -- their people are on Vendor > Leads.
+        if vendor_type in (None, "", "all", "company"):
+            from leads.vendor_module import vendor_companies
+            known = {v["display_name"].strip().lower() for v in vendors}
+            vendors += [c for c in vendor_companies(operations_db, search or "")
+                        if c["display_name"].strip().lower() not in known]
+
         # Sort by display_name
         vendors.sort(key=lambda x: x.get("display_name", "").lower())
         

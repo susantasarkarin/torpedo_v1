@@ -3155,7 +3155,7 @@ async def update_lead_icp_endpoint(lead_id: str, data: dict = Body(...)):
     A person corrects the ICP. It is the COMPANY's ICP, so every lead at the
     company moves with it, and it is stored as a manual company type that the
     automatic lookup never replaces. "vendor" records the company as our vendor
-    (never cold-mailed) and parks its leads in E.
+    (never cold-mailed) and moves its people to Vendor > Leads.
     """
     from bson import ObjectId
     from . import company_fit
@@ -3183,8 +3183,14 @@ async def update_lead_icp_endpoint(lead_id: str, data: dict = Body(...)):
     rel = company_fit.set_relationship(name, domain, "vendor" if segment == "vendor" else None)
     result = company_fit.set_type(name, domain, ICP_CHOICE_TYPE[segment], source="manual",
                                   evidence=f"ICP set to {segment} by a person on lead {lead_id}")
+    moved = 0
+    if segment == "vendor":
+        # vendors live in the Vendor module, not Sales > Leads
+        from .vendor_module import move_company_leads
+        moved = move_company_leads(leads_enriched_collection.database, name, domain)
     return {"success": True, "segment": segment, "company": name or domain,
-            "relationship": rel, "leads_updated": result.get("rebasketed", 0)}
+            "relationship": rel, "leads_updated": result.get("rebasketed", 0),
+            "moved_to_vendor_leads": moved}
 
 
 @router.patch("/{lead_id}/status")
