@@ -101,4 +101,27 @@ def vendor_companies(db, search: str = "") -> List[Dict[str, Any]]:
             "phone": "", "status": "active", "contacts": contacts,
             "relationship": r.get("relationship"), "created_at": r.get("at") or r.get("updated_at"),
         })
-    return rows
+    # One row per company: a subdomain folds into its parent domain, and the
+    # domains of one company (toluna.com, toluna-group.com) into one row.
+    by_dom = {row["domain"]: row for row in rows if row["domain"]}
+    merged: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        d = row["domain"]
+        parent = next((p for p in by_dom if d and d != p and d.endswith("." + p)), None)
+        name = (by_dom[parent]["display_name"] if parent else row["display_name"]).strip()
+        key = name.lower() if name.lower() != d else d
+        m = merged.get(key)
+        if not m:
+            merged[key] = {**row, "domains": [d] if d else []}
+            continue
+        m["contacts"] += row["contacts"]
+        if d and d not in m["domains"]:
+            m["domains"].append(d)
+        if not m["email"] and row["email"]:
+            m["email"], m["contact_person"] = row["email"], row["contact_person"]
+        if row["contacts"] > 0 and not m["domain"]:
+            m["domain"] = d
+    for m in merged.values():
+        m["domains"].sort(key=lambda x: (len(x), x))
+        m["domain"] = m["domains"][0] if m["domains"] else m["domain"]
+    return list(merged.values())
