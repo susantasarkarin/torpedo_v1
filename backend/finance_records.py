@@ -69,6 +69,9 @@ def list_records(fin, kind: str, *, page=1, page_size=25, search=None, status=No
     q: Dict[str, Any] = {"is_deleted": {"$ne": True}, **(k.get("base") or {})}
     if status:
         q["status"] = status
+        # many customers carry no status: "active" means "not a prospect"
+        if kind == "customers" and status == "active":
+            q["status"] = {"$ne": "prospect"}
     if search:
         rx = {"$regex": re.escape(search.strip()), "$options": "i"}
         ors = [{f: rx} for f in k["search"]]

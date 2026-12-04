@@ -42,6 +42,8 @@ export const FINANCE_KINDS = {
     subtitle: "The CRM accounts we quote or bill — one per account",
     columns: [
       { key: "name", label: "Customer", width: 260, required: true, render: (r) => <strong className="cell-clip">{r.name}</strong> },
+      // prospect = quoted (estimates / RFQs) but never invoiced (owner 2026-12-04)
+      { key: "status", label: "Status", width: 110, sortable: false, render: (r) => clip(r.status === "prospect" ? "Prospect" : "Client") },
       { key: "legal_name", label: "Billed as", width: 220, sortable: false, render: (r) => clip(r.legal_name || r.company_name) },
       { key: "estimate_count", label: "Estimates", width: 100, sortable: false, render: (r) => clip(r.estimate_count) },
       { key: "invoice_count", label: "Invoices", width: 100, sortable: false, render: (r) => clip(r.invoice_count) },
@@ -55,6 +57,7 @@ export const FINANCE_KINDS = {
       ["Tax & terms", ["gstin", "pan", "gst_treatment", "currency_code", "payment_terms", "credit_limit"]],
       ["Notes", ["notes"]],
     ],
+    statuses: ["active", "prospect"],
   },
   estimates: {
     title: "Estimates", singular: "Estimate", numberField: "estimate_number", lines: true,
