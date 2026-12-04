@@ -631,7 +631,13 @@ def lead_active_clause(now: Optional[datetime] = None) -> dict:
     cut = (now or datetime.utcnow()) - timedelta(days=STALE_DAYS)
     return {"$or": [{f: {"$gte": cut}} for f in (
         "mail_pool.last_contact_at", "outreach_replied_at", "last_email_at", "last_contact_at",
-        "email_threads.date", "created_at")] + [{"lead_status": "Positive"}]}
+        "email_threads.date", "created_at")] + [
+        {"lead_status": "Positive"},
+        # owner 2026-12-04: people at companies we work for (ICICI Lombard,
+        # Schlesinger ...) were missing from Leads because their last mail was
+        # old; a client stays visible however quiet.
+        {"party_type": "client"},
+        {"company_relationship": {"$in": ["client", "both"]}}]}
 
 
 def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
@@ -655,7 +661,9 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
         # restriction at all), and Leads did not exclude pipeline stages, so
         # one record could sit on all three pages.
         query["$and"] = [lead_view_clause(view)]
-        if view == "leads" and not getattr(filters, "include_stale", False):
+        # a search is a look-up for someone specific: find them however old
+        if view == "leads" and not getattr(filters, "include_stale", False) \
+                and not (getattr(filters, "search", None) or "").strip():
             query["$and"].append(lead_active_clause())
 
     # Filter by lead_stage if provided

@@ -50,6 +50,13 @@ def test_leads_view_hides_stale_unless_asked(monkeypatch):
     assert any("$or" in c and {"lead_status": "Positive"} in c["$or"] for c in q.get("$and", []))
     q2 = _captured_query(monkeypatch, include_stale=True)
     assert not any("$or" in c and {"lead_status": "Positive"} in c["$or"] for c in q2.get("$and", []))
+    q3 = _captured_query(monkeypatch, search="icici")
+    assert not any("$or" in c and {"lead_status": "Positive"} in c["$or"] for c in q3.get("$and", []))
+
+
+def test_clients_never_stale():
+    clause = service.lead_active_clause(datetime(2026, 12, 4))
+    assert {"party_type": "client"} in clause["$or"]
 
 
 def test_refind_reads_archived_bounces():
