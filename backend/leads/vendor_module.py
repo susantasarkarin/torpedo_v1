@@ -118,15 +118,40 @@ def _icp_set_by_person(db, lead: Dict[str, Any], cache: Dict[str, bool]) -> bool
     return out
 
 
+def _owner_segment(db, domain: str, cache: Dict[str, str]) -> str:
+    """The owner's reviewed role for a company domain: 'client', 'vendor',
+    'both' or ''. email_automation.company_roles holds the owner's company
+    review (2026-12-02 onwards) and outranks the automatic party check."""
+    if not domain:
+        return ""
+    if domain not in cache:
+        seg = ((db["company_roles"].find_one({"domain": domain}, {"segment": 1}) or {})
+               .get("segment") or "").lower()
+        cache[domain] = "both" if "both" in seg else "vendor" if "vendor" in seg else \
+            "client" if "client" in seg else ""
+    return cache[domain]
+
+
+def _lead_domain(lead: Dict[str, Any]) -> str:
+    return normalise_domain(lead.get("company_domain") or "") or _email_domain(lead.get("email") or "")
+
+
 def sync_vendor_marked(db, apply: bool = True, limit: int = 5000) -> Dict[str, int]:
     """Move every Sales lead marked vendor (party check, or company_relationship)
-    that is still on Sales > Leads. Run every 30 minutes by the scheduler."""
+    that is still on Sales > Leads. Run every 30 minutes by the scheduler.
+
+    Never moved: a person at a company the owner reviewed as Client or Both
+    (company_roles), and a person a human already placed (party_type_how starts
+    with 'owner'), e.g. Google research buyers kept in Sales on 2026-12-05 while
+    Google's service senders are vendors."""
     q = {"$or": [{"party_type": "vendor"}, {"company_relationship": "vendor"}],
          "transferred_to_vendor_leads": {"$ne": True}, "superseded_by": {"$exists": False},
          "junk": {"$exists": False}}
     now = datetime.utcnow()
     cache: Dict[str, bool] = {}
-    stats = {"moved": 0, "skipped_icp_set_by_person": 0, "skipped_status_set_by_person": 0}
+    seg_cache: Dict[str, str] = {}
+    stats = {"moved": 0, "skipped_icp_set_by_person": 0, "skipped_status_set_by_person": 0,
+             "skipped_owner_client": 0, "skipped_placed_by_person": 0}
     for lead in db["leads_enriched"].find(q).limit(limit):
         if _icp_set_by_person(db, lead, cache):
             stats["skipped_icp_set_by_person"] += 1
@@ -134,9 +159,36 @@ def sync_vendor_marked(db, apply: bool = True, limit: int = 5000) -> Dict[str, i
         if lead.get("lead_status_source") == "human" and lead.get("lead_status") in ("Positive", "Needs Human"):
             stats["skipped_status_set_by_person"] += 1
             continue
+        if str(lead.get("party_type_how") or "").lower().startswith("owner"):
+            stats["skipped_placed_by_person"] += 1
+            continue
+        if _owner_segment(db, _lead_domain(lead), seg_cache) in ("client", "both"):
+            stats["skipped_owner_client"] += 1
+            continue
         if apply:
             _move_lead(db, lead, "marked_vendor", now)
         stats["moved"] += 1
+    return stats
+
+
+def sync_owner_clients_back(db, apply: bool = True) -> Dict[str, int]:
+    """People in Vendor > Leads whose company the owner reviewed as Client go
+    back to Sales > Leads (owner 2026-12-05: "follow my ruling"). Companies
+    reviewed as Both stay in both modules. Run with sync_vendor_marked."""
+    stats = {"returned": 0, "created": 0, "domains": 0}
+    for r in db["company_roles"].find({"segment": {"$regex": "client", "$options": "i"}},
+                                      {"domain": 1, "segment": 1}):
+        seg = (r.get("segment") or "").lower()
+        dom = normalise_domain(r.get("domain") or "")
+        if "both" in seg or "vendor" in seg or not dom or dom in _WEBMAIL:
+            continue
+        if not db["vendor_leads"].find_one(
+                {"email": {"$regex": f"@{re.escape(dom)}$", "$options": "i"}}, {"_id": 1}):
+            continue
+        out = move_company_back(db, "", [dom], apply=apply)
+        stats["domains"] += 1
+        for k, v in out.items():
+            stats[k] = stats.get(k, 0) + v
     return stats
 
 

@@ -39,7 +39,20 @@ def _imports():
     return get_db, crm_service, spine_connector
 
 
-def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats):
+def _business_account_ids(crm_service, finance_customers=None):
+    """Spine account ids with real business behind them: a won RFQ, or a
+    finance customer that was invoiced (paid or receivable)."""
+    ids = set(str(x) for x in crm_service._col("opportunities").distinct(
+        "account_id", {"$or": [{"stage": "won"}, {"status": "won"}]}) if x)
+    if finance_customers is not None:
+        ids |= set(str(x) for x in finance_customers.distinct("crm_account_id", {
+            "is_deleted": {"$ne": True},
+            "$or": [{"total_paid": {"$gt": 0}}, {"total_receivables": {"$gt": 0}}]}) if x)
+    return ids
+
+
+def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats, finance_customers=None,
+                                     archive=None):
     """
     Reverse direction: spine accounts -> email_automation.sales_accounts.
 
@@ -52,6 +65,14 @@ def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats):
     Only client-type accounts are adopted; vendor/panel accounts on the spine
     are not sales accounts and would pollute the list. Idempotent on
     crm_account_id.
+
+    Owner 2026-12-05: Sales Accounts holds clients (and companies that are
+    both client and vendor) only; prospects live in Sales > Leads. So only a
+    spine account with business behind it (won RFQ or invoiced finance
+    customer) is adopted, as a customer. Accounts removed from the spine
+    (deleted_at, e.g. master_cleanup_2026-10-03) and accounts already archived
+    off the Accounts page (sales_accounts_archive) are never adopted again;
+    before this guard the 2026-12-02 run copied 4,351 removed accounts back.
     """
     accounts = crm_service._col("accounts")
 
@@ -62,8 +83,12 @@ def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats):
         )
         if doc.get("crm_account_id")
     )
+    if archive is not None:
+        existing_ids |= set(str(x) for x in archive.distinct("crm_account_id") if x)
+    business_ids = _business_account_ids(crm_service, finance_customers)
 
     query = {
+        "deleted_at": None,
         "$or": [
             {"account_type": "client"},
             {"account_type": {"$exists": False}},
@@ -95,6 +120,10 @@ def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats):
         spine_id = str(account["_id"])
         if spine_id in existing_ids:
             continue
+        if spine_id not in business_ids:
+            stats["sales_accounts_skipped_no_business"] = \
+                stats.get("sales_accounts_skipped_no_business", 0) + 1
+            continue
 
         name = (account.get("name") or "").strip()
         if not name:
@@ -123,7 +152,7 @@ def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats):
             "industry": account.get("industry"),
             "website": account.get("website"),
             "country": account.get("country"),
-            "status": "prospect",
+            "status": "customer",
             # Where this account came from — mail_pool_ai, qre, finance, etc.
             "source": metadata.get("source") or "crm_spine",
             "created_at": account.get("created_at") or now,
@@ -296,7 +325,10 @@ def reconcile_crm_spine(self):
 
         # ...and the reverse, so accounts the mail pipeline discovered show up
         # on the Sales Account page instead of only on the spine.
-        _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats)
+        _adopt_spine_accounts_into_sales(
+            sales_accounts, crm_service, stats,
+            finance_customers=finance_db["customers"],
+            archive=get_db("email_automation")["sales_accounts_archive"])
 
         # Contacts are no longer mirrored into email_automation.contacts: the
         # Contacts page reads leads_enriched since 2026-12-01, and that

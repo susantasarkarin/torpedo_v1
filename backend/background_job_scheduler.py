@@ -941,10 +941,15 @@ def initialize_scheduler(loop=None):
             def _run_vendor_marked_sync():
                 try:
                     from database import get_client
-                    from leads.vendor_module import sync_vendor_marked
-                    rep = sync_vendor_marked(get_client()["email_automation"])
+                    from leads.vendor_module import sync_owner_clients_back, sync_vendor_marked
+                    db = get_client()["email_automation"]
+                    rep = sync_vendor_marked(db)
                     if rep.get("moved"):
                         logger.info(f"[Scheduler/VendorSync] {rep}")
+                    # owner-reviewed clients never stay in Vendor > Leads (2026-12-05)
+                    back = sync_owner_clients_back(db)
+                    if back.get("returned") or back.get("created"):
+                        logger.info(f"[Scheduler/VendorSync] clients back to Sales: {back}")
                 except Exception as _e:
                     logger.error(f"[Scheduler/VendorSync] Error: {_e}")
 
