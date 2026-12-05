@@ -460,7 +460,6 @@ function VendorsPage() {
                       <option>DIY Platform</option>
                       <option>API</option>
                       <option>Paid Ads</option>
-                      <option>Publisher</option>
                     </select>
                   </div>
 

@@ -1493,8 +1493,6 @@ from routers import ops_research as ops_research_router
 app.include_router(ops_research_router.router)
 from routers import ops_dashboard as ops_dashboard_router  # Operations dashboard (2026-11-18)
 app.include_router(ops_dashboard_router.router)
-from routers import river as river_router  # River sampling: publishers, payout ledger (2026-12-05)
-app.include_router(river_router.router)
 # --- Knowledge Base: past research work + email threads via kb-search (2026-12-04) ---
 from routers import knowledge_base as knowledge_base_router
 app.include_router(knowledge_base_router.router)
