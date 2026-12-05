@@ -167,7 +167,6 @@ const CrmDashboard = lazy(() => import("./pages/crm/CrmDashboard"))
 const Pipeline = lazy(() => import("./pages/crm/Pipeline"))
 const AccountTimeline = lazy(() => import("./pages/crm/AccountTimeline"))
 const Account360 = lazy(() => import("./pages/crm/Account360"))
-const CrmLeads = lazy(() => import("./pages/crm/CrmLeads"))
 const CrmTasks = lazy(() => import("./pages/crm/CrmTasks"))
 const CrmReports = lazy(() => import("./pages/crm/CrmReports"))
 
@@ -486,7 +485,8 @@ function App() {
         <Route path="crm/pipeline" element={<LazyPage><Pipeline /></LazyPage>} />
         <Route path="crm/accounts" element={<LazyPage><AccountTimeline /></LazyPage>} />
         <Route path="crm/accounts/:accountId" element={<LazyPage><Account360 /></LazyPage>} />
-        <Route path="crm/leads" element={<LazyPage><CrmLeads /></LazyPage>} />
+        {/* Owner 2026-12-05: Sales Leads is the one list of people; CRM > Leads was an old copy. */}
+        <Route path="crm/leads" element={<Navigate to="/admin/sales/leads" replace />} />
         <Route path="crm/tasks" element={<LazyPage><CrmTasks /></LazyPage>} />
         <Route path="crm/reports" element={<LazyPage><CrmReports /></LazyPage>} />
 

@@ -116,9 +116,87 @@ def get_all_sales_accounts(
             cursor = cursor.skip(skip)
         if limit:
             cursor = cursor.limit(limit)
-        return [serialize_doc(acc) for acc in cursor]
+        rows = [serialize_doc(acc) for acc in cursor]
+        _annotate_parents(rows)
+        return rows
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ========================
+# Parent company + offices
+# ========================
+# Owner 2026-12-05: one parent account per company (e.g. Ipsos) with its
+# country offices as linked accounts. The link lives on the CRM spine:
+# crm_db.accounts.parent_account_id. The Accounts page groups offices under
+# their parent, and a parent's page rolls up its offices' RFQs, invoices,
+# projects and people.
+
+def _crm_accounts():
+    from app.services import crm_service
+    return crm_service._col("accounts")
+
+
+def _live_spine_filter() -> Dict[str, Any]:
+    return {"deleted_at": None, "status": {"$nin": ["merged", "deleted"]}}
+
+
+def _annotate_parents(rows: List[Dict[str, Any]]) -> None:
+    """Add parent_* and office_count to Sales Accounts rows (by crm_account_id)."""
+    crm_ids = [r.get("crm_account_id") for r in rows if r.get("crm_account_id")]
+    if not crm_ids:
+        return
+    col = _crm_accounts()
+    oids = [ObjectId(x) for x in crm_ids if ObjectId.is_valid(str(x))]
+    parent_of = {str(d["_id"]): d.get("parent_account_id")
+                 for d in col.find({"_id": {"$in": oids}}, {"parent_account_id": 1})}
+    office_count: Dict[str, int] = {}
+    for d in col.aggregate([
+        {"$match": {**_live_spine_filter(), "parent_account_id": {"$in": [str(x) for x in crm_ids]}}},
+        {"$group": {"_id": "$parent_account_id", "n": {"$sum": 1}}},
+    ]):
+        office_count[str(d["_id"])] = d["n"]
+    parent_ids = {p for p in parent_of.values() if p}
+    parent_rows = {str(d.get("crm_account_id")): d for d in accounts_collection.find(
+        {"crm_account_id": {"$in": list(parent_ids)}}, {"account_name": 1, "crm_account_id": 1})}
+    parent_names = {str(d["_id"]): d.get("name") for d in col.find(
+        {"_id": {"$in": [ObjectId(p) for p in parent_ids if ObjectId.is_valid(p)]}}, {"name": 1})}
+    for r in rows:
+        cid = str(r.get("crm_account_id") or "")
+        p = parent_of.get(cid)
+        if p:
+            r["parent_crm_account_id"] = p
+            r["parent_account_name"] = (parent_rows.get(p) or {}).get("account_name") or parent_names.get(p)
+            if parent_rows.get(p):
+                r["parent_sales_account_id"] = str(parent_rows[p]["_id"])
+        r["office_count"] = office_count.get(cid, 0)
+
+
+def _account_group(crm_account_id: Optional[str]) -> List[Dict[str, Any]]:
+    """The spine account and its live offices (children by parent_account_id)."""
+    if not crm_account_id:
+        return []
+    col = _crm_accounts()
+    proj = {"name": 1, "domain": 1, "root_domain": 1, "website": 1, "parent_account_id": 1}
+    out = []
+    if ObjectId.is_valid(str(crm_account_id)):
+        me = col.find_one({"_id": ObjectId(str(crm_account_id))}, proj)
+        if me:
+            out.append(me)
+    out += list(col.find({**_live_spine_filter(), "parent_account_id": str(crm_account_id)}, proj))
+    return out
+
+
+def _group_domains(group: List[Dict[str, Any]]) -> List[str]:
+    doms = []
+    for a in group:
+        for f in ("root_domain", "domain", "website"):
+            v = (a.get(f) or "").strip().lower()
+            v = v.split("://")[-1].split("/")[0]
+            v = v[4:] if v.startswith("www.") else v
+            if v and "." in v and v not in doms:
+                doms.append(v)
+    return doms
 
 @router.get("/accounts/{account_id}")
 def get_sales_account(account_id: str):
@@ -289,14 +367,15 @@ def _num(doc: Dict[str, Any], *keys: str) -> float:
     return 0.0
 
 
-def _account_contacts(account: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _account_contacts(account: Dict[str, Any], domains: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """
-    Contacts for an account, gathered from the three places they actually live:
+    Contacts for an account. Sales Leads (leads_enriched) is the one source of
+    people (owner 2026-12-05):
 
       1. account.contact_ids       -> leads_enriched (manually attached)
-      2. contacts.account_relationships -> keyed by normalized company name
-         (written by the email CRM pipeline)
-      3. contacts.company          -> plain name match (older rows)
+      2. leads_enriched.company_domain in the account's (and its offices')
+         domains; people moved to Vendor Leads are left out
+      3. the legacy email_automation.contacts lookups (kept for old rows)
 
     Deduplicated by lowercased email.
     """
@@ -319,9 +398,10 @@ def _account_contacts(account: Dict[str, Any]) -> List[Dict[str, Any]]:
             "email": email,
             "phone": doc.get("phone"),
             "designation": doc.get("designation") or doc.get("title"),
-            "linkedin": doc.get("linkedin"),
-            "country": doc.get("country"),
-            "last_seen_date": doc.get("last_seen_date"),
+            "linkedin": doc.get("linkedin") or doc.get("linkedin_url"),
+            "country": doc.get("country") or doc.get("location"),
+            "last_seen_date": doc.get("last_seen_date") or doc.get("last_email_date"),
+            "company": doc.get("company_name"),
             "source": origin,
         }
 
@@ -332,6 +412,14 @@ def _account_contacts(account: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         if doc:
             _add(doc, "linked")
+
+    if domains:
+        for doc in leads_collection.find(
+            {"company_domain": {"$in": domains}, "transferred_to_vendor_leads": {"$ne": True}},
+            {"name": 1, "first_name": 1, "last_name": 1, "email": 1, "phone": 1, "title": 1,
+             "linkedin_url": 1, "location": 1, "last_email_date": 1, "company_name": 1},
+        ).sort("last_email_date", -1).limit(500):
+            _add(doc, "sales_leads")
 
     company = account.get("company_name") or account.get("account_name") or ""
     normalized = account.get("normalized_name")
@@ -383,23 +471,46 @@ def get_account_overview(account_id: str):
         "operations": {"linked": False},
     }
 
+    # --- Parent + offices (CRM spine) ------------------------------------
+    crm_account_id = account.get("crm_account_id")
+    group: List[Dict[str, Any]] = []
+    try:
+        group = _account_group(crm_account_id)
+        rows = [overview["account"]]
+        _annotate_parents(rows)
+        office_rows = {str(d.get("crm_account_id")): d for d in accounts_collection.find(
+            {"crm_account_id": {"$in": [str(a["_id"]) for a in group[1:]]}}, {"account_name": 1, "crm_account_id": 1})}
+        overview["offices"] = [{
+            "crm_account_id": str(a["_id"]), "name": a.get("name"),
+            "sales_account_id": str(office_rows[str(a["_id"])]["_id"]) if str(a["_id"]) in office_rows else None,
+        } for a in group[1:]]
+    except Exception as e:
+        logger.warning(f"Account {account_id}: office lookup failed: {e}")
+        overview["offices"] = []
+    group_ids = [str(a["_id"]) for a in group] or ([str(crm_account_id)] if crm_account_id else [])
+
     # --- Contacts -------------------------------------------------------
     try:
-        overview["contacts"] = _account_contacts(account)
+        overview["contacts"] = _account_contacts(account, _group_domains(group))
     except Exception as e:
         logger.warning(f"Account {account_id}: contact rollup failed: {e}")
         overview["contacts_error"] = str(e)
 
     # --- RFQs (CRM spine) -----------------------------------------------
     # sales_accounts rows carry crm_account_id once the spine reconcile has
-    # run; without it there is no key to query opportunities by.
+    # run; without it there is no key to query opportunities by. A parent's
+    # RFQs include its offices'.
     try:
-        crm_account_id = account.get("crm_account_id")
-        if crm_account_id:
+        if group_ids:
             from app.services import spine_rfq
 
-            listing = spine_rfq.list_rfqs(account_id=crm_account_id, limit=200)
-            items = listing["rfqs"]
+            items = []
+            total = 0
+            for gid in group_ids:
+                part = spine_rfq.list_rfqs(account_id=gid, limit=200)
+                items += part["rfqs"]
+                total += part.get("total") or 0
+            listing = {"rfqs": items, "total": total}
             by_state: Dict[str, int] = {}
             value_open = 0.0
             value_won = 0.0
@@ -435,24 +546,32 @@ def get_account_overview(account_id: str):
         overview["rfqs"]["error"] = str(e)
 
     # --- Finance --------------------------------------------------------
+    # Finance customers link to the spine by crm_account_id; the manual
+    # linked_finance_customer_id still counts. A parent includes its offices'.
+    customer_ids: List[str] = []
     try:
-        customer_id = account.get("linked_finance_customer_id")
-        customer = None
-        if customer_id:
-            try:
-                customer = customers_collection.find_one({"_id": ObjectId(customer_id)})
-            except Exception:
-                customer = None
+        customers = []
+        manual = account.get("linked_finance_customer_id")
+        if manual and ObjectId.is_valid(str(manual)):
+            c0 = customers_collection.find_one({"_id": ObjectId(str(manual))})
+            if c0:
+                customers.append(c0)
+        if group_ids:
+            customers += list(customers_collection.find(
+                {"crm_account_id": {"$in": group_ids}, "is_deleted": {"$ne": True}}))
+        seen_c = set()
+        customers = [c for c in customers if not (str(c["_id"]) in seen_c or seen_c.add(str(c["_id"])))]
+        customer_ids = [str(c["_id"]) for c in customers]
+        customer = customers[0] if customers else None
 
         if customer:
-            cid = str(customer["_id"])
             invoices = list(
-                invoices_collection.find({"customer_id": cid})
-                .sort("created_at", -1)
-                .limit(100)
+                invoices_collection.find({"customer_id": {"$in": customer_ids}, "is_deleted": {"$ne": True}})
+                .sort("invoice_date", -1)
+                .limit(200)
             )
             estimates = list(
-                estimates_collection.find({"customer_id": cid})
+                estimates_collection.find({"customer_id": {"$in": customer_ids}})
                 .sort("created_at", -1)
                 .limit(100)
             )
@@ -463,6 +582,7 @@ def get_account_overview(account_id: str):
             overview["finance"] = {
                 "linked": True,
                 "customer": serialize_doc(customer),
+                "customers": [{"_id": str(c["_id"]), "name": c.get("name")} for c in customers],
                 "invoices": serialize_docs(invoices),
                 "estimates": serialize_docs(estimates),
                 "totals": {
@@ -474,36 +594,30 @@ def get_account_overview(account_id: str):
                 },
             }
         else:
-            overview["finance"]["reason"] = (
-                "No finance customer linked. Use POST "
-                f"/sales/accounts/{account_id}/link-finance-customer."
-            )
+            overview["finance"]["reason"] = "No finance customer is linked to this account yet."
     except Exception as e:
         logger.warning(f"Account {account_id}: finance rollup failed: {e}")
         overview["finance"]["error"] = str(e)
 
     # --- Operations -----------------------------------------------------
+    # Projects link by finance customer (finance_customer_id / customer_id) or
+    # by the RFQ they came from (opportunity_id). email_automation.clients,
+    # the old operations-client link, is empty.
     try:
-        ops_client_id = account.get("linked_operations_client_id")
-        ops_client = None
-        if ops_client_id:
-            try:
-                ops_client = clients_collection.find_one({"_id": ObjectId(ops_client_id)})
-            except Exception:
-                ops_client = None
+        opp_ids = [str(r.get("_id")) for r in overview["rfqs"].get("items", []) if r.get("_id")]
+        ors: List[Dict[str, Any]] = []
+        if customer_ids:
+            ors += [{"finance_customer_id": {"$in": customer_ids}}, {"customer_id": {"$in": customer_ids}}]
+        if opp_ids:
+            ors.append({"opportunity_id": {"$in": opp_ids}})
+        projects = list(projects_collection.find(
+            {"$or": ors, "is_deleted": {"$ne": True}}).sort("projectLaunchDate", -1).limit(200)) if ors else []
 
-        if ops_client:
-            # operations.projects reference their client by NAME, not by id.
-            name = ops_client.get("name", "")
-            projects = list(
-                projects_collection.find({
-                    "$or": [
-                        {"client_id": str(ops_client["_id"])},
-                        {"client": {"$regex": f"^{name.strip()}$", "$options": "i"}},
-                    ]
-                }).sort("created_at", -1).limit(100)
-            )
-
+        if projects:
+            for p in projects:
+                p.setdefault("name", p.get("projectName"))
+                p.setdefault("status", p.get("projectStatus") or p.get("lifecycle_status"))
+                p.setdefault("created_at", p.get("projectLaunchDate") or p.get("createdAt"))
             by_status: Dict[str, int] = {}
             for p in projects:
                 key = p.get("status") or "unknown"
@@ -511,7 +625,7 @@ def get_account_overview(account_id: str):
 
             overview["operations"] = {
                 "linked": True,
-                "client": serialize_doc(ops_client),
+                "client": None,
                 "projects": serialize_docs(projects),
                 "totals": {
                     "project_count": len(projects),
@@ -519,10 +633,7 @@ def get_account_overview(account_id: str):
                 },
             }
         else:
-            overview["operations"]["reason"] = (
-                "No operations client linked. Use POST "
-                f"/sales/accounts/{account_id}/link-operations-client."
-            )
+            overview["operations"]["reason"] = "No projects found for this account's RFQs or finance customers."
     except Exception as e:
         logger.warning(f"Account {account_id}: operations rollup failed: {e}")
         overview["operations"]["error"] = str(e)

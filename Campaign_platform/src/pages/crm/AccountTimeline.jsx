@@ -265,14 +265,16 @@ export default function AccountTimeline() {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <span style={{ fontWeight: 600 }}>{c.name || c.email}</span>
                         <span className="crm-muted" style={{ fontSize: "0.875rem", marginLeft: "0.4rem" }}>
-                          {c.email}{c.title ? ` · ${c.title}` : ""}
+                          {c.email}{c.title ? ` · ${c.title}` : ""}{c.from_sales_leads ? " · Sales Leads" : ""}
                         </span>
                       </div>
-                      <button className="crm-btn" style={{ padding: "0.25rem 0.5rem", fontSize: "0.875rem" }}
-                        title="AI-draft an email to this contact"
-                        onClick={() => { setDraftFor(c); setDraftContext(""); setDraftResult(null); }}>
-                        <Sparkles size={13} /> Draft email
-                      </button>
+                      {!c.from_sales_leads && (
+                        <button className="crm-btn" style={{ padding: "0.25rem 0.5rem", fontSize: "0.875rem" }}
+                          title="AI-draft an email to this contact"
+                          onClick={() => { setDraftFor(c); setDraftContext(""); setDraftResult(null); }}>
+                          <Sparkles size={13} /> Draft email
+                        </button>
+                      )}
                     </div>
                   ))}
 

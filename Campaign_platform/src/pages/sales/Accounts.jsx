@@ -39,7 +39,7 @@ function Accounts() {
     setError("")
     try {
       const token = getAuthToken()
-      const params = new URLSearchParams({ limit: "200" })
+      const params = new URLSearchParams({ limit: "1000" })
       if (search) params.append("search", search)
       if (statusFilter) params.append("status", statusFilter)
 
@@ -102,6 +102,24 @@ function Accounts() {
     loadOverview(account._id)
   }
 
+  // Parent company + offices (owner 2026-12-05): an office whose parent is
+  // also listed is shown under the parent, collapsed until opened. When
+  // searching, every match is shown flat so nothing is hidden.
+  const [openParents, setOpenParents] = useState({})
+  const listed = new Set(accounts.map((a) => a._id))
+  const officesOf = {}
+  accounts.forEach((a) => {
+    if (a.parent_sales_account_id && listed.has(a.parent_sales_account_id) && !search) {
+      ;(officesOf[a.parent_sales_account_id] = officesOf[a.parent_sales_account_id] || []).push(a)
+    }
+  })
+  const rowsToShow = []
+  accounts.forEach((a) => {
+    if (a.parent_sales_account_id && listed.has(a.parent_sales_account_id) && !search) return
+    rowsToShow.push({ account: a, office: false })
+    if (openParents[a._id]) (officesOf[a._id] || []).forEach((o) => rowsToShow.push({ account: o, office: true }))
+  })
+
   // ---- list ------------------------------------------------------------
   if (!selectedId) {
     return (
@@ -123,9 +141,8 @@ function Accounts() {
             />
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
               <option value="">All statuses</option>
-              <option value="active">Active</option>
+              <option value="customer">Customer</option>
               <option value="prospect">Prospect</option>
-              <option value="inactive">Inactive</option>
             </select>
           </div>
         </div>
@@ -156,16 +173,33 @@ function Accounts() {
                 </tr>
               </thead>
               <tbody>
-                {accounts.map((account) => (
+                {rowsToShow.map(({ account, office }) => (
                   <tr
                     key={account._id}
-                    className="accounts-row"
+                    className={`accounts-row${office ? " accounts-row-office" : ""}`}
                     onClick={() => selectAccount(account)}
                   >
-                    <td>
+                    <td style={office ? { paddingLeft: 28 } : undefined}>
                       <span className="accounts-name">
+                        {office ? "↳ " : ""}
                         {account.account_name || account.company_name || "Unnamed"}
                       </span>
+                      {(officesOf[account._id] || []).length > 0 && (
+                        <button
+                          type="button"
+                          className="accounts-chip"
+                          style={{ marginLeft: 8, cursor: "pointer" }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setOpenParents((p) => ({ ...p, [account._id]: !p[account._id] }))
+                          }}
+                        >
+                          {openParents[account._id] ? "Hide" : "Show"} {officesOf[account._id].length} offices
+                        </button>
+                      )}
+                      {account.parent_account_name && (office || search || !listed.has(account.parent_sales_account_id)) && (
+                        <span className="accounts-website">Office of {account.parent_account_name}</span>
+                      )}
                       {account.website && (
                         <span className="accounts-website">{account.website}</span>
                       )}
@@ -228,6 +262,30 @@ function Accounts() {
                   .filter(Boolean)
                   .join(" · ") || "No company details recorded"}
               </p>
+              {account.parent_account_name && (
+                <p className="sales-page-subtitle">
+                  Office of{" "}
+                  {account.parent_sales_account_id ? (
+                    <a href="#" onClick={(e) => { e.preventDefault(); setSelectedId(account.parent_sales_account_id); loadOverview(account.parent_sales_account_id) }}>
+                      {account.parent_account_name}
+                    </a>
+                  ) : account.parent_account_name}
+                </p>
+              )}
+              {(overview?.offices || []).length > 0 && (
+                <p className="sales-page-subtitle">
+                  {overview.offices.length} offices (figures below include them):{" "}
+                  {overview.offices.slice(0, 12).map((o, i) => (
+                    <span key={o.crm_account_id}>
+                      {i > 0 && ", "}
+                      {o.sales_account_id ? (
+                        <a href="#" onClick={(e) => { e.preventDefault(); setSelectedId(o.sales_account_id); loadOverview(o.sales_account_id) }}>{o.name}</a>
+                      ) : o.name}
+                    </span>
+                  ))}
+                  {overview.offices.length > 12 && ` and ${overview.offices.length - 12} more`}
+                </p>
+              )}
             </div>
           </div>
 

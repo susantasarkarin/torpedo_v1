@@ -89,6 +89,9 @@ def _adopt_spine_accounts_into_sales(sales_accounts, crm_service, stats, finance
 
     query = {
         "deleted_at": None,
+        # A duplicate merged into another account (crm_service.merge_accounts)
+        # keeps deleted_at None; adopting it would bring the copy back.
+        "status": {"$nin": ["merged", "deleted", "hidden"]},
         "$or": [
             {"account_type": "client"},
             {"account_type": {"$exists": False}},

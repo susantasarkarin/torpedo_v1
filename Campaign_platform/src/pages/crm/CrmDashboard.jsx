@@ -15,14 +15,14 @@ import "../../styles/crm-ui.css";
 const CARDS = [
   { key: "accounts", label: "Accounts", icon: Building2, to: "/admin/crm/accounts" },
   { key: "contacts", label: "Contacts", icon: Users, to: "/admin/crm/accounts" },
-  { key: "leads", label: "Leads", icon: UserPlus, to: "/admin/crm/leads" },
+  { key: "leads", label: "Leads", icon: UserPlus, to: "/admin/sales/leads" },
   { key: "opportunities", label: "Opportunities", icon: Target, to: "/admin/crm/pipeline" },
 ];
 
 const RESULT_LINKS = {
   accounts: () => "/admin/crm/accounts",
   contacts: () => "/admin/crm/accounts",
-  leads: () => "/admin/crm/leads",
+  leads: () => "/admin/sales/leads",
   opportunities: () => "/admin/crm/pipeline",
 };
 

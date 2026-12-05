@@ -485,7 +485,54 @@ def list_resource(
     query = _build_list_query(resource, account_id, contact_id, owner, stage,
                               status, unread, linked_object_type,
                               linked_object_id, q)
-    return crm_service.list_docs(resource, query=query, limit=limit, skip=skip)
+    docs = crm_service.list_docs(resource, query=query, limit=limit, skip=skip)
+    if resource == "contacts" and account_id and not skip and not q:
+        docs = docs + _sales_leads_people(account_id, {(d.get("email") or "").lower() for d in docs},
+                                          max(0, limit - len(docs)))
+    return docs
+
+
+def _sales_leads_people(account_id: str, have: set, limit: int) -> list:
+    """
+    People for an account's page, from Sales Leads (owner 2026-12-05: Sales
+    Leads is the one source of people). Matched by the company domain of the
+    account and its offices (accounts whose parent_account_id is this one);
+    people moved to Vendor Leads are left out. Rows carry from_sales_leads so
+    the page can tell them from CRM contact records.
+    """
+    if limit <= 0:
+        return []
+    from bson import ObjectId
+    from db import legacy
+    accounts = crm_service._col("accounts")
+    group = []
+    if ObjectId.is_valid(account_id):
+        me = accounts.find_one({"_id": ObjectId(account_id)}, {"domain": 1, "root_domain": 1})
+        if me:
+            group.append(me)
+    group += list(accounts.find({"parent_account_id": account_id, "deleted_at": None,
+                                 "status": {"$nin": ["merged", "deleted"]}}, {"domain": 1, "root_domain": 1}))
+    domains = sorted({(a.get(f) or "").strip().lower() for a in group for f in ("domain", "root_domain")} - {""})
+    if not domains:
+        return []
+    out = []
+    for p in legacy()["leads_enriched"].find(
+            {"company_domain": {"$in": domains}, "transferred_to_vendor_leads": {"$ne": True}},
+            {"name": 1, "first_name": 1, "last_name": 1, "email": 1, "title": 1, "phone": 1,
+             "company_name": 1, "linkedin_url": 1, "last_email_date": 1}).sort("last_email_date", -1).limit(limit * 2):
+        email = (p.get("email") or "").lower()
+        if email and email in have:
+            continue
+        have.add(email)
+        out.append({
+            "_id": str(p["_id"]), "from_sales_leads": True, "account_id": account_id,
+            "name": p.get("name") or " ".join(filter(None, [p.get("first_name"), p.get("last_name")])) or email,
+            "email": email, "title": p.get("title"), "phone": p.get("phone"),
+            "company": p.get("company_name"), "linkedin_url": p.get("linkedin_url"),
+        })
+        if len(out) >= limit:
+            break
+    return out
 
 
 @router.post("/{resource}")

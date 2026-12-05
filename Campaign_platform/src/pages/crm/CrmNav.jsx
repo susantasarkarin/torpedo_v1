@@ -12,7 +12,7 @@ import "../../styles/crm-ui.css";
 const TABS = [
   { to: "/admin/crm", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/admin/crm/pipeline", label: "Pipeline", icon: KanbanSquare },
-  { to: "/admin/crm/leads", label: "Leads", icon: UserPlus },
+  { to: "/admin/sales/leads", label: "Leads", icon: UserPlus },
   { to: "/admin/crm/accounts", label: "Accounts", icon: Building2 },
   { to: "/admin/crm/tasks", label: "Tasks", icon: CheckSquare },
   { to: "/admin/crm/reports", label: "Reports", icon: BarChart3 },
