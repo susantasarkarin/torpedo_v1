@@ -48,6 +48,7 @@ from services import inapp_browser
 from services import panel_profile
 from services import respondent_profile
 from services import panel_questions
+from services import river
 from services.respondent_quality import entry_quality_fields
 from session_state import verify_session
 
@@ -2277,6 +2278,24 @@ async def _handle_project_survey_callback(
             except Exception as r_err:
                 print(f"[warn] Routing after {new_status} failed for {rid}: {r_err}")
 
+        # River sampling (services/river.py, 2026-12-05): a publisher's complete goes on
+        # the payout ledger, held until the project is reconciled; a publisher visitor
+        # no survey fits is offered Panel membership instead of the terminate URL.
+        if traffic_record.get("vendorId") and outcome != "security":
+            try:
+                publisher = await asyncio.wait_for(_resolve_vendor_async(traffic_record.get("vendorId")), timeout=3.0)
+                if river.is_publisher(publisher):
+                    if is_complete:
+                        await asyncio.wait_for(river.record_complete(
+                            async_url_collection.database, publisher, traffic_record), timeout=3.0)
+                    else:
+                        offer = river.panel_offer_url(publisher, traffic_record)
+                        if offer:
+                            print(f"[ok] Publisher visitor {rid} {new_status} -> Panel offer")
+                            return RedirectResponse(url=offer)
+            except Exception as rv_err:
+                print(f"[warn] River handling failed for {rid}: {rv_err}")
+
         # 3. Resolve vendor redirect URL
         vendor_id = traffic_record.get("vendorId")
         respondent_id = traffic_record.get("respondentId", "")
@@ -4139,6 +4158,16 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         vendor_doc, ["terminateRD"], ZOHO_TERMINATE_URL, respondent_id
                     )
                     terminate_url = _panel_signed_redirect(terminate_url, {"panelId": panel_id})
+                    # River publisher visitor no survey fits: offer Panel membership (2026-12-05)
+                    if river.is_publisher(vendor_doc):
+                        rec = None
+                        try:
+                            rec = await async_url_collection.find_one(
+                                {"_id": ObjectId(traffic_id)}, {"sfwBand": 1, "respondentId": 1}) if traffic_id else None
+                        except Exception:
+                            rec = None
+                        terminate_url = river.panel_offer_url(
+                            vendor_doc, rec or {"respondentId": respondent_id}) or terminate_url
                     response_data["redirect_url"] = terminate_url
                     print(f"ðŸ”€ Terminate redirect: {terminate_url}")
                 except Exception as vex:
@@ -5453,6 +5482,15 @@ async def vendor_takesurvey(
             if not vid or (not rid and not is_ad_click):
                 print("âŒ /takesurvey: Missing required params (vid, rid)")
                 return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=missing_params")
+
+            # River publisher paused (by hand or for client rejects): turn its traffic away
+            try:
+                entry_vendor = await asyncio.wait_for(_resolve_vendor_async(str(vid).strip()), timeout=2.0)
+            except Exception:
+                entry_vendor = None
+            if river.is_publisher(entry_vendor) and river.settings(entry_vendor).get("paused"):
+                print(f"[warn] /takesurvey: publisher {vid} is paused")
+                return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=source_paused")
 
             import os as _os
             from fastapi.responses import FileResponse as _FileResponse
