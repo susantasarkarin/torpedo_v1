@@ -47,6 +47,10 @@ def _matches(doc, flt):
                     return False
                 if op == "$gte" and (value is _MISSING or value < arg):
                     return False
+                if op == "$lte" and (value is _MISSING or value > arg):
+                    return False
+                if op == "$lt" and (value is _MISSING or value >= arg):
+                    return False
         elif value != cond:
             return False
     return True
@@ -106,7 +110,7 @@ class FakeCollection:
                 apply(d)
                 return
         if upsert:
-            doc = {**flt, **update.get("$setOnInsert", {})}
+            doc = {"_id": ObjectId(), **flt, **update.get("$setOnInsert", {})}
             apply(doc)
             self.docs.append(doc)
 
@@ -122,6 +126,12 @@ class FakeCollection:
             self.docs.append(doc)
             return dict(doc)
         return None
+
+    async def delete_one(self, flt):
+        self.docs[:] = [d for d in self.docs if not _matches(d, flt)]
+
+    async def create_index(self, *args, **kwargs):
+        return kwargs.get("name", "idx")
 
     async def insert_one(self, doc):
         doc.setdefault("_id", ObjectId())

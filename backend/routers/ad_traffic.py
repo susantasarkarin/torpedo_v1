@@ -7,6 +7,11 @@ the source recorded per visit; CPA campaigns on Meta, Quora, Reddit, ChatGPT ads
   POST /api/ad-traffic/vendor             create the Ad Traffic vendor (idempotent)
   PUT  /api/ad-traffic/sources/{key}      edit a source (stored as an override of the default)
   POST /api/ad-traffic/sources            add a new source {key, name, ...}
+  GET  /api/ad-traffic/spend              spend entries in a date range       (stage 5)
+  PUT  /api/ad-traffic/spend              add / replace one day's spend for a source + campaign
+  DELETE /api/ad-traffic/spend/{id}       remove a spend entry
+  PUT  /api/ad-traffic/currency           the module's reporting currency
+  GET  /api/ad-traffic/report             funnel, spend and cost per complete by source or campaign
 
 Registry logic: services/ad_sources.py; click attribution: services/ad_tracking.py.
 """
@@ -14,13 +19,16 @@ import os
 import random
 from datetime import datetime
 from typing import Any, Dict, Optional
+
+from bson import ObjectId
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
-from database import COL_PROJECTS, DB_EMAIL_AUTOMATION, get_async_collection, get_async_vendors_collection
-from services import ad_sources
+from database import (COL_PROJECTS, DB_EMAIL_AUTOMATION, get_async_collection, get_async_url_parameters_collection,
+                      get_async_vendors_collection)
+from services import ad_report, ad_sources
 from services import respondent_quality as sfw_quality
 from services.ad_tracking import get_platform_config
 from session_state import verify_session
@@ -178,3 +186,98 @@ async def add_source(body: Dict[str, Any] = Body(...), username: str = Depends(v
     if err:
         raise HTTPException(status_code=400, detail=err)
     return await _save(key, fields, str(username or ""))
+
+
+# ---------------------------------------------------------------------------
+# Stage 5: manual spend and the cost-per-complete report (services/ad_report.py)
+# ---------------------------------------------------------------------------
+
+async def _currency() -> str:
+    settings = await _db()[SETTINGS].find_one({"_id": "settings"}) or {}
+    return settings.get("currency") if settings.get("currency") in ad_report.CURRENCIES else "INR"
+
+
+def _range(start: Optional[str], end: Optional[str]):
+    d_from, d_to, err = ad_report.day_range(start, end)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return d_from, d_to
+
+
+async def _spend_in(d_from, d_to):
+    docs = await _db()[ad_report.SPEND].find(
+        {"date": {"$gte": d_from.isoformat(), "$lte": d_to.isoformat()}}).to_list(length=5000)
+    return sorted(docs, key=lambda d: (d.get("date", ""), d.get("source", ""), d.get("campaign", "")), reverse=True)
+
+
+def _spend_out(doc: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": str(doc["_id"]), "date": doc.get("date"), "source": doc.get("source"),
+            "campaign": doc.get("campaign") or "", "amount": doc.get("amount"), "notes": doc.get("notes") or ""}
+
+
+@router.get("/spend")
+async def list_spend(start: Optional[str] = Query(None, alias="from"), end: Optional[str] = Query(None, alias="to")):
+    d_from, d_to = _range(start, end)
+    docs = await _spend_in(d_from, d_to)
+    return JSONResponse({"currency": await _currency(), "entries": [_spend_out(d) for d in docs]}, headers=NO_STORE)
+
+
+@router.put("/spend")
+async def put_spend(body: Dict[str, Any] = Body(...), username: str = Depends(verify_session)):
+    await ad_sources.refresh(_db())
+    fields, err = ad_report.clean_spend(body, ad_sources.keys())
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    key = {"date": fields["date"], "source": fields["source"], "campaign": fields["campaign"]}
+    await _db()[ad_report.SPEND].update_one(
+        key, {"$set": {**fields, "currency": await _currency(), "updatedAt": datetime.utcnow(),
+                       "updatedBy": str(username or "")}}, upsert=True)
+    return _spend_out(await _db()[ad_report.SPEND].find_one(key))
+
+
+@router.delete("/spend/{entry_id}")
+async def delete_spend(entry_id: str):
+    if not ObjectId.is_valid(entry_id):
+        raise HTTPException(status_code=404, detail="Unknown entry")
+    await _db()[ad_report.SPEND].delete_one({"_id": ObjectId(entry_id)})
+    return {"ok": True}
+
+
+@router.put("/currency")
+async def put_currency(body: Dict[str, Any] = Body(...)):
+    currency = str(body.get("currency") or "").upper()
+    if currency not in ad_report.CURRENCIES:
+        raise HTTPException(status_code=400, detail=f"currency must be one of {', '.join(ad_report.CURRENCIES)}")
+    await _db()[SETTINGS].update_one({"_id": "settings"}, {"$set": {"currency": currency}}, upsert=True)
+    return {"currency": currency}
+
+
+_index_ready = False
+
+
+async def _ensure_index(col) -> None:
+    """Partial index so the report reads only ad records (url_parameters holds ~800k docs)."""
+    global _index_ready
+    if _index_ready:
+        return
+    try:
+        await col.create_index([("createdAt", 1)], name="paid_ads_created",
+                               partialFilterExpression={"paidAds": True})
+    except Exception as e:
+        print(f"[warn] paid_ads_created index not created: {e}")
+    _index_ready = True
+
+
+@router.get("/report")
+async def report(start: Optional[str] = Query(None, alias="from"), end: Optional[str] = Query(None, alias="to"),
+                 group: str = Query("source")):
+    d_from, d_to = _range(start, end)
+    lo, hi = ad_report.utc_bounds(d_from, d_to)
+    col = get_async_url_parameters_collection()
+    await _ensure_index(col)
+    records = await col.find({"paidAds": True, "createdAt": {"$gte": lo, "$lt": hi}},
+                             ad_report.RESULT_FIELDS).to_list(length=200000)
+    rows = ad_report.summarise(records, await _spend_in(d_from, d_to), by_campaign=group == "campaign")
+    return JSONResponse({"from": d_from.isoformat(), "to": d_to.isoformat(), "group": group,
+                         "currency": await _currency(), "rows": rows, "totals": ad_report.totals(rows)},
+                        headers=NO_STORE)

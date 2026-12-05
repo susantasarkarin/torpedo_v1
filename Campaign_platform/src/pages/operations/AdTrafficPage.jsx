@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { buildApiUrl } from "../../config";
 import { authFetch } from "../../utils/api";
 import { notify } from "../../utils/notify";
+import AdSpendReport from "./AdSpendReport";
 import "./AdTrafficPage.css";
 
 // Ad Traffic module (2026-12-05): one vendor for every ad source (Meta, Quora,
@@ -241,6 +242,8 @@ export default function AdTrafficPage() {
           the extra parameters carry campaign and ad ids so results can be broken down by campaign.
         </p>
       </div>
+
+      {data && <AdSpendReport sources={sources} />}
 
       {editing && (
         <SourceModal source={editing.source} isNew={editing.isNew} pixelTypes={data?.pixelTypes || ["none"]}

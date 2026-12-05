@@ -222,3 +222,65 @@ def test_no_signup_offer_for_blocked_security_or_vendor_traffic(env):
     vendor = _add_record(url_params, vendorId="5068")
     assert "surveyfieldwork.com/join" not in client.get("/surveyterminate", params={"rid": vendor},
                                                          follow_redirects=False).headers["location"]
+
+
+# --- stage 5: manual spend and cost per complete --------------------------------------
+
+from datetime import date, datetime
+
+from services import ad_report
+
+
+def test_day_range_and_ist_bounds():
+    today = date(2026, 12, 5)
+    assert ad_report.day_range(None, None, today)[:2] == (date(2026, 11, 29), today)
+    assert ad_report.day_range("2026-12-05", "2026-12-01", today)[2]
+    assert ad_report.day_range("2026-01-01", "2026-12-01", today)[2]  # > 92 days
+    lo, hi = ad_report.utc_bounds(date(2026, 12, 5), date(2026, 12, 5))
+    assert (lo, hi) == (datetime(2026, 12, 4, 18, 30), datetime(2026, 12, 5, 18, 30))
+
+
+def test_summarise_funnel_and_costs():
+    recs = [
+        {"traffic_source": "meta", "adTracking": {"utm_campaign": "c1"}, "status": "COMPLETE", "assignedSurveyId": "1"},
+        {"traffic_source": "meta", "adTracking": {"utm_campaign": "c1"}, "status": "TERMINATED", "assignedSurveyId": "1"},
+        {"traffic_source": "meta", "adTracking": {"utm_campaign": "c1"}, "status": "COMPLETE", "assignedSurveyId": "2",
+         "routingAttempt": 2},                                    # reroute: a complete, not a new visit
+        {"traffic_source": "meta", "adTracking": {"utm_campaign": "c2"}, "status": "SFW_BLOCKED", "assignedSurveyId": "3"},
+        {"traffic_source": "quora", "adTracking": {}, "status": "NOT_ROUTED", "deadEnd": "panel_signup"},
+    ]
+    spend = [{"source": "meta", "campaign": "c1", "amount": 300}, {"source": "meta", "campaign": "", "amount": 100}]
+    by_source = {r["source"]: r for r in ad_report.summarise(recs, spend, by_campaign=False)}
+    meta = by_source["meta"]
+    assert (meta["visits"], meta["blocked"], meta["inSurvey"], meta["completes"], meta["terminates"]) == (3, 1, 2, 2, 1)
+    assert (meta["spend"], meta["costPerComplete"], meta["costPerVisit"]) == (400, 200, 133.33)
+    assert by_source["quora"]["panelSignup"] == 1 and by_source["quora"]["costPerComplete"] is None
+    by_campaign = {(r["source"], r["campaign"]): r for r in ad_report.summarise(recs, spend, by_campaign=True)}
+    assert by_campaign[("meta", "c1")]["costPerComplete"] == 150
+    assert by_campaign[("meta", "")]["spend"] == 100 and by_campaign[("meta", "")]["visits"] == 0
+    t = ad_report.totals(list(by_source.values()))
+    assert (t["visits"], t["completes"], t["spend"], t["costPerComplete"]) == (4, 2, 400, 200)
+
+
+def test_spend_api_and_report(api, monkeypatch):
+    client, db = api
+    monkeypatch.setattr(ad_traffic, "get_async_url_parameters_collection", lambda: db["url_parameters"])
+    assert client.put("/api/ad-traffic/spend", json={"date": "2026-12-05", "source": "nope", "amount": 5}).status_code == 400
+    assert client.put("/api/ad-traffic/spend", json={"date": "05-12-2026", "source": "meta", "amount": 5}).status_code == 400
+    e = client.put("/api/ad-traffic/spend", json={"date": "2026-12-05", "source": "meta", "campaign": "c1", "amount": 250}).json()
+    again = client.put("/api/ad-traffic/spend", json={"date": "2026-12-05", "source": "meta", "campaign": "c1", "amount": 300}).json()
+    assert again["id"] == e["id"] and again["amount"] == 300           # same day+source+campaign replaces
+    listed = client.get("/api/ad-traffic/spend", params={"from": "2026-12-01", "to": "2026-12-05"}).json()
+    assert listed["currency"] == "INR" and len(listed["entries"]) == 1
+    db["url_parameters"].docs += [
+        {"paidAds": True, "traffic_source": "meta", "status": "COMPLETE", "assignedSurveyId": "1",
+         "createdAt": datetime(2026, 12, 5, 10, 0)},
+        {"paidAds": True, "traffic_source": "meta", "status": "COMPLETE", "assignedSurveyId": "1",
+         "createdAt": datetime(2026, 12, 5, 19, 0)},                 # 6 Dec in India: outside the range
+        {"traffic_source": "meta", "status": "COMPLETE", "createdAt": datetime(2026, 12, 5, 10, 0)},  # not paid ads
+    ]
+    rep = client.get("/api/ad-traffic/report", params={"from": "2026-12-05", "to": "2026-12-05"}).json()
+    assert rep["totals"]["completes"] == 1 and rep["totals"]["costPerComplete"] == 300
+    assert client.put("/api/ad-traffic/currency", json={"currency": "GBP"}).json() == {"currency": "GBP"}
+    assert client.delete(f"/api/ad-traffic/spend/{e['id']}").json() == {"ok": True}
+    assert client.get("/api/ad-traffic/spend", params={"from": "2026-12-05", "to": "2026-12-05"}).json()["entries"] == []

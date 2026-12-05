@@ -42,3 +42,9 @@
 .adt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .adt-h2 { margin: 0 0 8px; font-size: 16px; }
 .adt-flag { margin: 2px 4px 2px 0; }
+.adt-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.adt-filters input, .adt-filters select, .adt-spend-form input, .adt-spend-form select { font: inherit; padding: 6px 8px; border: 1px solid #ddd; border-radius: 6px; }
+.adt-spend-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+.adt-spend-form input[placeholder^='Campaign'] { min-width: 240px; }
+.adt-total td { font-weight: 600; border-top: 2px solid #ddd; }
+.adt-spaced { margin-top: 16px; }
