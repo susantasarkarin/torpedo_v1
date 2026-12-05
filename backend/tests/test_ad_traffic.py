@@ -284,3 +284,19 @@ def test_spend_api_and_report(api, monkeypatch):
     assert client.put("/api/ad-traffic/currency", json={"currency": "GBP"}).json() == {"currency": "GBP"}
     assert client.delete(f"/api/ad-traffic/spend/{e['id']}").json() == {"ok": True}
     assert client.get("/api/ad-traffic/spend", params={"from": "2026-12-05", "to": "2026-12-05"}).json()["entries"] == []
+
+
+# --- stage 6: ChatGPT ads (OpenAI Measurement Pixel) --------------------------------------
+
+def test_chatgpt_click_id_and_pixel(monkeypatch):
+    monkeypatch.delenv("OPENAI_PIXEL_ID", raising=False)
+    monkeypatch.delenv("OPENAI_PIXEL_ENABLED", raising=False)
+    assert derive_traffic_source({"oppref": "abc123"}) == "chatgpt"
+    assert extract_ad_tracking({"oppref": "abc123", "utm_source": "chatgpt"}, {}, {})["adTracking"]["oppref"] == "abc123"
+    assert get_platform_config("chatgpt") is None                     # no pixel id yet: nothing fires
+    monkeypatch.setenv("OPENAI_PIXEL_ID", "px_live_7Hk2")
+    assert get_platform_config("chatgpt") == {"platform": "openai", "pixel_id": "px_live_7Hk2", "source": "chatgpt"}
+    monkeypatch.setenv("OPENAI_PIXEL_ENABLED", "false")
+    assert get_platform_config("chatgpt") is None
+    assert ad_sources.clean_source({"pixelType": "openai", "pixelId": "bad id!"}, "chatgpt")[1]
+    assert ad_sources.clean_source({"pixelType": "openai", "pixelId": "px_live_7Hk2"}, "chatgpt")[1] == ""

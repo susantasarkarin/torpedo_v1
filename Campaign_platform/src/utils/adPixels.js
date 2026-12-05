@@ -49,6 +49,28 @@ function initRedditPixel(pixelId) {
   return true;
 }
 
+// OpenAI Measurement Pixel (ChatGPT ads), from developers.openai.com/ads/measurement-pixel.
+// Loaded on the landing page it captures the `oppref` click id into a first-party cookie.
+function initOpenAIPixel(pixelId) {
+  if (!/^[A-Za-z0-9_-]{4,64}$/.test(String(pixelId))) return false;
+
+  /* OpenAI Measurement Pixel base code */
+  (function (w, d, s, u) {
+    if (w.oaiq) return;
+    var q = function () { q.q.push(arguments); };
+    q.q = [];
+    w.oaiq = q;
+    var js = d.createElement(s);
+    js.async = true;
+    js.src = u;
+    var f = d.getElementsByTagName(s)[0];
+    f.parentNode.insertBefore(js, f);
+  })(window, document, "script", "https://bzrcdn.openai.com/sdk/oaiq.min.js");
+
+  window.oaiq("init", { pixelId: String(pixelId) });
+  return true;
+}
+
 const PIXEL_LOADERS = {
   meta: {
     landing: ({ pixel_id }) => initMetaPixel(pixel_id),
@@ -73,6 +95,19 @@ const PIXEL_LOADERS = {
       if (!initRedditPixel(pixel_id)) return;
       window.rdt("track", "Custom", { customEventName: "SurveyComplete", conversionId: String(event_id), itemCount: 1,
         products: [{ id: String(survey_id), name: "Survey", category: "Survey" }] });
+    },
+  },
+  openai: {
+    landing: ({ pixel_id }) => {
+      if (!initOpenAIPixel(pixel_id)) return;
+      window.oaiq("measure", "page_viewed", { type: "contents" });
+    },
+    // A survey complete is a custom event (no standard OpenAI event describes it);
+    // event_id matches the future server-side event so the two count once.
+    complete: ({ pixel_id, event_id }) => {
+      if (!initOpenAIPixel(pixel_id)) return;
+      window.oaiq("measure", "custom", { type: "custom" },
+        { custom_event_name: "survey_completed", event_id: String(event_id) });
     },
   },
   // google_ads: { landing: ..., complete: ... },

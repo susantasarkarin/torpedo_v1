@@ -33,6 +33,8 @@ PIXEL_TYPES: Dict[str, Dict[str, Any]] = {
     "meta": {"id_pattern": r"^\d{5,20}$", "loader": True},
     "quora": {"id_pattern": r"^[A-Fa-f0-9]{32}$", "loader": True},
     "reddit": {"id_pattern": r"^[a-z][0-9]_[a-z0-9]{6,30}$", "loader": True},
+    # OpenAI (ChatGPT ads) Measurement Pixel, oaiq: the docs give no id format, so a loose check.
+    "openai": {"id_pattern": r"^[A-Za-z0-9_-]{4,64}$", "loader": True},
     "google_ads": {"id_pattern": r"^AW-\d{5,20}$", "loader": False},
     "tiktok": {"id_pattern": r"^[A-Z0-9]{10,30}$", "loader": False},
     "none": {"id_pattern": r"^$", "loader": False},
@@ -67,11 +69,14 @@ DEFAULT_SOURCES: Dict[str, Dict[str, Any]] = {
         "linkParams": "",
     },
     "chatgpt": {
-        # ChatGPT ads (OpenAI): click id and conversion method still to be confirmed (phase 6).
+        # ChatGPT ads (OpenAI), stage 6 (2026-12-05): ChatGPT appends `oppref` to the landing
+        # URL; the oaiq Measurement Pixel stores it (__oppref cookie, 30 days) and reports
+        # conversions (developers.openai.com/ads/measurement-pixel). Pixel id from
+        # Ads Manager > Conversions, in OPENAI_PIXEL_ID or set on the Ad Traffic page.
         "name": "ChatGPT (OpenAI)",
-        "pixelType": "none", "enabledDefault": True, "enabledEnv": "",
-        "pixelIdEnv": "", "pixelIdDefault": "",
-        "clickIdParams": [],
+        "pixelType": "openai", "enabledDefault": True, "enabledEnv": "OPENAI_PIXEL_ENABLED",
+        "pixelIdEnv": "OPENAI_PIXEL_ID", "pixelIdDefault": "",
+        "clickIdParams": ["oppref"],
         "utmAliases": ["chatgpt", "openai", "chatgpt_ads", "openai_ads"],
         "linkParams": "",
     },
