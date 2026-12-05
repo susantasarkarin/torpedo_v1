@@ -76,6 +76,7 @@ const SalesDashboard = lazy(() => import("./pages/sales/SalesDashboard"))
 // Operations Pages
 const ClientsPage = lazy(() => import("./pages/operations/ClientsPage"))
 const VendorsPage = lazy(() => import("./pages/operations/VendorsPage"))
+const AdTrafficPage = lazy(() => import("./pages/operations/AdTrafficPage"))
 const QREPage = lazy(() => import("./pages/operations/QREPage"))
 const ProjectsPage = lazy(() => import("./pages/operations/ProjectsPage"))
 const ProjectDetail = lazy(() => import("./pages/operations/ProjectDetail"))
@@ -414,6 +415,7 @@ function App() {
         <Route path="operations/accounts" element={<LazyPage><AccountsPage /></LazyPage>} />
         <Route path="operations/clients" element={<LazyPage><ClientsPage /></LazyPage>} />
         <Route path="operations/vendors" element={<LazyPage><VendorsPage /></LazyPage>} />
+        <Route path="operations/ad-traffic" element={<LazyPage><AdTrafficPage /></LazyPage>} />
         {/* Operations > Projects is the Research Desk list; the flat legacy list lives at /classic.
             Static segments ("classic", "research") outrank the :projectId param route in RR v6/v7. */}
         <Route path="operations/projects" element={<LazyPage><OpsProjectsList /></LazyPage>} />

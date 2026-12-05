@@ -1,0 +1,142 @@
+"""
+Ad Traffic module phase 1 (2026-12-05): the sources registry (services/ad_sources.py)
+behind ad attribution, the single Ad Traffic vendor and per-source entry links.
+"""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import routers.ad_traffic as ad_traffic
+from services import ad_sources
+from services.ad_tracking import derive_traffic_source, extract_ad_tracking, get_platform_config, is_ad_platform
+from session_state import verify_session
+from tests.test_respondent_quality import FakeDatabase
+
+
+@pytest.fixture(autouse=True)
+def clean_registry(monkeypatch):
+    for var in ("META_PIXEL_ID", "META_PIXEL_ENABLED", "QUORA_PIXEL_ID", "REDDIT_PIXEL_ID", "REDDIT_PIXEL_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    ad_sources.set_overrides_for_tests({})
+    yield
+    ad_sources.set_overrides_for_tests({})
+
+
+# --- defaults reproduce the pre-registry behaviour ------------------------------
+
+def test_default_attribution_unchanged():
+    assert derive_traffic_source({"utm_source": "reditt"}) == "reddit"
+    assert derive_traffic_source({"utm_source": "Facebook"}) == "meta"
+    assert derive_traffic_source({"fbclid": "x"}) == "meta"
+    assert derive_traffic_source({"qclid": "x"}) == "quora"
+    assert derive_traffic_source({"rdt_cid": "x"}) == "reddit"
+    assert derive_traffic_source({"utm_source": "newsletter"}) == "newsletter"
+    assert derive_traffic_source({}) == "direct"
+    assert derive_traffic_source({"utm_source": "chatgpt"}) == "chatgpt"  # new source
+    assert is_ad_platform("quora") and is_ad_platform("chatgpt") and not is_ad_platform("newsletter")
+
+
+def test_default_pixels_unchanged(monkeypatch):
+    assert get_platform_config("reddit") == {"platform": "reddit", "pixel_id": "a2_k24tyf2yclpn"}
+    assert get_platform_config("meta") is None  # no META_PIXEL_ID
+    monkeypatch.setenv("META_PIXEL_ID", "1234567890")
+    assert get_platform_config("meta")["pixel_id"] == "1234567890"
+    monkeypatch.setenv("META_PIXEL_ENABLED", "false")
+    assert get_platform_config("meta") is None
+    assert get_platform_config("chatgpt") is None  # no browser pixel yet
+    assert get_platform_config("google_ads") is None  # off by default
+
+
+def test_meta_click_tracking_still_captured():
+    out = extract_ad_tracking({"utm_source": "fb", "fbclid": "abc", "utm_campaign": "123", "ad_name": "{{ad.name}}"}, {}, {})
+    assert out["traffic_source"] == "meta"
+    assert out["adTracking"]["fbclid"] == "abc" and out["adTracking"]["utm_campaign"] == "123"
+    assert "ad_name" not in out["adTracking"]  # unfilled macro skipped
+    assert out["adTracking"]["fbc"].endswith(".abc")
+
+
+# --- admin overrides and new sources ----------------------------------------------
+
+def test_override_beats_env_and_default(monkeypatch):
+    monkeypatch.setenv("REDDIT_PIXEL_ID", "t2_envpixel1")
+    assert get_platform_config("reddit")["pixel_id"] == "t2_envpixel1"
+    ad_sources.set_overrides_for_tests({"reddit": {"key": "reddit", "pixelId": "a2_adminpixel"}})
+    assert get_platform_config("reddit")["pixel_id"] == "a2_adminpixel"
+    ad_sources.set_overrides_for_tests({"reddit": {"key": "reddit", "enabled": False}})
+    assert get_platform_config("reddit") is None
+
+
+def test_new_source_without_code():
+    ad_sources.set_overrides_for_tests({"taboola": {"key": "taboola", "name": "Taboola", "enabled": True,
+                                                    "pixelType": "none", "clickIdParams": ["tblci"],
+                                                    "utmAliases": ["taboola"]}})
+    assert derive_traffic_source({"tblci": "z"}) == "taboola"
+    assert derive_traffic_source({"utm_source": "TABOOLA"}) == "taboola"
+    assert is_ad_platform("taboola") and get_platform_config("taboola") is None
+    assert extract_ad_tracking({"tblci": "z"}, {}, {})["adTracking"]["tblci"] == "z"
+
+
+def test_clean_source_validation():
+    ok, err = ad_sources.clean_source({"utmAliases": "Quora, quora_ads", "clickIdParams": ["QCLID"]}, "quora")
+    assert err == "" and ok["utmAliases"] == ["quora", "quora_ads"] and ok["clickIdParams"] == ["qclid"]
+    assert ad_sources.clean_source({"pixelType": "meta", "pixelId": "abc"}, "meta")[1]
+    assert ad_sources.clean_source({"pixelType": "snap"}, "x1")[1]
+    assert "vid" in ad_sources.clean_source({"linkParams": "vid=1&a=b"}, "meta")[1]
+    assert ad_sources.clean_source({"linkParams": "a=b c"}, "meta")[1]
+    assert ad_sources.clean_source({}, "Bad Key")[1]
+    assert ad_sources.conflicts("chatgpt", {"clickIdParams": ["fbclid"]}).startswith("click-id parameter fbclid")
+    assert ad_sources.conflicts("chatgpt", {"utmAliases": ["reditt"]}).startswith("utm_source reditt")
+
+
+# --- admin API --------------------------------------------------------------------
+
+@pytest.fixture
+def api(monkeypatch):
+    db = FakeDatabase()
+    monkeypatch.setattr(ad_traffic, "get_async_collection", lambda _db, _col: db["projects"])
+    monkeypatch.setattr(ad_traffic, "get_async_vendors_collection", lambda: db["vendors"])
+    monkeypatch.setenv("FRONTEND_URL", "https://torpedo.example")
+    app = FastAPI()
+    app.include_router(ad_traffic.router)
+    app.dependency_overrides[verify_session] = lambda: "test-user"
+    return TestClient(app), db
+
+
+def test_vendor_is_created_once(api):
+    client, db = api
+    first = client.post("/api/ad-traffic/vendor").json()
+    assert first["created"] is True
+    again = client.post("/api/ad-traffic/vendor").json()
+    assert again == {"vid": first["vid"], "created": False}
+    vendor = db["vendors"].docs[0]
+    assert (vendor["vendorName"], vendor["vendorType"], vendor["adPlatform"]) == ("Ad Traffic", "Paid Ads", "multi")
+    assert vendor["completeRD"] == ["https://torpedo.example/adpixel?rid="]
+    assert len(db["vendors"].docs) == 1
+
+
+def test_overview_entry_links(api):
+    client, _ = api
+    assert all(s["entryLink"] == "" for s in client.get("/api/ad-traffic").json()["sources"])  # no vendor yet
+    vid = client.post("/api/ad-traffic/vendor").json()["vid"]
+    sources = {s["key"]: s for s in client.get("/api/ad-traffic").json()["sources"]}
+    assert set(sources) >= {"meta", "quora", "reddit", "chatgpt"}
+    meta = sources["meta"]["entryLink"]
+    assert meta.startswith(f"https://torpedo.example/takesurvey?api=false&route=1&vid={vid}&utm_source=meta&")
+    assert "utm_campaign={{campaign.id}}" in meta
+    assert sources["reddit"]["pixelActive"] and sources["reddit"]["pixelFrom"] == "default"
+    assert sources["quora"]["entryLink"].endswith("&utm_source=quora")
+
+
+def test_edit_and_add_sources(api):
+    client, db = api
+    resp = client.put("/api/ad-traffic/sources/quora", json={"linkParams": "utm_campaign={{campaign}}"})
+    assert resp.status_code == 200 and resp.json()["linkParams"] == "utm_campaign={{campaign}}"
+    assert db["ad_sources"].docs[0]["key"] == "quora"
+    assert client.put("/api/ad-traffic/sources/nope", json={}).status_code == 404
+    clash = client.put("/api/ad-traffic/sources/chatgpt", json={"utmAliases": ["fb"]})
+    assert clash.status_code == 400 and "meta" in clash.json()["detail"]
+
+    added = client.post("/api/ad-traffic/sources", json={"key": "taboola", "name": "Taboola", "clickIdParams": ["tblci"]})
+    assert added.status_code == 200 and added.json()["custom"] is True
+    assert derive_traffic_source({"tblci": "1"}) == "taboola"
+    assert client.post("/api/ad-traffic/sources", json={"key": "taboola", "name": "Again"}).status_code == 400

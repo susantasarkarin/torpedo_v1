@@ -10,8 +10,8 @@ Exit side:   the React thank-you page (/adpixel) asks GET /api/adpixel, which
              calls claim_pixel_fire(): every check runs server-side and the
              fire is stamped atomically, at most once per respondent.
 
-Adding a platform later = enable it in AD_PLATFORMS (env vars) + add its
-loader to Campaign_platform/src/utils/adPixels.js. Nothing else changes.
+Adding a source = an entry in Operations > Ad Traffic (services/ad_sources.py);
+a new browser pixel type also needs its loader in Campaign_platform/src/utils/adPixels.js.
 """
 import os
 import re
@@ -23,54 +23,22 @@ RID_PATTERN = re.compile(r"^[0-9a-fA-F]{24}$")  # traffic record ObjectId (SFWID
 # What /adpixel accepts: the SFWID above, the rid from the ad URL, or a click id (fbclid/qclid).
 PIXEL_RID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{6,255}$")
 
-# Platform config. `enabled_env` overrides `enabled_default`; a platform only
-# renders when it is enabled and has a valid ID (and a loader in adPixels.js).
-AD_PLATFORMS: Dict[str, Dict[str, Any]] = {
-    "meta": {
-        "enabled_env": "META_PIXEL_ENABLED",
-        "enabled_default": True,
-        "id_env": "META_PIXEL_ID",
-        "id_pattern": r"^\d{5,20}$",
-    },
-    "quora": {
-        "enabled_env": "QUORA_PIXEL_ENABLED",
-        "enabled_default": True,
-        "id_env": "QUORA_PIXEL_ID",
-        "id_pattern": r"^[A-Fa-f0-9]{32}$",
-    },
-    # Reddit Ads (2026-11-30): same pixel as the Panel; REDDIT_PIXEL_ID overrides the default.
-    "reddit": {
-        "enabled_env": "REDDIT_PIXEL_ENABLED",
-        "enabled_default": True,
-        "id_env": "REDDIT_PIXEL_ID",
-        "id_default": "a2_k24tyf2yclpn",
-        "id_pattern": r"^[a-z][0-9]_[a-z0-9]{6,30}$",
-    },
-    "google_ads": {
-        "enabled_env": "GOOGLE_ADS_ENABLED",
-        "enabled_default": False,
-        "id_env": "GOOGLE_ADS_TAG_ID",
-        "id_pattern": r"^AW-\d{5,20}$",
-    },
-    "tiktok": {
-        "enabled_env": "TIKTOK_PIXEL_ENABLED",
-        "enabled_default": False,
-        "id_env": "TIKTOK_PIXEL_ID",
-        "id_pattern": r"^[A-Z0-9]{10,30}$",
-    },
-}
+# Ad sources (platforms) live in services/ad_sources.py since 2026-12-05: built-in
+# defaults (same aliases, click ids and pixel env vars as before) plus admin edits
+# stored in the `ad_sources` collection. AD_PLATFORMS is kept as a live view of
+# the source keys for older callers.
+from services import ad_sources
 
-# utm_source values (lower-cased) -> canonical traffic_source
-_UTM_SOURCE_ALIASES = {
-    "facebook": "meta", "fb": "meta", "meta": "meta", "instagram": "meta", "ig": "meta",
-    "messenger": "meta", "audience_network": "meta", "an": "meta",
-    "google": "google_ads", "google_ads": "google_ads", "googleads": "google_ads", "adwords": "google_ads",
-    "tiktok": "tiktok", "tiktok_ads": "tiktok",
-    "quora": "quora", "quora_ads": "quora",
-    "reddit": "reddit", "reddit_ads": "reddit", "reditt": "reddit",  # "reditt": the Panel ad links' spelling
-}
-# Click IDs identify the platform even when UTMs are missing.
-_CLICK_ID_SOURCES = (("fbclid", "meta"), ("qclid", "quora"), ("rdt_cid", "reddit"), ("gclid", "google_ads"), ("ttclid", "tiktok"))
+
+class _SourceKeys:
+    def __iter__(self):
+        return iter(ad_sources.keys())
+
+    def __contains__(self, key):
+        return ad_sources.get(key) is not None
+
+
+AD_PLATFORMS = _SourceKeys()
 
 # Raw ids (campaign_id/adset_id/ad_id) and the human-readable names Meta can
 # fill in ({{campaign.name}}, {{adset.name}}, {{ad.name}}, {{site_source_name}}).
@@ -87,28 +55,43 @@ def _truthy(value: str) -> bool:
 
 
 def get_platform_config(platform: str) -> Optional[Dict[str, Any]]:
-    """Resolved config for an enabled platform with a valid ID, else None. Read per call so env changes apply."""
-    spec = AD_PLATFORMS.get(platform)
+    """
+    Resolved browser-pixel config for an enabled source with a valid pixel id, else None.
+    enabled: the admin's setting, else its env var, else the default. pixel id: the
+    admin's, else its env var, else the default. Read per call so env changes apply.
+    `platform` in the result is the pixel type (the adPixels.js loader); `source` the key when it differs.
+    """
+    spec = ad_sources.get(platform)
     if not spec:
         return None
-    raw_enabled = os.getenv(spec["enabled_env"])
-    enabled = _truthy(raw_enabled) if raw_enabled is not None else spec["enabled_default"]
-    pixel_id = (os.getenv(spec["id_env"]) or spec.get("id_default") or "").strip()
-    if not enabled or not pixel_id or not re.match(spec["id_pattern"], pixel_id):
+    if spec.get("enabled") is not None:
+        enabled = bool(spec["enabled"])
+    else:
+        raw_enabled = os.getenv(spec["enabledEnv"]) if spec.get("enabledEnv") else None
+        enabled = _truthy(raw_enabled) if raw_enabled is not None else bool(spec.get("enabledDefault"))
+    pixel_type = spec.get("pixelType") or "none"
+    pattern = ad_sources.PIXEL_TYPES.get(pixel_type, {}).get("id_pattern")
+    pixel_id = (spec.get("pixelId") or (os.getenv(spec["pixelIdEnv"]) if spec.get("pixelIdEnv") else "")
+                or spec.get("pixelIdDefault") or "").strip()
+    if not enabled or pixel_type == "none" or not pattern or not pixel_id or not re.match(pattern, pixel_id):
         return None
-    return {"platform": platform, "pixel_id": pixel_id}
+    config = {"platform": pixel_type, "pixel_id": pixel_id}
+    if platform != pixel_type:  # a custom source using another platform's pixel type
+        config["source"] = platform
+    return config
 
 
 def is_ad_platform(traffic_source: Any) -> bool:
-    return isinstance(traffic_source, str) and traffic_source in AD_PLATFORMS
+    return ad_sources.get(traffic_source) is not None
 
 
 def derive_traffic_source(params: Dict[str, Any]) -> str:
-    """Canonical traffic source: ad platform key, the raw utm_source, or 'direct'."""
+    """Canonical traffic source: ad source key, the raw utm_source, or 'direct'."""
     utm_source = str(params.get("utm_source") or "").strip().lower()
-    if utm_source in _UTM_SOURCE_ALIASES:
-        return _UTM_SOURCE_ALIASES[utm_source]
-    for click_key, platform in _CLICK_ID_SOURCES:
+    aliases = ad_sources.utm_aliases()
+    if utm_source in aliases:
+        return aliases[utm_source]
+    for click_key, platform in ad_sources.click_id_sources():
         if params.get(click_key):
             return platform
     return utm_source[:50] if utm_source else "direct"
@@ -135,7 +118,7 @@ def extract_ad_tracking(
     # Skip macros the ad platform left unfilled (e.g. a preview link still showing "{{ad.id}}").
     tracking = {key: _clean(params.get(key)) for key in _AD_PARAM_KEYS
                 if params.get(key) and "{{" not in str(params.get(key))}
-    for click_key, _ in _CLICK_ID_SOURCES:
+    for click_key, _ in ad_sources.click_id_sources():
         if params.get(click_key):
             tracking[click_key] = _clean(params.get(click_key))
 

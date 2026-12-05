@@ -48,6 +48,7 @@ from services import inapp_browser
 from services import panel_profile
 from services import respondent_profile
 from services import panel_questions
+from services import ad_sources
 from services.respondent_quality import entry_quality_fields
 from session_state import verify_session
 
@@ -496,6 +497,14 @@ async def _build_project_entry_link(project_doc: Dict[str, Any], rid: str) -> tu
 
 async def _routing_entry_link(project_doc: Dict[str, Any], rid: str) -> str:
     return (await _build_project_entry_link(project_doc, rid))[0]
+
+
+async def _refresh_ad_sources() -> None:
+    """Ad Traffic sources registry (services/ad_sources.py): reload admin edits, at most once a minute."""
+    try:
+        await ad_sources.refresh(get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS).database)
+    except Exception as e:
+        print(f"[warn] ad sources refresh skipped: {e}")
 
 
 async def _resolve_vendor_async(vendor_id: Any) -> Optional[Dict[str, Any]]:
@@ -2526,6 +2535,7 @@ async def routing_landing_config(request: Request):
     entry project (and, with routing on, for other live surveys in the visitor's
     country) and, for Paid Ads traffic only, the PII + panel-consent form.
     """
+    await _refresh_ad_sources()
     qp = dict(request.query_params)
     country = survey_routing.norm_country(request.headers.get("CF-IPCountry") or qp.get("cc") or "")
     projects: list = []
@@ -2711,6 +2721,7 @@ async def ad_pixel_landing(request: Request):
               members are never added (they are ours already).
     Fires nothing itself and writes nothing.
     """
+    await _refresh_ad_sources()
     qp = dict(request.query_params)
     source = derive_traffic_source(qp)
     config = get_platform_config(source) if is_ad_platform(source) else None
@@ -2722,7 +2733,7 @@ async def ad_pixel_landing(request: Request):
     if all_traffic and not panel_member and country not in skip:
         for platform in AD_PLATFORMS:
             extra = get_platform_config(platform)
-            if extra and all(p["platform"] != platform for p in pixels):
+            if extra and all((p["platform"], p["pixel_id"]) != (extra["platform"], extra["pixel_id"]) for p in pixels):
                 pixels.append(extra)
     return JSONResponse(content={"pixel": config, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
@@ -2737,6 +2748,7 @@ async def ad_pixel_decision(
     render, or null. Format, existence, completion, ad source and once-only
     are all checked (and the fire stamped) server-side; a null never says why.
     """
+    await _refresh_ad_sources()
     rid = _extract_rid(request, rid)
     pixel = None
     if rid:
@@ -3295,6 +3307,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
     - If client provides valid IP, use it (maintains consistency with prefetch)
     - Otherwise, extract from server headers as fallback
     """
+    await _refresh_ad_sources()
     try:
         if url_parameters_collection is None:
             raise HTTPException(status_code=500, detail="Database not connected")

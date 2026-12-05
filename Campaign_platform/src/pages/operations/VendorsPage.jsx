@@ -473,6 +473,7 @@ function VendorsPage() {
                         onChange={e => setFormData({ ...formData, adPlatform: e.target.value })}
                       >
                         <option value="">Select…</option>
+                        <option value="multi">All ad sources (Ad Traffic module)</option>
                         <option value="meta">Meta (Facebook / Instagram)</option>
                         <option value="google_ads">Google Ads</option>
                         <option value="tiktok">TikTok</option>
