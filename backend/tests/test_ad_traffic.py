@@ -185,3 +185,40 @@ def test_overview_reports_fraud_gate(api, monkeypatch):
     monkeypatch.delenv("IPQS_API_KEY", raising=False)
     gate = client.get("/api/ad-traffic").json()["fraudGate"]
     assert gate["scoring"] and not gate["ipIntel"] and "vpn_proxy" in gate["flags"]
+
+
+# --- stage 3: conversion routing and the Panel-signup dead end ---------------------------
+
+from tests.test_ad_thank_you_pixel import _add_record, env  # noqa: F401  (fixture)
+
+
+def test_panel_signup_url(monkeypatch):
+    monkeypatch.delenv("PANEL_SIGNUP_URL", raising=False)
+    url = ad_sources.panel_signup_url({"traffic_source": "reddit", "adTracking": {"utm_campaign": "c1", "rdt_cid": "x"}})
+    assert url == "https://surveyfieldwork.com/join?utm_source=reddit&utm_medium=ad_traffic&utm_content=no_survey&utm_campaign=c1"
+    assert "rdt_cid" not in url and "fbclid" not in url and "src=" not in url  # never a supplier claim
+    assert "utm_campaign" not in ad_sources.panel_signup_url({"traffic_source": "meta", "adTracking": {"utm_campaign": "{{campaign.id}}"}})
+
+
+def test_screened_out_ad_visitor_goes_to_panel_signup(env):
+    client, url_params, _ = env
+    rid = _add_record(url_params, traffic_source="quora", paidAds=True)
+    resp = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False)
+    assert resp.headers["location"].startswith("https://surveyfieldwork.com/join?utm_source=quora")
+    assert url_params.docs[0]["deadEnd"] == "panel_signup"
+    resp = client.get("/surveyquotafull", params={"rid": _add_record(url_params, traffic_source="meta", paidAds=True)},
+                      follow_redirects=False)
+    assert "utm_source=meta" in resp.headers["location"]
+
+
+def test_no_signup_offer_for_blocked_security_or_vendor_traffic(env):
+    client, url_params, _ = env
+    blocked = _add_record(url_params, traffic_source="meta", paidAds=True, sfwBand="block")
+    assert "surveyfieldwork.com/join" not in client.get("/surveyterminate", params={"rid": blocked},
+                                                         follow_redirects=False).headers["location"]
+    sec = _add_record(url_params, traffic_source="meta", paidAds=True)
+    assert "surveyfieldwork.com/join" not in client.get("/surveyterminate", params={"rid": sec, "type": "security"},
+                                                         follow_redirects=False).headers["location"]
+    vendor = _add_record(url_params, vendorId="5068")
+    assert "surveyfieldwork.com/join" not in client.get("/surveyterminate", params={"rid": vendor},
+                                                         follow_redirects=False).headers["location"]

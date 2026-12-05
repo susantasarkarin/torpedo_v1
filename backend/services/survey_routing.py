@@ -605,7 +605,9 @@ async def next_attempt(url_col, projects_col, record: Dict[str, Any], outcome: s
         return None
     await close_attempt(db, session_id, rid, outcome, final=False)
     country = session.get("country") or ""
-    candidates = await eligible_projects(url_col, projects_col, record, country, list(session.get("tried") or []))
+    # Ad traffic: rank by chance of completing -- we pay the ad platform per complete (stage 3).
+    candidates = await eligible_projects(url_col, projects_col, record, country, list(session.get("tried") or []),
+                                         objective="conversion" if record.get("paidAds") else "value")
     if not candidates:
         await close_attempt(db, session_id, rid, outcome, final=True)
         return None

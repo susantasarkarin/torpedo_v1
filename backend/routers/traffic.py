@@ -2286,6 +2286,15 @@ async def _handle_project_survey_callback(
             except Exception as r_err:
                 print(f"[warn] Routing after {new_status} failed for {rid}: {r_err}")
 
+        # Ad Traffic dead end (stage 3): screened out of every try -> Panel signup,
+        # credited to the ad source. Never after a security terminate or an SFW block.
+        if (traffic_record.get("paidAds") and new_status in ("TERMINATED", "OVERQUOTA")
+                and traffic_record.get("sfwBand") != "block"):
+            await async_url_collection.update_one(
+                {"_id": traffic_record["_id"]},
+                {"$set": {"deadEnd": "panel_signup", "deadEndAt": datetime.utcnow()}})
+            return RedirectResponse(url=ad_sources.panel_signup_url(traffic_record))
+
         # 3. Resolve vendor redirect URL
         vendor_id = traffic_record.get("vendorId")
         respondent_id = traffic_record.get("respondentId", "")
@@ -3426,6 +3435,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         actual_provider = None
         allocation_success = False
         allocation_error = None  # Track allocation failure reason for debugging
+        sfw_blocked = False  # fraud gate turned this entry away (Ad Traffic: no Panel-signup offer)
         
         # ===================================================================================
         # IP EXTRACTION: Prefer client-provided (from prefetch), fallback to server headers
@@ -3804,7 +3814,8 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         [str(project_number)] if project_number else [],
                         # Panel members: highest chance of completing first (2026-11-24);
                         # live routing-enabled projects without qualifications are included
-                        objective="conversion" if route_reason == "panel_first" else "value",
+                        # Ad traffic too (stage 3, 2026-12-05): paid per complete.
+                        objective="conversion" if route_reason == "panel_first" or ad_fields.get("paidAds") else "value",
                         same_country_any_live=route_reason == "project_closed"), timeout=5.0)
                 except Exception as r_err:
                     candidates = []
@@ -3878,6 +3889,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         allocation_success = False
                         entry_link = None
                         allocation_error = "No survey available"  # never says why
+                        sfw_blocked = True
                         await async_url_collection.update_one(
                             {"_id": ObjectId(traffic_id)},
                             {"$set": {"status": "SFW_BLOCKED", "redirectUrl": None}},
@@ -4161,7 +4173,15 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         if not allocation_success:
             print(f"[warn] No allocation achieved. Error: {allocation_error}")
             # Build vendor terminate redirect so the user is sent back to vendor
-            if vendor_id:
+            if ad_fields.get("paidAds") and not sfw_blocked and traffic_id:
+                # Ad Traffic dead end (stage 3): no survey fits -> Panel signup, credited
+                # to the ad source. Fraud-gate blocks get the plain terminate page.
+                record_now = await async_url_collection.find_one({"_id": ObjectId(traffic_id)}, {"traffic_source": 1, "adTracking": 1}) or {}
+                response_data["redirect_url"] = ad_sources.panel_signup_url(record_now)
+                await async_url_collection.update_one(
+                    {"_id": ObjectId(traffic_id)},
+                    {"$set": {"deadEnd": "panel_signup", "deadEndAt": datetime.utcnow()}})
+            elif vendor_id:
                 try:
                     vendor_doc = await _resolve_vendor_async(vendor_id)
                     terminate_url = _build_vendor_redirect_url(

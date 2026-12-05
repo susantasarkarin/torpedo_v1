@@ -20,8 +20,10 @@ Pixel types are the browser loaders in Campaign_platform/src/utils/adPixels.js;
 a source whose pixel type has no loader (or "none") fires no browser pixel.
 """
 import copy
+import os
 import re
 import time
+from urllib.parse import urlencode
 from typing import Any, Dict, List, Optional, Tuple
 
 COLLECTION = "ad_sources"
@@ -156,6 +158,23 @@ async def refresh(db, force: bool = False) -> None:
         _cache["overrides"] = {d["key"]: d for d in docs if isinstance(d.get("key"), str)}
     except Exception as e:
         print(f"[warn] ad_sources refresh failed, using defaults: {e}")
+
+
+def panel_signup_url(record: Dict[str, Any]) -> str:
+    """Ad Traffic dead end (stage 3, 2026-12-05): an ad visitor no survey fits, or who
+    was screened out of every try, is offered SurveyFieldwork Panel signup, credited to
+    the ad source through utm tags (the Panel stores them on the member and maps
+    utm_source to its channel). Click ids are NOT passed: on the Panel fbclid / qclid
+    mean a paid supplier claim."""
+    base = (os.getenv("PANEL_SIGNUP_URL") or "https://surveyfieldwork.com/join").strip()
+    record = record or {}
+    tracking = record.get("adTracking") or {}
+    params = {"utm_source": str(record.get("traffic_source") or "ads")[:40],
+              "utm_medium": "ad_traffic", "utm_content": "no_survey"}
+    campaign = str(tracking.get("utm_campaign") or "").strip()
+    if campaign and "{{" not in campaign:
+        params["utm_campaign"] = campaign[:100]
+    return f"{base}{'&' if '?' in base else '?'}{urlencode(params)}"
 
 
 def set_overrides_for_tests(overrides: Dict[str, Dict[str, Any]]) -> None:

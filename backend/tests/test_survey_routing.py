@@ -409,3 +409,48 @@ def test_unknown_panel_id_still_gets_the_check(env, monkeypatch):
     monkeypatch.setattr(traffic.bot_check, "decide", lambda check: ("term", "missing", 0))
     out = _store(client, panel="not-a-member").json()          # panel_profile.fetch -> None (fixture)
     assert out.get("security_term") is True
+
+
+# --- Ad Traffic (2026-12-05, stages 2-3) ------------------------------------------------
+
+_AD_PII = {"firstName": "Asha", "lastName": "Rao", "email": "asha@example.com", "phone": "+15551234567",
+           "verifyConsent": True}
+
+
+def test_ad_visitor_must_give_dob_and_gender(env, monkeypatch):
+    client, url_col, projects, _ = env
+    monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
+    projects.docs.append(_project("1", routing=True))
+    body = {"params": {"api": "false", "vid": "5725", "cc": "US", "rid": "ad-9", "route": "1", "utm_source": "meta"},
+            "clientIp": "1.2.3.4", "sfwVisitorId": "visitor-0009", "pii": _AD_PII}
+    resp = client.post("/api/store", json=body, headers={"CF-IPCountry": "US"})
+    assert resp.status_code == 400 and "date of birth" in resp.json()["detail"]
+    ok = _store(client, vid="5725", rid="ad-9", route=True, pii=_AD_PII, utm_source="meta").json()
+    assert ok["allocation_success"]
+    prof = url_col.docs[-1]["adProfile"]
+    assert (prof["country"], prof["age"], prof["gender"]) == ("US", 40, "f")
+
+
+def test_ad_visitor_with_no_fitting_survey_goes_to_panel_signup(env, monkeypatch):
+    client, url_col, projects, _ = env
+    monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
+    out = _store(client, vid="5725", rid="ad-10", route=True, pii=_AD_PII, utm_source="meta", utm_campaign="c7").json()
+    assert out["allocation_success"] is False
+    assert out["redirect_url"] == ("https://surveyfieldwork.com/join?utm_source=meta&utm_medium=ad_traffic"
+                                   "&utm_content=no_survey&utm_campaign=c7")
+    assert url_col.docs[-1]["deadEnd"] == "panel_signup"
+    # vendor traffic still ends at the vendor
+    assert _store(client, route=True).json()["redirect_url"].startswith("https://vendor.example/term")
+
+
+def test_ad_visitor_rerouted_then_panel_signup_after_three(env, monkeypatch):
+    client, url_col, projects, _ = env
+    monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
+    projects.docs += [_project(str(100 + i), routing=True, priority=i) for i in range(1, 5)]
+    rid = _store(client, vid="5725", rid="ad-11", route=True, pii=_AD_PII, utm_source="quora").json()["id"]
+    for _ in range(2):
+        loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+        assert loc.startswith("https://client.example/")
+        rid = loc.split("rid=")[1]
+    loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+    assert loc.startswith("https://surveyfieldwork.com/join?utm_source=quora")

@@ -187,6 +187,7 @@ export default function AdTrafficPage() {
         <div className="adt-card">
           <h2 className="adt-h2">Profile and fraud gate</h2>
           <p className="adt-small">Every ad visitor gives date of birth and gender; country, state and city come from their IP.</p>
+          <p className="adt-small">Surveys are picked by chance of completing (up to 3 tries). If none fits, or all screen them out, the visitor is offered SurveyFieldwork Panel signup, credited to their ad source (utm_source). Fraud-gate blocks are not offered signup.</p>
           {gate.scoring ? (
             <p className="adt-small">Turned away on: {gate.flags.map((f) => <span key={f} className="adt-pill adt-off adt-flag">{f.replace(/_/g, " ")}</span>)}</p>
           ) : <p className="adt-warn">Quality scoring is off (SFW_SCORE_ENABLED), so the gate does not run.</p>}
