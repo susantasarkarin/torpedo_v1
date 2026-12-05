@@ -2608,7 +2608,9 @@ async def routing_landing_config(request: Request):
         "knownProfile": known_profile,
         # Ask DOB + gender only where a project screens on them, and never a
         # panel member (their profile already has both).
-        "askProfile": (not known_profile) and survey_routing.needs_profile(projects, bank),
+        # Ad traffic (2026-12-05, Ad Traffic stage 2): always -- the base profile every
+        # ad visitor gives, so routing and reporting have age and gender for all of them.
+        "askProfile": (not known_profile) and (paid or survey_routing.needs_profile(projects, bank)),
         # Vendor-app in-app browser: offer to continue in Chrome (split test).
         "inAppArm": inapp_browser.arm_for(qp.get("vid", ""), qp.get("rid", ""), request.headers.get("user-agent", "")),
         # Targeting questions (state, city, PIN, children, NCCS) only for what the
@@ -3578,6 +3580,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             birthday_year = birthday_year or known["birthday_year"]
             gender = gender or known["gender"]
             zip_code = zip_code or known["zip_code"]
+        # Ad traffic base profile (2026-12-05): date of birth and gender are required.
+        if ad_fields.get("paidAds") and not known:
+            if None in (birthday_day, birthday_month, birthday_year) or not gender:
+                raise HTTPException(status_code=400, detail="Please enter your date of birth and gender.")
         ip_region = (data.get('ipRegion') or '').strip()   # state/province from ipinfo.io
         ip_city   = (data.get('ipCity')   or '').strip()   # city from ipinfo.io
         ip_postal = (data.get('ipPostal') or '').strip()   # postal/zip from ipinfo.io
@@ -3623,6 +3629,16 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             profiling_data, (known or {}).get("targeting") or {}, respondent_profile.from_landing_answers(profile_answers))
         if known and known.get("panelAnswers"):
             profiling_data["panelAnswers"] = known["panelAnswers"]  # codes for panel-question criteria
+        if ad_fields.get("paidAds"):
+            # Ad Traffic base profile in one place (stage 2): country from the IP
+            # (Cloudflare first), state / city from the IP unless the visitor answered.
+            ad_fields["adProfile"] = {
+                "country": survey_routing.norm_country(ad_fields.get("cfIpCountry") or effective_country or country_code),
+                "state": profiling_data.get("state") or ip_region,
+                "city": profiling_data.get("city") or ip_city,
+                "age": survey_routing.age_on(profiling_data),
+                "gender": gender,
+            }
 
         # Log profiling data if provided
         if birthday_day is not None and birthday_month is not None and birthday_year is not None:
@@ -3858,7 +3874,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         print(f"[warn] SFW scoring skipped for {traffic_id}: {q_err}")
                     if quality:
                         print(f"SFW score {traffic_id}: {quality['sfwScore']} {quality['sfwBand']} {quality['sfwFlags']}")
-                    if sfw_quality.should_block(quality, vendor_id):
+                    if sfw_quality.should_block(quality, vendor_id, paid_ads=bool(ad_fields.get("paidAds"))):
                         allocation_success = False
                         entry_link = None
                         allocation_error = "No survey available"  # never says why

@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 
 from database import COL_PROJECTS, DB_EMAIL_AUTOMATION, get_async_collection, get_async_vendors_collection
 from services import ad_sources
+from services import respondent_quality as sfw_quality
 from services.ad_tracking import get_platform_config
 from session_state import verify_session
 
@@ -94,6 +95,13 @@ async def overview():
         "vendor": {"vid": vid, "vendorName": vendor.get("vendorName"), "status": vendor.get("status")} if vendor else None,
         "sources": sources,
         "pixelTypes": list(ad_sources.PIXEL_TYPES.keys()),
+        # Stage 2: what turns an ad visitor away (services/respondent_quality.py)
+        "fraudGate": {
+            "scoring": sfw_quality.is_enabled(),
+            "flags": sorted(sfw_quality.ad_enforce_flags()
+                            | (sfw_quality.enforce_flags() if sfw_quality.is_enforced() else set())),
+            "ipIntel": bool((os.getenv("IPQS_API_KEY") or "").strip()),
+        },
     }, headers=NO_STORE)
 
 

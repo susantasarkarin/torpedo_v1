@@ -40,3 +40,5 @@
 .adt-modal input, .adt-modal select, .adt-modal textarea { font: inherit; padding: 7px 9px; border: 1px solid #ddd; border-radius: 6px; }
 .adt-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .adt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.adt-h2 { margin: 0 0 8px; font-size: 16px; }
+.adt-flag { margin: 2px 4px 2px 0; }

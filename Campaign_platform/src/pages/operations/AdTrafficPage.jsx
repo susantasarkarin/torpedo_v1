@@ -160,6 +160,7 @@ export default function AdTrafficPage() {
 
   const vendor = data?.vendor;
   const sources = data?.sources || [];
+  const gate = data?.fraudGate;
 
   return (
     <div className="adt-page">
@@ -181,6 +182,19 @@ export default function AdTrafficPage() {
           </>
         )}
       </div>
+
+      {gate && (
+        <div className="adt-card">
+          <h2 className="adt-h2">Profile and fraud gate</h2>
+          <p className="adt-small">Every ad visitor gives date of birth and gender; country, state and city come from their IP.</p>
+          {gate.scoring ? (
+            <p className="adt-small">Turned away on: {gate.flags.map((f) => <span key={f} className="adt-pill adt-off adt-flag">{f.replace(/_/g, " ")}</span>)}</p>
+          ) : <p className="adt-warn">Quality scoring is off (SFW_SCORE_ENABLED), so the gate does not run.</p>}
+          {!gate.ipIntel && (
+            <p className="adt-warn">No IP-intelligence key (IPQS_API_KEY): VPN, proxy and data-centre checks are skipped. The time-zone check still catches many VPNs.</p>
+          )}
+        </div>
+      )}
 
       <div className="adt-card">
         <div className="adt-toolbar">

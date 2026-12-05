@@ -140,3 +140,48 @@ def test_edit_and_add_sources(api):
     assert added.status_code == 200 and added.json()["custom"] is True
     assert derive_traffic_source({"tblci": "1"}) == "taboola"
     assert client.post("/api/ad-traffic/sources", json={"key": "taboola", "name": "Again"}).status_code == 400
+
+
+# --- stage 2: base profile and fraud gate ---------------------------------------------
+
+from services import respondent_quality as sfw_quality
+
+
+def test_tz_mismatch():
+    assert not sfw_quality.tz_mismatch("Asia/Kolkata", "IN")
+    assert not sfw_quality.tz_mismatch("Asia/Calcutta", "in")
+    assert sfw_quality.tz_mismatch("America/New_York", "IN")
+    assert sfw_quality.tz_mismatch("Etc/UTC", "IN")
+    assert not sfw_quality.tz_mismatch("America/Chicago", "US")
+    assert not sfw_quality.tz_mismatch("Europe/London", "GB")
+    assert not sfw_quality.tz_mismatch("", "IN")               # unknown zone: no flag
+    assert not sfw_quality.tz_mismatch("Asia/Tokyo", "JP")     # country not listed: no flag
+
+
+def test_time_zone_stored_with_signals():
+    out = sfw_quality.entry_quality_fields({"botSignals": {"webdriver": False, "languages": 2},
+                                            "fingerprintComponents": {"timeZone": "Asia/Kolkata"}})
+    assert out["sfwSignals"]["timeZone"] == "Asia/Kolkata"
+
+
+def test_ad_gate_blocks_more_than_vendor_traffic(monkeypatch):
+    monkeypatch.setenv("SFW_SCORE_ENABLED", "true")
+    monkeypatch.setenv("SFW_SCORE_ENFORCE", "false")
+    monkeypatch.delenv("AD_ENFORCE_FLAGS", raising=False)
+    monkeypatch.delenv("AD_FRAUD_GATE", raising=False)
+    q = {"sfwFlags": ["tz_mismatch"]}
+    assert sfw_quality.should_block(q, "1234", paid_ads=True)
+    assert not sfw_quality.should_block(q, "1234")              # vendor traffic: flag only
+    assert not sfw_quality.should_block({"sfwFlags": ["bot_no_languages"]}, "1234", paid_ads=True)
+    monkeypatch.setenv("AD_FRAUD_GATE", "false")
+    assert not sfw_quality.should_block(q, "1234", paid_ads=True)
+    monkeypatch.setenv("SFW_SCORE_ENFORCE", "true")
+    assert sfw_quality.should_block({"sfwFlags": ["tor"]}, "1234", paid_ads=True)  # normal flags still apply
+
+
+def test_overview_reports_fraud_gate(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("SFW_SCORE_ENABLED", "true")
+    monkeypatch.delenv("IPQS_API_KEY", raising=False)
+    gate = client.get("/api/ad-traffic").json()["fraudGate"]
+    assert gate["scoring"] and not gate["ipIntel"] and "vpn_proxy" in gate["flags"]

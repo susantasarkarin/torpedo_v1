@@ -60,6 +60,7 @@ PENALTIES = {
     "prior_client_reject": 50,    # a client rejected this person before
     "terminate_history": 10,      # >=5 terminates in 30 days
     "speeder": 40,                # completed in < 1/3 of the project LOI
+    "tz_mismatch": 25,            # browser time zone not used in the IP's country (ad traffic only)
 }
 
 
@@ -114,13 +115,61 @@ def enforce_flags_for_vendor(vendor_id: Optional[str]) -> set:
     return set()
 
 
-def should_block(quality: Optional[Dict[str, Any]], vendor_id: Optional[str] = None) -> bool:
-    """Turn this entry away? Only when enforcement is on and it carries an
-    enforced flag -- globally enforced, or enforced for this vendor."""
-    if not quality or not is_enforced():
+# Ad Traffic fraud gate (2026-12-05, Ad Traffic stage 2). We pay ad platforms per
+# complete, so paid-ads entries are turned away on more signals than vendor traffic:
+# anonymised connections, a location that does not add up, repeat entries and people
+# a client rejected before. Override with AD_ENFORCE_FLAGS (comma list);
+# AD_FRAUD_GATE=false turns the extra gate off (the normal flags still apply).
+DEFAULT_AD_ENFORCE_FLAGS = ("vpn_proxy", "ip_high_fraud", "geo_mismatch", "tz_mismatch", "reentry",
+                            "visitor_velocity", "ip_velocity_high", "prior_client_reject")
+
+
+def ad_enforce_flags() -> set:
+    if str(os.getenv("AD_FRAUD_GATE", "true")).strip().lower() in {"0", "false", "no", "off"}:
+        return set()
+    raw = os.getenv("AD_ENFORCE_FLAGS")
+    if raw is None:
+        return set(DEFAULT_AD_ENFORCE_FLAGS)
+    return {f.strip() for f in raw.split(",") if f.strip()}
+
+
+def should_block(quality: Optional[Dict[str, Any]], vendor_id: Optional[str] = None, paid_ads: bool = False) -> bool:
+    """Turn this entry away? When it carries an enforced flag -- globally enforced,
+    enforced for this vendor, or (paid-ads traffic) one of the ad gate's flags.
+    The ad gate needs scoring on, not SFW_SCORE_ENFORCE."""
+    if not quality:
         return False
     flags = set(quality.get("sfwFlags") or [])
+    if paid_ads and is_enabled() and flags & ad_enforce_flags():
+        return True
+    if not is_enforced():
+        return False
     return bool(flags & (enforce_flags() | enforce_flags_for_vendor(vendor_id)))
+
+
+# Time zones a browser in this country reports. Countries not listed are not checked.
+_COUNTRY_TZ = {
+    "IN": ("Asia/Kolkata", "Asia/Calcutta"),
+    "UK": ("Europe/London", "Europe/Belfast", "GB"),
+    "US": ("America/", "Pacific/Honolulu", "US/"),
+    "CA": ("America/", "Canada/"),
+    "AU": ("Australia/",),
+    "NZ": ("Pacific/Auckland", "Pacific/Chatham", "NZ"),
+    "AE": ("Asia/Dubai",),
+    "SG": ("Asia/Singapore",),
+    "DE": ("Europe/Berlin", "Europe/Busingen"),
+    "FR": ("Europe/Paris",),
+}
+
+
+def tz_mismatch(time_zone: Any, ip_country: Any) -> bool:
+    """The browser's time zone is not one used in the IP's country: a VPN/proxy tell
+    that needs no IP-intelligence key. Unknown zone or unlisted country = no flag."""
+    tz = str(time_zone or "").strip()
+    allowed = _COUNTRY_TZ.get(_norm_country(ip_country))
+    if not tz or not allowed:
+        return False
+    return not any(tz == a or (a.endswith("/") and tz.startswith(a)) for a in allowed)
 
 
 def _threshold(name: str, default: int) -> int:
@@ -160,6 +209,10 @@ def entry_quality_fields(body: Dict[str, Any]) -> Dict[str, Any]:
             "headlessUA": bool(signals.get("headlessUA")),
             "languages": int(signals.get("languages") or 0) if str(signals.get("languages", "")).isdigit() else 0,
         }
+        components = body.get("fingerprintComponents") if isinstance(body.get("fingerprintComponents"), dict) else {}
+        time_zone = str(components.get("timeZone") or "").strip()[:64]
+        if time_zone:
+            fields["sfwSignals"]["timeZone"] = time_zone
         # Can the browser keep state (2026-10-18)? Missing = an older page
         # that did not check -- stored as absent, never guessed.
         for key in ("webview", "localStorage", "sessionStorage", "cookies"):
@@ -333,6 +386,9 @@ async def score_entry(collection, record_id, project_doc: Optional[Dict[str, Any
     if project_cc and ip_cc and project_cc != ip_cc:
         flags.append("geo_mismatch")
     flags.extend(_ip_intel_flags(intel))
+    # Ad traffic only (2026-12-05): vendor traffic is not rescored by this signal.
+    if record.get("paidAds") and tz_mismatch(signals.get("timeZone"), ip_cc):
+        flags.append("tz_mismatch")
     if record.get("cfIpTor") and "tor" not in flags:
         flags.append("tor")
 
