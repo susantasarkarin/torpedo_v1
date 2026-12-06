@@ -48,6 +48,7 @@ from services import inapp_browser
 from services import panel_profile
 from services import respondent_profile
 from services import panel_questions
+from services import india_cities
 from services import ad_sources
 from services.respondent_quality import entry_quality_fields
 from session_state import verify_session
@@ -2627,10 +2628,21 @@ async def routing_landing_config(request: Request):
         "questions": survey_routing.questions_for(projects, bank, known=known_targeting, country=country,
                                                   known_answers=known_answers, answered=remembered),
         "paidAds": paid,
+        # Linked from the landing page's data-consent question (asked of everyone).
+        "privacyUrl": survey_routing.privacy_policy_url(),
+        # India: the city question is a dropdown of this list (metro / tier 1 / tier 2 + Other).
+        "indiaCities": india_cities.public_list() if country == "IN" and not known_profile else None,
         "pii": {"required": True, "verifyText": survey_routing.VERIFY_CONSENT_TEXT,
                 "panelText": survey_routing.PANEL_CONSENT_TEXT,
                 "policyUrl": survey_routing.privacy_policy_url()} if paid else {"required": False},
     }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/routing/india-cities")
+async def routing_india_cities():
+    """The India city list (metro / tier 1 / tier 2) used by the landing page, the
+    Panel and project city targeting (services/india_cities.py)."""
+    return JSONResponse(content=india_cities.public_list(), headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.post("/api/routing/inapp-event")
@@ -3371,6 +3383,51 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             "1", "true", "yes", "on"
         }
         
+        # Landing pre-screen terminate (asked one question per page): not living in
+        # the detected country, no data consent, or under 18. Recorded as
+        # PRESCREEN_TERM; the respondent goes to their vendor's terminate redirect
+        # and never reaches a survey.
+        prescreen_reason = str(data.get("prescreenTerm") or "").strip().lower()
+        if prescreen_reason:
+            if prescreen_reason not in {"country", "consent", "underage"}:
+                raise HTTPException(status_code=400, detail="Unknown pre-screen reason")
+            print(f"PRESCREEN TERM ({prescreen_reason}) vid={vendor_id} rid={respondent_id} panel={panel_id}")
+            fwd_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "")
+            now_utc = datetime.utcnow()
+            try:
+                await get_async_url_parameters_collection().insert_one({
+                    "timestamp": now_utc.isoformat(),
+                    "status": "PRESCREEN_TERM",
+                    "prescreenTermReason": prescreen_reason,
+                    "createdAt": now_utc,
+                    "updatedAt": now_utc,
+                    "respondentId": respondent_id,
+                    "vendorId": vendor_id,
+                    "countryCode": country_code,
+                    "panelId": panel_id,
+                    "params": params or {},
+                    "url": str(data.get("url") or "")[:2000],
+                    "clientIp": fwd_ip,
+                    "userAgent": str(data.get("userAgent") or request.headers.get("user-agent") or "")[:500],
+                })
+            except Exception as rec_err:
+                print(f"[warn] could not record pre-screen term: {rec_err}")
+            redirect_url = f"{FRONTEND_URL}/survey-error?error=not_eligible"
+            if vendor_id:
+                try:
+                    vendor_doc = await asyncio.wait_for(_resolve_vendor_async(vendor_id), timeout=3.0)
+                    redirect_url = _build_vendor_redirect_url(vendor_doc, ["terminateRD"], redirect_url, respondent_id)
+                except Exception:
+                    pass
+            if panel_id:
+                redirect_url = f"{redirect_url}{'&' if '?' in redirect_url else '?'}panel={panel_id}"
+            return JSONResponse(content={
+                "allocation_success": False,
+                "allocation_error": "prescreen_term",
+                "prescreen_term": True,
+                "redirect_url": redirect_url,
+            })
+
         # Security check (question + hidden trap + minimum time). A failure is
         # final: the visit is recorded as SECURITY_TERM ("Security Term") and the
         # respondent goes to their vendor's terminate redirect — never to a survey.
@@ -3561,6 +3618,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             user_email = pii.pop("email", "")
             ad_fields.update(pii)
             ad_fields["paidAds"] = True
+        else:
+            # PII is collected from ad-network traffic only (owner, 2026-12-06): no
+            # email from any other source, typed or passed in the entry link.
+            user_email = ""
         if user_email:
             print(f"ðŸ“§ User email: {user_email}")
 

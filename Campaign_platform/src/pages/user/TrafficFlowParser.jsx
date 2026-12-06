@@ -4,9 +4,17 @@ import { publicFetch } from "../../utils/api"
 import { fireLandingPixel } from "../../utils/adPixels";
 import "./TrafficFlowParser.css";
 
-// Date of birth and gender are not asked on this page for anyone (only the
-// security check). Panel members' come from their panel profile on the server.
-const ASK_DOB_GENDER = false;
+// The landing page asks one question per page (owner, 2026-12-06):
+//   1 living in <country>?  (No = terminate)    5 living in <city>?   (No = pick / type it)
+//   2 data consent          (No = terminate)    6 postal code
+//   3 date of birth         (under 18 = terminate) 7 email (Paid Ads traffic only)
+//   4 living in <state>?    (No = pick / type it)  8 gender
+// then any screening questions the surveys need, the Paid Ads details page and
+// the security check. Panel members skip 1-8 (their panel profile has them).
+const PRESCREEN_STEPS = ["country", "consent", "dob", "state", "city", "postal", "email", "gender"];
+// Asked by steps 4-6 instead of as separate screening questions.
+const PLACE_QUESTION_IDS = new Set(["p_state", "p_city", "p_zip"]);
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/;
 
 // Landing questions come from the server (routers/traffic.py routing_landing_config):
 //   select (default) one answer; text (pattern) e.g. PIN code; multi: list of values,
@@ -21,20 +29,61 @@ function isAnswered(q, value) {
   return Boolean(value);
 }
 
-const fieldLabel = { display: "block", marginBottom: "8px", fontWeight: "500", color: "#333" };
-const fieldInput = { width: "100%", boxSizing: "border-box", padding: "12px 16px", fontSize: "16px", border: "1px solid #ccc", borderRadius: "8px", outline: "none" };
-const fieldChip = { display: "flex", alignItems: "center", gap: "8px", padding: "8px 0", fontSize: "15px", color: "#333" };
+function countryName(code) {
+  const cc = code === "UK" ? "GB" : code;
+  try {
+    return new Intl.DisplayNames(["en"], { type: "region" }).of(cc) || code;
+  } catch {
+    return code;
+  }
+}
+
+// "12081990" -> "12/08/1990" while typing; a slash only once the next digit comes,
+// so backspace works normally.
+function formatDob(raw) {
+  const d = String(raw || "").replace(/\D/g, "").slice(0, 8);
+  return [d.slice(0, 2), d.slice(2, 4), d.slice(4, 8)].filter(Boolean).join("/");
+}
+
+// { day, month, year, age } or null when not a real date.
+function parseDob(text) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(text || "");
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  const year = Number(m[3]);
+  const born = new Date(year, month - 1, day);
+  if (born.getFullYear() !== year || born.getMonth() !== month - 1 || born.getDate() !== day) return null;
+  const today = new Date();
+  if (year < 1900 || born > today) return null;
+  const age = today.getFullYear() - year - ((today.getMonth() + 1 < month || (today.getMonth() + 1 === month && today.getDate() < day)) ? 1 : 0);
+  return { day, month, year, age };
+}
+
+function OptionCards({ name, options, value, onChange }) {
+  return (
+    <div className="sq-options" role="radiogroup">
+      {options.map((o) => (
+        <label key={o.value} className={`sq-option${value === o.value ? " selected" : ""}`}>
+          <input type="radio" name={name} value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} />
+          <span>{o.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
 
 function QuestionField({ q, value, onChange }) {
   const id = `q-${q.id}`;
-  const required = <span style={{ color: "#c00" }}>*</span>;
+  const title = <h2 className="sq-title"><label htmlFor={id}>{q.text}</label></h2>;
   if (q.type === "text") {
     return (
-      <div style={{ margin: "20px 0", textAlign: "left" }}>
-        <label htmlFor={id} style={fieldLabel}>{q.text} {required}</label>
-        <input id={id} type="text" inputMode={/\[0-9\]/.test(q.pattern || "") ? "numeric" : "text"}
-          placeholder={q.placeholder || ""} value={value || ""} onChange={(e) => onChange(e.target.value)} style={fieldInput} />
-      </div>
+      <>
+        {title}
+        {q.placeholder && <p className="sq-sub">{q.placeholder}</p>}
+        <input id={id} type="text" className="sq-input" autoFocus inputMode={/\[0-9\]/.test(q.pattern || "") ? "numeric" : "text"}
+          value={value || ""} onChange={(e) => onChange(e.target.value)} />
+      </>
     );
   }
   if (q.type === "multi") {
@@ -42,39 +91,42 @@ function QuestionField({ q, value, onChange }) {
     const none = chosen.includes("none");
     const toggle = (v) => onChange(chosen.includes(v) ? chosen.filter((x) => x !== v) : [...chosen.filter((x) => x !== "none"), v]);
     return (
-      <div style={{ margin: "20px 0", textAlign: "left" }}>
-        <span style={fieldLabel}>{q.text} {required}</span>
-        {q.options.map((o) => (
-          <label key={o.value} style={fieldChip}>
-            <input type="checkbox" checked={chosen.includes(o.value)} onChange={() => toggle(o.value)} />
-            {o.label}
-          </label>
-        ))}
-        {q.noneLabel && (
-          <label style={fieldChip}>
-            <input type="checkbox" checked={none} onChange={() => onChange(none ? [] : ["none"])} />
-            {q.noneLabel}
-          </label>
-        )}
-      </div>
+      <>
+        <h2 className="sq-title">{q.text}</h2>
+        <p className="sq-sub">Select all that apply</p>
+        <div className="sq-options">
+          {q.options.map((o) => (
+            <label key={o.value} className={`sq-option${chosen.includes(o.value) ? " selected" : ""}`}>
+              <input type="checkbox" checked={chosen.includes(o.value)} onChange={() => toggle(o.value)} />
+              <span>{o.label}</span>
+            </label>
+          ))}
+          {q.noneLabel && (
+            <label className={`sq-option${none ? " selected" : ""}`}>
+              <input type="checkbox" checked={none} onChange={() => onChange(none ? [] : ["none"])} />
+              <span>{q.noneLabel}</span>
+            </label>
+          )}
+        </div>
+      </>
     );
   }
   if (q.type === "children") {
     const ages = Array.isArray(value) ? value : null;
     const setCount = (n) => onChange(n === "" ? undefined : Array.from({ length: Number(n) }, (_, i) => (ages && ages[i] !== undefined ? ages[i] : "")));
     return (
-      <div style={{ margin: "20px 0", textAlign: "left" }}>
-        <label htmlFor={id} style={fieldLabel}>{q.text} {required}</label>
-        <select id={id} value={ages ? String(ages.length) : ""} onChange={(e) => setCount(e.target.value)} style={fieldInput}>
+      <>
+        {title}
+        <select id={id} className="sq-input" value={ages ? String(ages.length) : ""} onChange={(e) => setCount(e.target.value)}>
           <option value="">Select…</option>
           {Array.from({ length: (q.max || 6) + 1 }, (_, n) => (
             <option key={n} value={n}>{n === 0 ? "None" : n}</option>
           ))}
         </select>
         {(ages || []).map((age, i) => (
-          <div key={i} style={{ marginTop: "10px" }}>
-            <label htmlFor={`${id}-${i}`} style={{ ...fieldLabel, fontWeight: "400" }}>{q.ageText || "Age of child"} {i + 1}</label>
-            <select id={`${id}-${i}`} value={age} style={fieldInput}
+          <div key={i} style={{ marginTop: "12px" }}>
+            <label htmlFor={`${id}-${i}`} className="sq-sub" style={{ display: "block", marginBottom: "6px" }}>{q.ageText || "Age of child"} {i + 1}</label>
+            <select id={`${id}-${i}`} className="sq-input" value={age}
               onChange={(e) => onChange(ages.map((a, j) => (j === i ? e.target.value : a)))}>
               <option value="">Select…</option>
               {Array.from({ length: 18 }, (_, a) => (
@@ -83,19 +135,135 @@ function QuestionField({ q, value, onChange }) {
             </select>
           </div>
         ))}
-      </div>
+      </>
+    );
+  }
+  // select: answer cards when the list is short, a dropdown when it is long
+  if (q.options.length <= 8) {
+    return (
+      <>
+        <h2 className="sq-title">{q.text}</h2>
+        <p className="sq-sub">Select only one</p>
+        <OptionCards name={id} options={q.options} value={value || ""} onChange={onChange} />
+      </>
     );
   }
   return (
-    <div style={{ margin: "20px 0", textAlign: "left" }}>
-      <label htmlFor={id} style={fieldLabel}>{q.text} {required}</label>
-      <select id={id} value={value || ""} onChange={(e) => onChange(e.target.value)} style={fieldInput}>
+    <>
+      {title}
+      <select id={id} className="sq-input" value={value || ""} onChange={(e) => onChange(e.target.value)}>
         <option value="">Select…</option>
         {q.options.map((o) => (
           <option key={o.value} value={o.value}>{o.label}</option>
         ))}
       </select>
-    </div>
+    </>
+  );
+}
+
+// India city list (server: backend/data/india_cities.json): every spelling -> list entry.
+const placeKey = (s) => {
+  const v = String(s || "").toLowerCase().replace(/[^a-z]/g, "");
+  return v.replace(/(city|district|urban)$/, "") || v;
+};
+function findIndiaCity(list, name) {
+  const k = placeKey(name);
+  if (!k || !list) return null;
+  return list.cities.find((c) => [c.name, ...(c.aliases || [])].some((a) => placeKey(a) === k)) || null;
+}
+
+// India: pick the city from the list (metro / tier 1 / tier 2), or "Other" + state + town.
+// The IP's city is only pre-selected when it is on the list; the respondent confirms.
+function IndiaCityStep({ list, detected, value, onChange }) {
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    if (!value.city && detected) onChange({ ...value, city: detected.name });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const q = placeKey(search);
+  const match = (c) => !q || [c.label, c.name, ...(c.aliases || [])].some((a) => placeKey(a).includes(q));
+  const pick = (city) => onChange({ city, state: "", town: "" });
+  const isOther = value.city === list.other.value;
+  return (
+    <>
+      <h2 className="sq-title">Which city do you live in?</h2>
+      <p className="sq-sub">Suburbs count as their city, e.g. Noida and Gurugram are Delhi NCR.</p>
+      <input type="search" className="sq-input" placeholder="Search your city" value={search}
+        aria-label="Search your city" onChange={(e) => setSearch(e.target.value)} />
+      <div className="sq-citylist" role="radiogroup" aria-label="City">
+        {list.tiers.map((t) => {
+          const cities = list.cities.filter((c) => c.tier === t.id && match(c));
+          if (!cities.length) return null;
+          return (
+            <div key={t.id}>
+              <p className="sq-group">{t.label}</p>
+              {cities.map((c) => (
+                <label key={c.name} className={`sq-option sq-option-sm${value.city === c.name ? " selected" : ""}`}>
+                  <input type="radio" name="india-city" checked={value.city === c.name} onChange={() => pick(c.name)} />
+                  <span>{c.label}</span>
+                </label>
+              ))}
+            </div>
+          );
+        })}
+        <label className={`sq-option sq-option-sm${isOther ? " selected" : ""}`} style={{ marginTop: "10px" }}>
+          <input type="radio" name="india-city" checked={isOther} onChange={() => pick(list.other.value)} />
+          <span>{list.other.label}</span>
+        </label>
+      </div>
+      {isOther && (
+        <div style={{ marginTop: "18px" }}>
+          <p className="sq-label"><label htmlFor="other-state">Which state do you live in?</label></p>
+          <select id="other-state" className="sq-input" value={value.state} onChange={(e) => onChange({ ...value, state: e.target.value })}>
+            <option value="">Select…</option>
+            {list.states.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+          <p className="sq-label" style={{ marginTop: "14px" }}><label htmlFor="other-town">Name of your town or village (optional)</label></p>
+          <input id="other-town" type="text" className="sq-input" maxLength={80} value={value.town}
+            onChange={(e) => onChange({ ...value, town: e.target.value })} />
+        </div>
+      )}
+    </>
+  );
+}
+
+// Step 4 / 5: "Are you currently living in <place from IP>?"; on No (or when the
+// IP gave no place) the respondent picks it from the surveys' list or types it.
+function PlaceStep({ kind, detected, serverQ, answer, onChange }) {
+  const word = kind === "state" ? "state" : "city";
+  const askConfirm = Boolean(detected);
+  const showPick = !askConfirm || answer.confirm === "no";
+  return (
+    <>
+      {askConfirm && (
+        <>
+          <h2 className="sq-title">Are you currently living in {detected}?</h2>
+          <p className="sq-sub">Select only one</p>
+          <OptionCards
+            name={`confirm-${kind}`}
+            options={[{ value: "yes", label: `Yes, I live in ${detected}.` }, { value: "no", label: `No (let me enter my ${word})` }]}
+            value={answer.confirm}
+            onChange={(v) => onChange({ ...answer, confirm: v })}
+          />
+        </>
+      )}
+      {showPick && (
+        <div style={{ marginTop: askConfirm ? "20px" : 0 }}>
+          {askConfirm
+            ? <p className="sq-label"><label htmlFor={`pick-${kind}`}>Which {word} do you live in?</label></p>
+            : <h2 className="sq-title"><label htmlFor={`pick-${kind}`}>Which {word} do you live in?</label></h2>}
+          {serverQ?.options?.length ? (
+            <select id={`pick-${kind}`} className="sq-input" value={answer.value} onChange={(e) => onChange({ ...answer, value: e.target.value })}>
+              <option value="">Select…</option>
+              {serverQ.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          ) : (
+            <input id={`pick-${kind}`} type="text" className="sq-input" maxLength={80} placeholder={`Your ${word}`}
+              value={answer.value} onChange={(e) => onChange({ ...answer, value: e.target.value })} />
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -369,36 +537,50 @@ export default function TrafficFlowParser() {
   const [fullUrl, setFullUrl] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [birthdayDay, setBirthdayDay] = useState("");
-  const [birthdayMonth, setBirthdayMonth] = useState("");
-  const [birthdayYear, setBirthdayYear] = useState("");
-  const [gender, setGender] = useState("");
   const [profileError, setProfileError] = useState("");
+  // Pre-screen answers (one question per page)
+  const [countryAns, setCountryAns] = useState("");
+  const [consentAns, setConsentAns] = useState("");
+  const [dob, setDob] = useState("");
+  const [stateAns, setStateAns] = useState({ confirm: "", value: "" });
+  const [cityAns, setCityAns] = useState({ confirm: "", value: "" });
+  // India: city from the list (or Other), the state when the city doesn't settle it, town for Other
+  const [inCity, setInCity] = useState({ city: "", state: "", town: "" });
+  const [postal, setPostal] = useState("");
+  const [email, setEmail] = useState("");
+  const [gender, setGender] = useState("");
+  // Where the visitor's IP is (ipinfo.io, fetched on load): country / state / city
+  const [geo, setGeo] = useState(null);
+  const [geoDone, setGeoDone] = useState(false);
+  // Which page is showing (a step key, see `steps`); ended = pre-screen terminate
+  const [stepKey, setStepKey] = useState(null);
+  const [ended, setEnded] = useState(false);
   // Bot check: question issued by the server; trap is a hidden field only bots fill.
   const [botAnswer, setBotAnswer] = useState("");
   const [botTrap, setBotTrap] = useState("");
   const [securityTerm, setSecurityTerm] = useState(false);
   // Survey routing: questions to ask (per project / country) and, for Paid Ads only, PII + panel consent
   const [landing, setLanding] = useState(null);
-  // DOB + gender only where the project screens on age/gender (server decides; never panel members).
-  const askDobGender = ASK_DOB_GENDER || Boolean(landing?.askProfile);
   // In-app browser offer: "offer" visitors choose Chrome or here; "control" see the normal page.
   const [inAppChoice, setInAppChoice] = useState(null);
   const inAppLoggedRef = useRef(false);
   const [answers, setAnswers] = useState({});
-  const [pii, setPii] = useState({ firstName: "", lastName: "", email: "", phone: "", verifyConsent: false, panelConsent: false });
+  const [pii, setPii] = useState({ firstName: "", lastName: "", phone: "", verifyConsent: false, panelConsent: false });
   // NOTE: retryCount removed - CPX forbids retries (each API call binds identity)
   const currentTransIdRef = useRef(null);
-  
+  // Ad clicks can't carry a per-person rid in the ad URL: minted once per visit,
+  // so a pre-screen terminate and the survey entry share it.
+  const adRidRef = useRef(null);
+
   // Pre-fetched IP data (captured on page load for zero-delay allocation)
   const prefetchedIpRef = useRef(null);
-  
+
   // ============================================
   // DEBUG DIAGNOSTICS - IP and Fingerprint tracking
   // ============================================
   const [diagnosticData, setDiagnosticData] = useState(null);
   const showDebug = new URLSearchParams(window.location.search).get('debug') === 'true';
-  
+
   // ============================================
   // TASK 8: Frontend Click Safety - Debounce Protection
   // ============================================
@@ -420,14 +602,14 @@ export default function TrafficFlowParser() {
     publicFetch(`/api/routing/landing${window.location.search}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((cfg) => {
-        if (!cfg) return;
+        if (!cfg) { setLanding({}); return; }
         setLanding(cfg);
         if (cfg.inAppArm && !inAppLoggedRef.current) {
           inAppLoggedRef.current = true;
           sendInAppEvent("landing", cfg.inAppArm, parsedParams);
         }
       })
-      .catch(() => {}); // no config = today's form (DOB + gender only)
+      .catch(() => setLanding({})); // no config: the pre-screen questions only
 
     // Ad pixels (page visit): the backend decides which -- the visit's own ad platform,
     // plus every platform for other takesurvey traffic (owner, 2026-11-30; switchable
@@ -448,8 +630,9 @@ export default function TrafficFlowParser() {
         ]);
         if (ipData.ip) {
           prefetchedIpRef.current = ipData;
+          setGeo({ country: ipData.ipCountry || "", region: ipData.ipRegion || "", city: ipData.ipCity || "" });
           console.log(`✅ IP prefetched and cached: ${ipData.ip} (source: ${ipData.source})`);
-          
+
           setDiagnosticData({
             ip: ipData.ip,
             ipSource: ipData.source,
@@ -459,27 +642,80 @@ export default function TrafficFlowParser() {
             userAgent: navigator.userAgent,
             countryCode: parsedParams.cc || 'not_provided'
           });
-          
-          console.log('📊 CPX DIAGNOSTIC DATA:', {
-            ip: ipData.ip,
-            ipSource: ipData.source,
-            fingerprint: fingerprint.hash,
-            countryCode: parsedParams.cc,
-            components: fingerprint.components
-          });
         }
       } catch (err) {
         console.warn('⚠️ Prefetch on load failed:', err.message);
+      } finally {
+        setGeoDone(true);
       }
     };
     prefetchAll();
   }, []);
 
-  // NOTE: triggerSurveySync removed - CPX forbids sync/retry flows
-  // Each CPX API call binds identity. Retry = new identity = violation.
+  // Country shown in question 1: Cloudflare's IP country (server), else ipinfo, else the link's cc.
+  const countryCode = normalizeCountryCode(landing?.country || geo?.country || urlParams.cc);
+  const knownProfile = Boolean(landing?.knownProfile);
+  const serverQuestions = (landing?.questions || []).filter((q) => knownProfile || !PLACE_QUESTION_IDS.has(q.id));
+  const serverPlaceQ = (id) => (landing?.questions || []).find((q) => q.id === id);
 
-  // NOTE: Polling removed - user is redirected to survey page entirely
-  // Survey completion is tracked via CPX callbacks to our backend
+  // India (list from the server): city first, then the state only when the city
+  // doesn't settle it (Delhi NCR and Chandigarh span states; Other asks it on the city page).
+  const indiaList = !knownProfile && countryCode === "IN" ? landing?.indiaCities : null;
+  const inEntry = indiaList ? indiaList.cities.find((c) => c.name === inCity.city) : null;
+  const inNeedsState = Boolean(inEntry && inEntry.states.length > 1);
+  const prescreen = indiaList
+    ? PRESCREEN_STEPS.flatMap((s) => (s === "state" ? [] : s === "city" ? ["city", ...(inNeedsState ? ["in_state"] : [])] : [s]))
+    : PRESCREEN_STEPS;
+
+  const steps = [
+    // Email is personal data: asked of ad-network (Paid Ads) traffic only (owner, 2026-12-06).
+    ...(knownProfile ? [] : prescreen.filter((s) => (s !== "country" || countryCode) && (s !== "email" || landing?.pii?.required))),
+    ...serverQuestions.map((q) => `q:${q.id}`),
+    ...(landing?.pii?.required ? ["details"] : []),
+    ...(landing?.botCheck ? ["security"] : []),
+  ];
+  const ready = landing !== null && (knownProfile || Boolean(countryCode) || geoDone);
+  const current = steps.includes(stepKey) ? stepKey : steps[0];
+  const stepIndex = steps.indexOf(current);
+  const isLast = stepIndex === steps.length - 1;
+
+  const stateValue = indiaList
+    ? (inEntry && inEntry.states.length === 1 ? inEntry.states[0] : inCity.state)
+    : (stateAns.confirm === "yes" && geo?.region ? geo.region : stateAns.value.trim());
+  const cityValue = indiaList ? inCity.city : (cityAns.confirm === "yes" && geo?.city ? geo.city : cityAns.value.trim());
+  const townValue = indiaList && inCity.city === indiaList.other.value ? inCity.town.trim() : "";
+  const postalOk = countryCode === "IN" ? /^[1-9][0-9]{5}$/.test(postal.trim()) : /^[A-Za-z0-9 -]{3,10}$/.test(postal.trim());
+
+  const respondentId = () => {
+    if (urlParams.rid) return urlParams.rid;
+    const isAdClick = Boolean(urlParams.fbclid || urlParams.gclid || urlParams.ttclid || urlParams.utm_source);
+    if (!isAdClick) return "";
+    adRidRef.current = adRidRef.current || `ad-${generateTransId()}`;
+    return adRidRef.current;
+  };
+
+  // Pre-screen terminate (not in the country, no consent, under 18): recorded by
+  // the server, then on to the vendor's terminate redirect.
+  const endPrescreen = async (reason) => {
+    setEnded(true);
+    try {
+      const response = await publicFetch(`/api/store`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: fullUrl,
+          params: { ...urlParams, cc: countryCode, rid: respondentId() },
+          prescreenTerm: reason,
+          sfwVisitorId: getSfwVisitorId(),
+          userAgent: navigator.userAgent,
+        }),
+      });
+      const result = response.ok ? await response.json() : null;
+      if (result?.redirect_url) setTimeout(() => { window.location.href = result.redirect_url; }, 1500);
+    } catch (err) {
+      console.warn("Pre-screen terminate could not be recorded:", err.message);
+    }
+  };
 
   const handleStore = useCallback(async () => {
     // ============================================
@@ -488,80 +724,32 @@ export default function TrafficFlowParser() {
     // Block rapid clicks to prevent multiple API calls (CPX binds identity per call)
     const now = Date.now();
     const timeSinceLastClick = now - lastClickTimeRef.current;
-    
+
     if (isClickProcessingRef.current) {
       console.log('🚫 Click blocked: Another request is already processing');
       return;
     }
-    
+
     if (timeSinceLastClick < CLICK_DEBOUNCE_MS) {
       console.log(`🚫 Click blocked: Debounce active (${timeSinceLastClick}ms since last click, need ${CLICK_DEBOUNCE_MS}ms)`);
       return;
     }
-    
+
     // Mark as processing and record click time
     isClickProcessingRef.current = true;
     lastClickTimeRef.current = now;
-    
+
     // Check for required traffic parameters
     const vid = urlParams.vid;
     const ccFromUrl = normalizeCountryCode(urlParams.cc);
-    // Ad clicks (Meta/Google/TikTok) can't carry a per-person rid in the ad URL — mint one here.
-    const isAdClick = Boolean(urlParams.fbclid || urlParams.gclid || urlParams.ttclid || urlParams.utm_source);
-    const rid = urlParams.rid || (isAdClick ? `ad-${generateTransId()}` : "");
+    const rid = respondentId();
 
     if (!vid || !rid) {
       isClickProcessingRef.current = false;  // Reset on validation failure
       alert("Missing required parameters: vid (vendor ID), rid (respondent ID)\nExample: ?vid=[%VID%]&cc=[%CC%]&panel=[%PANEL%]&rid=[%RID%]");
       return;
     }
-
-    // Validate profiling data (only when the project screens on age/gender).
-    if (askDobGender && (!birthdayDay || !birthdayMonth || !birthdayYear)) {
-      isClickProcessingRef.current = false;
-      setProfileError("Please enter your complete date of birth");
-      return;
-    }
-    if (askDobGender && !gender) {
-      isClickProcessingRef.current = false;
-      setProfileError("Please select your gender");
-      return;
-    }
-    if (landing?.botCheck && !botAnswer) {
-      isClickProcessingRef.current = false;
-      setProfileError("Please answer the quick question");
-      return;
-    }
-    const unanswered = (landing?.questions || []).find((q) => !isAnswered(q, answers[q.id]));
-    if (unanswered) {
-      isClickProcessingRef.current = false;
-      setProfileError(unanswered.type === "text" && answers[unanswered.id]
-        ? `Please check: ${unanswered.text}`
-        : `Please answer: ${unanswered.text}`);
-      return;
-    }
-    if (landing?.pii?.required) {
-      if (!pii.firstName.trim() || !pii.lastName.trim()) {
-        isClickProcessingRef.current = false;
-        setProfileError("Please enter your first and last name");
-        return;
-      }
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(pii.email.trim())) {
-        isClickProcessingRef.current = false;
-        setProfileError("Please enter a valid email address");
-        return;
-      }
-      if (!/^\+?[0-9 ()-]{7,20}$/.test(pii.phone.trim())) {
-        isClickProcessingRef.current = false;
-        setProfileError("Please enter a valid phone number");
-        return;
-      }
-      if (!pii.verifyConsent) {
-        isClickProcessingRef.current = false;
-        setProfileError("Please agree to the use of your details for verification to continue");
-        return;
-      }
-    }
+    // Every page was checked as it was answered.
     setProfileError("");
 
     setLoading(true);
@@ -590,19 +778,8 @@ export default function TrafficFlowParser() {
         if (!ipResult || !ipResult.ip) {
           throw new Error("Failed to obtain client IP address. Please check your internet connection.");
         }
-      } else {
-        console.log(`✅ Using FRESH IP: ${ipResult.ip} (source: ${ipResult.source})`);
-
-        // Compare with prefetched IP to detect rotation
-        if (prefetchedIpRef.current && prefetchedIpRef.current.ip) {
-          const prefetchedIp = prefetchedIpRef.current.ip;
-          if (prefetchedIp !== ipResult.ip) {
-            console.warn(`⚠️ IP ROTATION DETECTED: Prefetch=${prefetchedIp}, Fresh=${ipResult.ip}`);
-            console.warn(`   This is common on mobile networks and would cause CPX screenout if we used prefetch!`);
-          } else {
-            console.log(`✅ IP consistent: ${ipResult.ip} (no rotation since page load)`);
-          }
-        }
+      } else if (prefetchedIpRef.current?.ip && prefetchedIpRef.current.ip !== ipResult.ip) {
+        console.warn(`⚠️ IP ROTATION DETECTED: Prefetch=${prefetchedIpRef.current.ip}, Fresh=${ipResult.ip}`);
       }
 
       const effectiveCountryCode = normalizeCountryCode(
@@ -615,19 +792,23 @@ export default function TrafficFlowParser() {
         return;
       }
 
-      console.log(`🔐 Device fingerprint: ${fingerprint?.hash?.substring(0, 20)}...`);
-
       // Generate unique transaction ID for this survey attempt
       const transId = generateTransId();
       currentTransIdRef.current = transId;
-      console.log(`🆔 Generated trans_id: ${transId}`);
-
-      // NOTE: Removed preRegisterTransaction call to reduce latency
-      // Transaction tracking is now handled by the backend
 
       // Add timeout controller for better error handling
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(new DOMException("Request timed out after 60 seconds", "AbortError")), 60000); // 60 second timeout
+
+      // Pre-screen answers (not asked of panel members: their profile has them)
+      const born = knownProfile ? null : parseDob(dob);
+      const placeAnswers = knownProfile ? {} : {
+        ...(stateValue ? { p_state: stateValue } : {}),
+        ...(cityValue ? { p_city: cityValue } : {}),
+        ...(postal.trim() ? { p_zip: postal.trim() } : {}),
+        ...(townValue ? { p_town: townValue } : {}),
+      };
+      const enteredEmail = landing?.pii?.required ? email.trim() : "";
 
       const response = await publicFetch(`/api/store`, {
         method: "POST",
@@ -644,13 +825,14 @@ export default function TrafficFlowParser() {
           // Meta Pixel cookies (if the pixel has set them on our domain)
           fbp: readCookie("_fbp"),
           fbc: readCookie("_fbc"),
-          // Survey routing: qualification answers; PII only for Paid Ads traffic
-          qualification: answers,
-          ...(landing?.pii?.required ? { pii: { ...pii, email: pii.email.trim(), phone: pii.phone.trim() } } : {}),
+          // Survey routing: qualification answers (+ state / city / postal code); PII only for Paid Ads traffic
+          qualification: { ...answers, ...placeAnswers },
+          ...(landing?.pii?.required ? { pii: { ...pii, email: enteredEmail, phone: pii.phone.trim() } } : {}),
           // SFW quality score inputs
           sfwVisitorId: getSfwVisitorId(),
           botSignals: getBotSignals(),
-          email: extractEmailFromParams(urlParams),
+          // PII from ad-network traffic only: no email for anyone else, not even from the link
+          ...(landing?.pii?.required ? { email: enteredEmail || extractEmailFromParams(urlParams) } : {}),
           userAgent: navigator.userAgent,
           // IP data from server-side prefetch (fast) or fallback
           clientIp: ipResult.ip || null,
@@ -664,13 +846,14 @@ export default function TrafficFlowParser() {
           fingerprintSource: "client",
           trans_id: transId,
           // CPX User Profiling Parameters (CRITICAL for demographic survey matching);
-          // asked only when the project screens on age/gender; panel members' come from their profile.
-          ...(!askDobGender ? {} : {
-            birthday_day: parseInt(birthdayDay, 10),
-            birthday_month: parseInt(birthdayMonth, 10),
-            birthday_year: parseInt(birthdayYear, 10),
+          // panel members' come from their profile on the server.
+          ...(born ? {
+            birthday_day: born.day,
+            birthday_month: born.month,
+            birthday_year: born.year,
             gender: gender,
-          }),
+            zip_code: postal.trim(),
+          } : {}),
           botCheck: { token: landing?.botCheck?.token || "", answer: botAnswer, trap: botTrap },
           inAppArm: landing?.inAppArm || undefined,
         }),
@@ -685,6 +868,7 @@ export default function TrafficFlowParser() {
           // question instead of ending the visit (a second wrong answer ends it).
           setLanding((prev) => ({ ...(prev || {}), botCheck: result.botCheck }));
           setBotAnswer("");
+          setStepKey("security");
           setProfileError(result.retry_reason === "wrong_answer"
             ? "That answer wasn't right. Please answer this question to continue."
             : "Please answer this question to continue.");
@@ -700,13 +884,9 @@ export default function TrafficFlowParser() {
           return;
         }
         const objectId = result.id;
-        const recordType = result.type || "unknown";
         let entryLink = result.entry_link;
         const allocationSuccess = result.allocation_success;
         const allocationError = result.allocation_error;
-        const debugInfo = result.debug_info;
-
-        console.log(`✅ Traffic record created: ${objectId} (type: ${recordType})`);
 
         // Push survey allocation event to dataLayer for analytics
         try {
@@ -724,29 +904,15 @@ export default function TrafficFlowParser() {
         // Check if survey was allocated successfully
         if (allocationSuccess && entryLink) {
           // CRITICAL: Do NOT modify the CPX href. Use server-side HTTP redirect.
-          console.log(`✅ Survey allocated successfully, redirecting via HTTP: ${entryLink}`);
-
-          // Pure HTTP redirect handled by backend (no JS redirect to CPX)
           window.location.href = buildApiUrl(`/cpx/redirect?id=${objectId}`);
         } else {
-          // ===============================================================
           // NO SURVEYS AVAILABLE — redirect to vendor terminate URL
-          // ===============================================================
           const terminateUrl = result.redirect_url;
           if (terminateUrl) {
-            console.log(`🔀 No surveys available, redirecting to vendor terminate: ${terminateUrl}`);
             window.location.href = terminateUrl;
             return;
           }
-          
-          // Fallback: show error if no redirect URL provided
-          if (allocationError) {
-            console.log(`ℹ️ No surveys available: ${allocationError}`);
-          }
-          if (debugInfo) {
-            console.log(`🔍 Debug info:`, debugInfo);
-          }
-          
+
           let errorMsg;
           if (allocationError && allocationError.includes("only available for participants")) {
             errorMsg = allocationError;
@@ -778,7 +944,8 @@ export default function TrafficFlowParser() {
       setLoading(false);
       isClickProcessingRef.current = false;  // TASK 8: Reset click guard on error
     }
-  }, [urlParams, fullUrl, birthdayDay, birthdayMonth, birthdayYear, gender, landing, answers, pii, botAnswer, botTrap]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlParams, fullUrl, landing, answers, pii, botAnswer, botTrap, dob, gender, email, postal, stateValue, cityValue, townValue, knownProfile]);
 
   // A panel member back from our own projects (after=projects) goes straight on to
   // CPX / Cint: nothing to ask them, so don't make them press Proceed again.
@@ -790,29 +957,195 @@ export default function TrafficFlowParser() {
     handleStore();
   }, [landing, urlParams, handleStore]);
 
-  // Auto-trigger removed - user must click the "Next" button manually
-  // This was causing the system to automatically click the button
-  // useEffect(() => {
-  //   if (hasAutoTriggered.current) return;
-  //   if (urlParams.vid && urlParams.cc && urlParams.rid && fullUrl) {
-  //     hasAutoTriggered.current = true;
-  //     handleStore();
-  //   }
-  // }, [urlParams, fullUrl, handleStore]);
+  // Is the current page answered? Returns an error message, or "" when it is.
+  const pageProblem = () => {
+    switch (current) {
+      case "country": return countryAns ? "" : "Please select an answer";
+      case "consent": return consentAns ? "" : "Please select an answer";
+      case "dob": return parseDob(dob) ? "" : "Please enter your date of birth as DD/MM/YYYY";
+      case "state": return stateValue ? "" : (geo?.region && !stateAns.confirm ? "Please select an answer" : "Please enter your state");
+      case "city":
+        if (indiaList) {
+          if (!inCity.city) return "Please select your city";
+          return inCity.city === indiaList.other.value && !inCity.state ? "Please select your state" : "";
+        }
+        return cityValue ? "" : (geo?.city && !cityAns.confirm ? "Please select an answer" : "Please enter your city");
+      case "in_state": return inCity.state ? "" : "Please select your state";
+      case "postal": return postalOk ? "" : (countryCode === "IN" ? "Please enter your 6-digit postal code" : "Please enter a valid postal code");
+      case "email": return EMAIL_RE.test(email.trim()) ? "" : "Please enter a valid email address";
+      case "gender": return gender ? "" : "Please select your gender";
+      case "details":
+        if (!pii.firstName.trim() || !pii.lastName.trim()) return "Please enter your first and last name";
+        if (!/^\+?[0-9 ()-]{7,20}$/.test(pii.phone.trim())) return "Please enter a valid phone number";
+        if (!pii.verifyConsent) return "Please agree to the use of your details for verification to continue";
+        return "";
+      case "security": return botAnswer ? "" : "Please answer the question";
+      default: {
+        const q = serverQuestions.find((x) => `q:${x.id}` === current);
+        if (!q || isAnswered(q, answers[q.id])) return "";
+        return q.type === "text" && answers[q.id] ? `Please check: ${q.text}` : "Please answer the question";
+      }
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e?.preventDefault();
+    if (loading || ended || securityTerm) return;
+    const problem = pageProblem();
+    if (problem) { setProfileError(problem); return; }
+    setProfileError("");
+    if (current === "country" && countryAns === "no") return endPrescreen("country");
+    if (current === "consent" && consentAns === "no") return endPrescreen("consent");
+    if (current === "dob" && parseDob(dob).age < 18) return endPrescreen("underage");
+    if (isLast || !current) { handleStore(); return; }
+    setStepKey(steps[stepIndex + 1]);
+    window.scrollTo(0, 0);
+  };
+
+  const goBack = () => {
+    if (stepIndex > 0 && !loading) {
+      setProfileError("");
+      setStepKey(steps[stepIndex - 1]);
+    }
+  };
+
+  const clearError = () => { if (profileError) setProfileError(""); };
+
+  const renderStep = () => {
+    switch (current) {
+      case "country":
+        return (
+          <>
+            <h2 className="sq-title">Are you currently living in {countryName(countryCode)}?</h2>
+            <p className="sq-sub">Select only one</p>
+            <OptionCards name="country" value={countryAns} onChange={(v) => { setCountryAns(v); clearError(); }}
+              options={[{ value: "yes", label: `Yes, I am from ${countryName(countryCode)}.` }, { value: "no", label: "No, I live in another country" }]} />
+          </>
+        );
+      case "consent":
+        return (
+          <>
+            <h2 className="sq-title">We collect some data to make your survey experience better. Your information is always anonymous.</h2>
+            <h3 className="sq-title sq-title-2">Ready to start the survey?</h3>
+            {(landing?.privacyUrl || landing?.pii?.policyUrl) && (
+              <p className="sq-sub"><a href={landing.privacyUrl || landing.pii.policyUrl} target="_blank" rel="noopener noreferrer">Click here to see our full privacy policy</a></p>
+            )}
+            <OptionCards name="consent" value={consentAns} onChange={(v) => { setConsentAns(v); clearError(); }}
+              options={[{ value: "yes", label: "Agree and let's start the survey!" }, { value: "no", label: "No, thanks" }]} />
+          </>
+        );
+      case "dob":
+        return (
+          <>
+            <h2 className="sq-title"><label htmlFor="dob">What is your date of birth?</label></h2>
+            <p className="sq-sub">DD/MM/YYYY, e.g. 25/08/1990</p>
+            <input id="dob" className="sq-input" type="text" inputMode="numeric" autoComplete="bday" autoFocus
+              placeholder="DD/MM/YYYY" maxLength={10} value={dob}
+              onChange={(e) => { setDob(formatDob(e.target.value)); clearError(); }} />
+          </>
+        );
+      case "state":
+        return <PlaceStep kind="state" detected={geo?.region} serverQ={serverPlaceQ("p_state")} answer={stateAns}
+          onChange={(a) => { setStateAns(a); clearError(); }} />;
+      case "city":
+        if (indiaList) {
+          return <IndiaCityStep list={indiaList} detected={findIndiaCity(indiaList, geo?.city)} value={inCity}
+            onChange={(v) => { setInCity(v); clearError(); }} />;
+        }
+        return <PlaceStep kind="city" detected={geo?.city} serverQ={serverPlaceQ("p_city")} answer={cityAns}
+          onChange={(a) => { setCityAns(a); clearError(); }} />;
+      case "in_state":
+        return (
+          <>
+            <h2 className="sq-title">Which state do you live in?</h2>
+            <p className="sq-sub">{inEntry?.label}</p>
+            <OptionCards name="in-state" value={inCity.state} onChange={(v) => { setInCity((c) => ({ ...c, state: v })); clearError(); }}
+              options={(inEntry?.states || []).map((st) => ({ value: st, label: st }))} />
+          </>
+        );
+      case "postal":
+        return (
+          <>
+            <h2 className="sq-title"><label htmlFor="postal">What is your postal code?</label></h2>
+            <p className="sq-sub">{countryCode === "IN" ? "Example: 123456" : "Example: SW1A 1AA"}</p>
+            <input id="postal" className="sq-input" type="text" autoComplete="postal-code" autoFocus maxLength={10}
+              inputMode={countryCode === "IN" ? "numeric" : "text"} value={postal}
+              onChange={(e) => { setPostal(e.target.value); clearError(); }} />
+          </>
+        );
+      case "email":
+        return (
+          <>
+            <h2 className="sq-title"><label htmlFor="email">What is your email address?</label></h2>
+            <p className="sq-sub">name@mail.com</p>
+            <input id="email" className="sq-input" type="email" autoComplete="email" autoFocus value={email}
+              onChange={(e) => { setEmail(e.target.value); clearError(); }} />
+          </>
+        );
+      case "gender":
+        return (
+          <>
+            <h2 className="sq-title">What is your gender?</h2>
+            <p className="sq-sub">Select only one</p>
+            <OptionCards name="gender" value={gender} onChange={(v) => { setGender(v); clearError(); }}
+              options={[{ value: "m", label: "Male" }, { value: "f", label: "Female" }]} />
+          </>
+        );
+      case "details":
+        return (
+          <>
+            <h2 className="sq-title">A few more details</h2>
+            <p className="sq-sub">Used only to verify your responses.</p>
+            <div className="sq-grid">
+              {[
+                { key: "firstName", label: "First name", type: "text", auto: "given-name" },
+                { key: "lastName", label: "Last name", type: "text", auto: "family-name" },
+                { key: "phone", label: "Phone", type: "tel", auto: "tel" },
+              ].map((f) => (
+                <input key={f.key} type={f.type} autoComplete={f.auto} aria-label={f.label} placeholder={f.label}
+                  className="sq-input" value={pii[f.key]}
+                  onChange={(e) => { setPii((prev) => ({ ...prev, [f.key]: e.target.value })); clearError(); }} />
+              ))}
+            </div>
+            {[
+              { key: "verifyConsent", text: landing.pii.verifyText, required: true },
+              { key: "panelConsent", text: landing.pii.panelText, required: false },
+            ].map((c) => (
+              <label key={c.key} className="sq-check">
+                <input type="checkbox" checked={pii[c.key]}
+                  onChange={(e) => { setPii((prev) => ({ ...prev, [c.key]: e.target.checked })); clearError(); }} />
+                <span>{c.text}{c.required && <span style={{ color: "#c00" }}> *</span>}</span>
+              </label>
+            ))}
+          </>
+        );
+      case "security":
+        return (
+          <>
+            <p className="sq-badge"><span aria-hidden="true">🛡️</span> Security check</p>
+            <h2 className="sq-title">{landing.botCheck.text}</h2>
+            <p className="sq-sub">
+              {landing.botCheck.attempt > 0 ? "Please answer carefully. Another wrong answer ends this survey." : "Please answer carefully."}
+            </p>
+            <OptionCards name="botcheck" value={botAnswer} onChange={(v) => { setBotAnswer(v); clearError(); }}
+              options={landing.botCheck.options.map((o) => ({ value: o, label: o }))} />
+          </>
+        );
+      default: {
+        const q = serverQuestions.find((x) => `q:${x.id}` === current);
+        if (!q) return null;
+        return (
+          <QuestionField q={q} value={answers[q.id]}
+            onChange={(value) => { setAnswers((prev) => ({ ...prev, [q.id]: value })); clearError(); }} />
+        );
+      }
+    }
+  };
 
   return (
     <div className="survey-container">
       <div className="survey-card">
         <img src="/SF.png" alt="SurveyFieldwork Logo" className="survey-logo" />
-        <h1 className="survey-title">
-          Thank You for Agreeing To Participate In Our Survey
-        </h1>
-        <p className="survey-text">
-          Your opinions are important to us. Kindly provide honest and thoughtful responses for each question in order to make your participation count.
-        </p>
-        <p className="survey-text highlight">
-          Your responses will be kept confidential and will be used in aggregate only.
-        </p>
 
         {landing?.inAppArm === "offer" && !inAppChoice && (
           <div style={{ margin: "16px 0", padding: "16px", borderRadius: "12px", background: "#eff6ff", border: "2px solid #3b82f6", textAlign: "left" }}>
@@ -836,273 +1169,56 @@ export default function TrafficFlowParser() {
           </div>
         )}
 
-        {askDobGender && (
-        <>
-        {/* Date of Birth - mandatory for CPX demographic targeting */}
-        <div style={{ margin: "20px 0", textAlign: "left" }}>
-          <label style={{ display: "block", marginBottom: "8px", fontWeight: "500", color: "#333" }}>
-            Date of Birth <span style={{ color: "#c00" }}>*</span>
-          </label>
-          <div style={{ display: "flex", gap: "10px" }}>
-            <select
-              value={birthdayDay}
-              onChange={(e) => {
-                setBirthdayDay(e.target.value);
-                if (profileError) setProfileError("");
-              }}
-              style={{
-                flex: "1",
-                padding: "12px 16px",
-                fontSize: "16px",
-                border: profileError && !birthdayDay ? "2px solid #c00" : "1px solid #ccc",
-                borderRadius: "8px",
-                outline: "none",
-              }}
-            >
-              <option value="">Day</option>
-              {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                <option key={day} value={day}>{day}</option>
-              ))}
-            </select>
-            <select
-              value={birthdayMonth}
-              onChange={(e) => {
-                setBirthdayMonth(e.target.value);
-                if (profileError) setProfileError("");
-              }}
-              style={{
-                flex: "1",
-                padding: "12px 16px",
-                fontSize: "16px",
-                border: profileError && !birthdayMonth ? "2px solid #c00" : "1px solid #ccc",
-                borderRadius: "8px",
-                outline: "none",
-              }}
-            >
-              <option value="">Month</option>
-              <option value="1">January</option>
-              <option value="2">February</option>
-              <option value="3">March</option>
-              <option value="4">April</option>
-              <option value="5">May</option>
-              <option value="6">June</option>
-              <option value="7">July</option>
-              <option value="8">August</option>
-              <option value="9">September</option>
-              <option value="10">October</option>
-              <option value="11">November</option>
-              <option value="12">December</option>
-            </select>
-            <select
-              value={birthdayYear}
-              onChange={(e) => {
-                setBirthdayYear(e.target.value);
-                if (profileError) setProfileError("");
-              }}
-              style={{
-                flex: "1",
-                padding: "12px 16px",
-                fontSize: "16px",
-                border: profileError && !birthdayYear ? "2px solid #c00" : "1px solid #ccc",
-                borderRadius: "8px",
-                outline: "none",
-              }}
-            >
-              <option value="">Year</option>
-              {Array.from({ length: 81 }, (_, i) => new Date().getFullYear() - 18 - i).map(year => (
-                <option key={year} value={year}>{year}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Gender - mandatory for CPX demographic targeting */}
-        <div style={{ margin: "20px 0", textAlign: "left" }}>
-          <label style={{ display: "block", marginBottom: "8px", fontWeight: "500", color: "#333" }}>
-            Gender <span style={{ color: "#c00" }}>*</span>
-          </label>
-          <div style={{ display: "flex", gap: "20px", marginTop: "10px" }}>
-            <label style={{ display: "flex", alignItems: "center", cursor: "pointer" }}>
-              <input
-                type="radio"
-                name="gender"
-                value="m"
-                checked={gender === "m"}
-                onChange={(e) => {
-                  setGender(e.target.value);
-                  if (profileError) setProfileError("");
-                }}
-                style={{ marginRight: "8px", width: "18px", height: "18px", cursor: "pointer" }}
-              />
-              <span style={{ fontSize: "16px" }}>Male</span>
-            </label>
-            <label style={{ display: "flex", alignItems: "center", cursor: "pointer" }}>
-              <input
-                type="radio"
-                name="gender"
-                value="f"
-                checked={gender === "f"}
-                onChange={(e) => {
-                  setGender(e.target.value);
-                  if (profileError) setProfileError("");
-                }}
-                style={{ marginRight: "8px", width: "18px", height: "18px", cursor: "pointer" }}
-              />
-              <span style={{ fontSize: "16px" }}>Female</span>
-            </label>
-          </div>
-        </div>
-        </>
-        )}
-
-        {/* Security check: a question any person answers instantly (verified on the server).
-            A first wrong answer gets one more question; a second ends the visit (Security Term). */}
-        {securityTerm && (
-          <div role="alert" style={{ margin: "20px 0", padding: "16px", borderRadius: "10px", background: "#fef2f2", border: "2px solid #dc2626", color: "#991b1b", textAlign: "left" }}>
-            <strong>Security check failed.</strong> We couldn't verify this response, so this survey has ended. You will be redirected shortly.
-          </div>
-        )}
-        {landing?.botCheck && !securityTerm && (
-          <div style={{ margin: "20px 0", padding: "16px 18px", textAlign: "left", background: "#fffbeb", border: "2px solid #f59e0b", borderRadius: "12px", boxShadow: "0 4px 14px rgba(245, 158, 11, 0.18)" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-              <span aria-hidden="true" style={{ fontSize: "18px" }}>🛡️</span>
-              <span style={{ fontSize: "12px", fontWeight: 800, letterSpacing: "0.12em", textTransform: "uppercase", color: "#b45309" }}>Security check</span>
-            </div>
-            <p style={{ margin: "0 0 4px", fontSize: "12px", color: "#92400e" }}>
-              {landing.botCheck.attempt > 0
-                ? "Please answer carefully. Another wrong answer ends this survey."
-                : "Please answer carefully."}
-            </p>
-            <label style={{ display: "block", marginBottom: "8px", fontWeight: "700", color: "#1f2937", fontSize: "16px" }}>
-              {landing.botCheck.text} <span style={{ color: "#c00" }}>*</span>
-            </label>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", marginTop: "10px" }}>
-              {landing.botCheck.options.map((opt) => (
-                <label key={opt} style={{ display: "flex", alignItems: "center", cursor: "pointer" }}>
-                  <input
-                    type="radio"
-                    name="botcheck"
-                    value={opt}
-                    checked={botAnswer === opt}
-                    onChange={(e) => { setBotAnswer(e.target.value); if (profileError) setProfileError(""); }}
-                    style={{ marginRight: "8px", width: "18px", height: "18px", cursor: "pointer" }}
-                  />
-                  <span style={{ fontSize: "16px" }}>{opt}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        )}
         {/* Hidden trap field: people never see it; bots that fill every input are stopped. */}
         <div aria-hidden="true" style={{ position: "absolute", left: "-10000px", top: "auto", width: "1px", height: "1px", overflow: "hidden" }}>
           <label>Leave this field empty<input type="text" name="website" tabIndex={-1} autoComplete="off" value={botTrap} onChange={(e) => setBotTrap(e.target.value)} /></label>
         </div>
 
-        {/* Qualification questions (survey routing) */}
-        {(landing?.questions || []).map((q) => (
-          <QuestionField
-            key={q.id}
-            q={q}
-            value={answers[q.id]}
-            onChange={(value) => {
-              setAnswers((prev) => ({ ...prev, [q.id]: value }));
-              if (profileError) setProfileError("");
-            }}
-          />
-        ))}
-
-        {/* Paid Ads only: contact details + panel consent */}
-        {landing?.pii?.required && (
-          <div style={{ margin: "20px 0", textAlign: "left" }}>
-            <label style={{ display: "block", marginBottom: "8px", fontWeight: "500", color: "#333" }}>
-              Your details <span style={{ color: "#c00" }}>*</span>
-            </label>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "10px" }}>
-              {[
-                { key: "firstName", label: "First name", type: "text", auto: "given-name" },
-                { key: "lastName", label: "Last name", type: "text", auto: "family-name" },
-                { key: "email", label: "Email", type: "email", auto: "email" },
-                { key: "phone", label: "Phone", type: "tel", auto: "tel" },
-              ].map((f) => (
-                <input
-                  key={f.key}
-                  type={f.type}
-                  autoComplete={f.auto}
-                  aria-label={f.label}
-                  placeholder={f.label}
-                  value={pii[f.key]}
-                  onChange={(e) => {
-                    setPii((prev) => ({ ...prev, [f.key]: e.target.value }));
-                    if (profileError) setProfileError("");
-                  }}
-                  style={{ width: "100%", boxSizing: "border-box", padding: "12px 16px", fontSize: "16px", border: "1px solid #ccc", borderRadius: "8px", outline: "none" }}
-                />
-              ))}
-            </div>
-            {[
-              { key: "verifyConsent", text: landing.pii.verifyText, required: true },
-              { key: "panelConsent", text: landing.pii.panelText, required: false },
-            ].map((c) => (
-              <label key={c.key} style={{ display: "flex", gap: "10px", alignItems: "flex-start", marginTop: "12px", fontSize: "14px", color: "#444", cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={pii[c.key]}
-                  onChange={(e) => {
-                    setPii((prev) => ({ ...prev, [c.key]: e.target.checked }));
-                    if (profileError) setProfileError("");
-                  }}
-                  style={{ marginTop: "3px", width: "18px", height: "18px", flexShrink: 0 }}
-                />
-                <span>
-                  {c.text}{c.required && <span style={{ color: "#c00" }}> *</span>}
-                </span>
-              </label>
-            ))}
-            <p style={{ fontSize: "13px", color: "#666", margin: "8px 0 0" }}>
-              <a href={landing.pii.policyUrl} target="_blank" rel="noopener noreferrer">Privacy policy</a>
-            </p>
+        {ended ? (
+          <div className="sq-step" role="status">
+            <h2 className="sq-title">Thank you for your time</h2>
+            <p className="sq-sub">Unfortunately you don't qualify for this survey. You will be redirected shortly.</p>
           </div>
-        )}
-
-        {/* Show profile validation error */}
-        {profileError && (
-          <div style={{ margin: "10px 0", padding: "15px", backgroundColor: "#fee", color: "#c00", borderRadius: "4px" }}>
-            <strong>Error:</strong> {profileError}
+        ) : securityTerm ? (
+          <div role="alert" style={{ margin: "20px 0", padding: "16px", borderRadius: "10px", background: "#fef2f2", border: "2px solid #dc2626", color: "#991b1b", textAlign: "left" }}>
+            <strong>Security check failed.</strong> We couldn't verify this response, so this survey has ended. You will be redirected shortly.
           </div>
-        )}
+        ) : !ready ? (
+          <div className="survey-spinner" aria-label="Loading" />
+        ) : (
+          <form className="sq-step" onSubmit={handleSubmit} noValidate>
+            {steps.length > 1 && (
+              <div className="sq-progress" aria-hidden="true">
+                <div style={{ width: `${Math.round(((stepIndex + 1) / steps.length) * 100)}%` }} />
+              </div>
+            )}
 
-        {/* Show error message with retry button */}
-        {error && (
-          <div style={{ margin: "10px 0", padding: "15px", backgroundColor: "#fee", color: "#c00", borderRadius: "4px" }}>
-            <strong>Error:</strong> {error}
-            <br />
-            <button
-              onClick={handleStore}
-              style={{
-                marginTop: "10px",
-                padding: "8px 20px",
-                cursor: "pointer",
-                backgroundColor: "#fff",
-                border: "1px solid #c00",
-                borderRadius: "4px",
-                color: "#c00"
-              }}
-            >
-              Try Again
+            {current ? renderStep() : (
+              <>
+                <h2 className="sq-title">Thank you for agreeing to participate in our survey</h2>
+                <p className="sq-sub">Your responses will be kept confidential and used in aggregate only.</p>
+              </>
+            )}
+
+            {profileError && <p className="sq-error" role="alert">{profileError}</p>}
+
+            {error && (
+              <div className="sq-error" role="alert">
+                <strong>Error:</strong> {error}
+                <br />
+                <button type="button" className="sq-back" onClick={handleStore}>Try again</button>
+              </div>
+            )}
+
+            <button type="submit" className="survey-button sq-submit" disabled={loading}>
+              {loading ? "Processing..." : current ? "Submit" : "Proceed"}
             </button>
-          </div>
+            {stepIndex > 0 && !loading && (
+              <button type="button" className="sq-back" onClick={goBack}>← Back</button>
+            )}
+          </form>
         )}
 
-        <hr className="survey-divider" />
-        <p className="survey-highlight">Please click below to continue!</p>
-        <button
-          onClick={handleStore}
-          className="survey-button"
-          disabled={loading || securityTerm}
-        >
-          {loading ? "Processing..." : "Proceed"}
-        </button>
-        
         {/* DEBUG DIAGNOSTIC PANEL - Only shows when ?debug=true in URL */}
         {showDebug && diagnosticData && (
           <div style={{
@@ -1121,19 +1237,8 @@ export default function TrafficFlowParser() {
             <div><strong>IP Source:</strong> {diagnosticData.ipSource}</div>
             <div><strong>Country Code:</strong> {diagnosticData.countryCode}</div>
             <div><strong>Device Fingerprint:</strong> {diagnosticData.fingerprint}</div>
+            <div><strong>Detected place:</strong> {geo ? `${geo.city || "?"}, ${geo.region || "?"}, ${geo.country || "?"}` : "—"}</div>
             <div><strong>Timestamp:</strong> {diagnosticData.timestamp}</div>
-            <details style={{ marginTop: "10px" }}>
-              <summary style={{ cursor: "pointer", color: "#1976d2" }}>Fingerprint Components</summary>
-              <pre style={{ fontSize: "11px", margin: "5px 0", whiteSpace: "pre-wrap" }}>
-                {JSON.stringify(diagnosticData.fingerprintComponents, null, 2)}
-              </pre>
-            </details>
-            <details style={{ marginTop: "5px" }}>
-              <summary style={{ cursor: "pointer", color: "#1976d2" }}>User Agent</summary>
-              <pre style={{ fontSize: "11px", margin: "5px 0", whiteSpace: "pre-wrap" }}>
-                {diagnosticData.userAgent}
-              </pre>
-            </details>
           </div>
         )}
       </div>

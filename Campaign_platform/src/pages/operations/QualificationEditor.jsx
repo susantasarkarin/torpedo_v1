@@ -24,6 +24,43 @@ const EMPTY_QUAL = {
 };
 
 const asText = (v) => (Array.isArray(v) ? v.join(", ") : v || "");
+const listOf = (v) => (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim()).filter(Boolean);
+const placeKey = (s) => {
+  const v = String(s || "").toLowerCase().replace(/[^a-z]/g, "");
+  return v.replace(/(city|district|urban)$/, "") || v;
+};
+
+// India cities: the same list respondents pick from (backend/data/india_cities.json),
+// so a target always matches an answer. Typed names are mapped to the list name.
+function IndiaCityTargets({ cityList, value, onChange }) {
+  if (!cityList) return null;
+  const byKey = {};
+  cityList.cities.forEach((c) => [c.name, ...(c.aliases || [])].forEach((a) => { byKey[placeKey(a)] = c.name; }));
+  const current = listOf(value);
+  const unknown = current.filter((c) => !byKey[placeKey(c)]);
+  const renamed = current.filter((c) => byKey[placeKey(c)] && byKey[placeKey(c)] !== c);
+  const set = (names) => onChange([...new Set(names)].join(", "));
+  const addTier = (tier) => set([...current.map((c) => byKey[placeKey(c)] || c), ...cityList.cities.filter((c) => c.tier === tier).map((c) => c.name)]);
+  return (
+    <div style={{ marginTop: "6px" }}>
+      {cityList.tiers.map((t) => (
+        <button key={t.id} type="button" className="qe-chip" style={{ cursor: "pointer", marginRight: "6px" }} onClick={() => addTier(t.id)}>
+          + All {t.label.toLowerCase()}
+        </button>
+      ))}
+      {renamed.length > 0 && (
+        <button type="button" className="qe-chip" style={{ cursor: "pointer" }} onClick={() => set(current.map((c) => byKey[placeKey(c)] || c))}>
+          Use list names ({renamed.map((c) => `${c} → ${byKey[placeKey(c)]}`).join(", ")})
+        </button>
+      )}
+      {unknown.length > 0 && (
+        <div className="qe-warn" style={{ marginTop: "6px" }}>
+          Not on the India city list, so no respondent can match: {unknown.join(", ")}. Respondents outside the list pick "Other".
+        </div>
+      )}
+    </div>
+  );
+}
 
 export const COUNTRIES = [
   { value: "IN", label: "India" },
@@ -51,6 +88,7 @@ export default function QualificationEditor({ formData, setFormData }) {
   const [rfqBusy, setRfqBusy] = useState(false);
   const [panelQs, setPanelQs] = useState(null); // SurveyFieldwork Panel profiling questions
   const [panelPick, setPanelPick] = useState("");
+  const [cityList, setCityList] = useState(null); // India city list (metro / tier 1 / tier 2)
   const qual = { ...EMPTY_QUAL, ...(formData.qualification || {}) };
   const country = String(formData.countryCode || "IN").toUpperCase();
   const india = country === "IN";
@@ -105,6 +143,13 @@ export default function QualificationEditor({ formData, setFormData }) {
       .catch(() => {});
 
   useEffect(() => { loadLibrary(); }, []);
+  useEffect(() => {
+    if (!india || cityList) return;
+    authFetch(buildApiUrl("/api/routing/india-cities"), { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setCityList(d))
+      .catch(() => {});
+  }, [india, cityList]);
 
   const bankById = Object.fromEntries((library?.bank || []).map((q) => [q.id, q]));
   const usedIds = new Set(qual.bank.map((b) => b.id));
@@ -280,6 +325,9 @@ export default function QualificationEditor({ formData, setFormData }) {
             <div key={f.key} className="pp-field">
               <label>{f.label} <small>(empty = any)</small></label>
               <input type="text" placeholder={f.hint} value={asText(qual[f.key])} onChange={(e) => setQual({ [f.key]: e.target.value })} />
+              {f.key === "cities" && india && (
+                <IndiaCityTargets cityList={cityList} value={qual.cities} onChange={(v) => setQual({ cities: v })} />
+              )}
             </div>
           ))}
 

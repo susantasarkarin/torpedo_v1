@@ -183,6 +183,181 @@ body {
   }
 }
 
+/* One question per page (2026-12-06) */
+.sq-step {
+  text-align: left;
+  max-width: 620px;
+  margin: 0 auto;
+}
+
+.sq-progress {
+  height: 6px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 0 0 28px;
+}
+
+.sq-progress > div {
+  height: 100%;
+  background: #2563eb;
+  transition: width 0.3s ease;
+}
+
+.sq-title {
+  font-size: 1.9rem;
+  font-weight: 800;
+  line-height: 1.25;
+  color: #0f172a;
+  margin: 0 0 10px;
+}
+
+.sq-title label { cursor: default; }
+
+.sq-title-2 {
+  font-size: 1.6rem;
+  margin-top: 24px;
+}
+
+.sq-sub {
+  color: #64748b;
+  font-size: 1rem;
+  margin: 0 0 22px;
+}
+
+.sq-sub a { color: #2563eb; }
+
+.sq-label {
+  font-weight: 600;
+  color: #1e293b;
+  margin: 0 0 8px;
+}
+
+.sq-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sq-option {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 22px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  font-size: 1.05rem;
+  color: #1e293b;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.sq-option:hover { border-color: #93c5fd; }
+
+.sq-option.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.sq-option input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.sq-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 16px 18px;
+  font-size: 1.05rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  outline: none;
+  background: #fff;
+  font-family: inherit;
+}
+
+.sq-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.sq-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.sq-check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 14px;
+  font-size: 0.9rem;
+  color: #475569;
+  cursor: pointer;
+}
+
+.sq-check input {
+  margin-top: 3px;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.sq-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  border-radius: 999px;
+  padding: 4px 12px;
+  margin: 0 0 14px;
+}
+
+.sq-error {
+  margin: 16px 0 0;
+  padding: 12px 16px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 10px;
+  font-size: 0.95rem;
+}
+
+.survey-button.sq-submit {
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin-top: 28px;
+  padding: 16px;
+  border-radius: 14px;
+}
+
+.sq-back {
+  display: block;
+  margin: 14px auto 0;
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+@media (max-width: 480px) {
+  .sq-title { font-size: 1.5rem; }
+  .sq-title-2 { font-size: 1.3rem; }
+  .sq-option { padding: 16px 18px; }
+}
+
 /* Spinner for loading states */
 .survey-spinner {
   border: 4px solid #f3f3f3;
@@ -197,4 +372,27 @@ body {
 @keyframes spin {
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }
+}
+
+/* India city list */
+.sq-citylist {
+  margin-top: 12px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.sq-group {
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #64748b;
+  margin: 14px 0 8px;
+}
+
+.sq-option.sq-option-sm {
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  font-size: 1rem;
 }
