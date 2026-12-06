@@ -1027,9 +1027,6 @@ export default function TrafficFlowParser() {
           <>
             <h2 className="sq-title">We collect some data to make your survey experience better. Your information is always anonymous.</h2>
             <h3 className="sq-title sq-title-2">Ready to start the survey?</h3>
-            {(landing?.privacyUrl || landing?.pii?.policyUrl) && (
-              <p className="sq-sub"><a href={landing.privacyUrl || landing.pii.policyUrl} target="_blank" rel="noopener noreferrer">Click here to see our full privacy policy</a></p>
-            )}
             <OptionCards name="consent" value={consentAns} onChange={(v) => { setConsentAns(v); clearError(); }}
               options={[{ value: "yes", label: "Agree and let's start the survey!" }, { value: "no", label: "No, thanks" }]} />
           </>
