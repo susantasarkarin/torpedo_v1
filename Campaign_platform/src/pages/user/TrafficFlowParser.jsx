@@ -792,8 +792,10 @@ export default function TrafficFlowParser() {
         console.warn(`⚠️ IP ROTATION DETECTED: Prefetch=${prefetchedIpRef.current.ip}, Fresh=${ipResult.ip}`);
       }
 
+      // Links without cc (ad clicks): the IP lookup that answers first (ipify) has no
+      // country, so fall back to the country already known (Cloudflare, via the landing config).
       const effectiveCountryCode = normalizeCountryCode(
-        ccFromUrl || ipResult?.ipCountry || prefetchedIpRef.current?.ipCountry
+        ccFromUrl || ipResult?.ipCountry || prefetchedIpRef.current?.ipCountry || countryCode
       );
       if (!effectiveCountryCode) {
         isClickProcessingRef.current = false;
@@ -955,7 +957,7 @@ export default function TrafficFlowParser() {
       isClickProcessingRef.current = false;  // TASK 8: Reset click guard on error
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlParams, fullUrl, landing, answers, pii, botAnswer, botTrap, dob, gender, email, postal, stateValue, cityValue, townValue, knownProfile]);
+  }, [urlParams, fullUrl, landing, answers, pii, botAnswer, botTrap, dob, gender, email, postal, stateValue, cityValue, townValue, knownProfile, countryCode]);
 
   // A panel member back from our own projects (after=projects) goes straight on to
   // CPX / Cint: nothing to ask them, so don't make them press Proceed again.
