@@ -300,3 +300,9 @@ def test_chatgpt_click_id_and_pixel(monkeypatch):
     assert get_platform_config("chatgpt") is None
     assert ad_sources.clean_source({"pixelType": "openai", "pixelId": "bad id!"}, "chatgpt")[1]
     assert ad_sources.clean_source({"pixelType": "openai", "pixelId": "px_live_7Hk2"}, "chatgpt")[1] == ""
+
+
+def test_panel_signup_url_after_complete(monkeypatch):
+    monkeypatch.delenv("PANEL_SIGNUP_URL", raising=False)
+    url = ad_sources.panel_signup_url({"traffic_source": "quora"}, content="survey_complete")
+    assert "utm_content=survey_complete" in url and "utm_source=quora" in url

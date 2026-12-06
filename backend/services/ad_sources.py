@@ -165,7 +165,7 @@ async def refresh(db, force: bool = False) -> None:
         print(f"[warn] ad_sources refresh failed, using defaults: {e}")
 
 
-def panel_signup_url(record: Dict[str, Any]) -> str:
+def panel_signup_url(record: Dict[str, Any], content: str = "no_survey") -> str:
     """Ad Traffic dead end (stage 3, 2026-12-05): an ad visitor no survey fits, or who
     was screened out of every try, is offered SurveyFieldwork Panel signup, credited to
     the ad source through utm tags (the Panel stores them on the member and maps
@@ -175,7 +175,7 @@ def panel_signup_url(record: Dict[str, Any]) -> str:
     record = record or {}
     tracking = record.get("adTracking") or {}
     params = {"utm_source": str(record.get("traffic_source") or "ads")[:40],
-              "utm_medium": "ad_traffic", "utm_content": "no_survey"}
+              "utm_medium": "ad_traffic", "utm_content": content}
     campaign = str(tracking.get("utm_campaign") or "").strip()
     if campaign and "{{" not in campaign:
         params["utm_campaign"] = campaign[:100]

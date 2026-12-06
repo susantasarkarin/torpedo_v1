@@ -425,3 +425,22 @@ def test_all_takesurvey_traffic_gets_every_pixel_unless_switched_off(env, monkey
     assert platforms({**vendor, "cc": "UK"}) == [] and platforms(vendor) != []
     monkeypatch.setenv("TAKESURVEY_PIXELS_ALL_TRAFFIC", "false")
     assert platforms(vendor) == []
+
+
+def test_ad_traffic_complete_goes_on_to_panel_recruitment(env, monkeypatch):
+    """Ad Traffic (2026-12-06): complete -> pixel page -> Panel recruitment (survey_complete)."""
+    monkeypatch.delenv("PANEL_SIGNUP_URL", raising=False)
+    client, url_params, _ = env
+    rid = _add_record(url_params, traffic_source="meta", paidAds=True)
+    resp = _complete(client, rid)
+    assert resp.status_code == 302 and resp.headers["location"] == f"/adpixel?rid={rid}"
+    body = client.get("/api/adpixel", params={"rid": rid}).json()
+    assert body["pixel"] is not None
+    assert "surveyfieldwork.com/join" in body["next"] and "utm_content=survey_complete" in body["next"]
+
+
+def test_non_ad_complete_has_no_next_page(env):
+    client, url_params, _ = env
+    rid = _add_record(url_params, traffic_source="meta")
+    _complete(client, rid)
+    assert "next" not in client.get("/api/adpixel", params={"rid": rid}).json()

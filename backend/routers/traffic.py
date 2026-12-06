@@ -2336,11 +2336,10 @@ async def _handle_project_survey_callback(
 
         # Ad traffic whose vendor (e.g. facebook_ads) has no completeRD set still
         # lands on the /adpixel thank-you page. A configured completeRD wins.
-        if (
-            is_complete
-            and redirect_url == fallback_url
-            and is_ad_platform(traffic_record.get("traffic_source"))
-        ):
+        # Ad Traffic (owner, 2026-12-06): every complete goes to the pixel page,
+        # which fires the platform's conversion and then opens Panel recruitment.
+        if is_complete and (traffic_record.get("paidAds") or (
+            redirect_url == fallback_url and is_ad_platform(traffic_record.get("traffic_source")))):
             return RedirectResponse(url=f"/adpixel?rid={rid}", status_code=302)
 
         # Encrypt rid and append panel= to the redirect URL.
@@ -2774,13 +2773,24 @@ async def ad_pixel_decision(
     await _refresh_ad_sources()
     rid = _extract_rid(request, rid)
     pixel = None
+    next_url = None
     if rid:
         try:
             pixel = await claim_pixel_fire(get_async_url_parameters_collection(), rid)
         except Exception as pixel_err:
             print(f"[warn] Ad pixel claim failed for rid={rid}: {pixel_err}")
+        # Ad Traffic complete (owner, 2026-12-06): after the pixel, Panel recruitment.
+        try:
+            record = None
+            if ObjectId.is_valid(rid):
+                record = await get_async_url_parameters_collection().find_one(
+                    {"_id": ObjectId(rid), "paidAds": True, "status": "COMPLETE"}, {"traffic_source": 1, "adTracking": 1})
+            if record:
+                next_url = ad_sources.panel_signup_url(record, content="survey_complete")
+        except Exception as next_err:
+            print(f"[warn] Ad complete next-page lookup failed for rid={rid}: {next_err}")
     return JSONResponse(
-        content={"pixel": pixel},
+        content={"pixel": pixel, **({"next": next_url} if next_url else {})},
         headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
     )
 
@@ -4179,6 +4189,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 f"âŒ PROJECT flow failed for pid={project_number}; NOT falling back to "
                 f"CPX/CINT. Reason: {allocation_error}"
             )
+        elif ad_fields.get("paidAds") and not allocation_success:
+            # Ad Traffic (owner, 2026-12-06): our projects only, never CPX / Cint.
+            # Nothing fits -> Panel recruitment (dead end below), no pixel.
+            print(f"Ad Traffic {traffic_id}: no project of ours fits -> Panel recruitment (no CPX / Cint)")
         elif not allocation_success and vendor_id and country_code and traffic_id:
             async def _run_allocation():
                 nonlocal allocation_success, allocation_error

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { publicFetch } from "../../utils/api";
 import { firePixel } from "../../utils/adPixels";
@@ -10,6 +10,8 @@ export default function AdPixelThankYou() {
   const [searchParams] = useSearchParams();
   const rid = searchParams.get("rid") || "";
   const requestedRef = useRef(false); // StrictMode runs effects twice in dev
+  // Ad Traffic complete: Panel recruitment after the pixel has had time to send.
+  const [next, setNext] = useState(null);
 
   useEffect(() => {
     document.title = "Thank you | Cogentix Research";
@@ -18,7 +20,13 @@ export default function AdPixelThankYou() {
 
     publicFetch(`/api/adpixel?rid=${encodeURIComponent(rid)}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => firePixel(data?.pixel))
+      .then((data) => {
+        firePixel(data?.pixel);
+        if (data?.next) {
+          setNext(data.next);
+          setTimeout(() => { window.location.replace(data.next); }, data.pixel ? 2500 : 800);
+        }
+      })
       .catch(() => {}); // the respondent never sees a pixel failure
   }, [rid]);
 
@@ -28,7 +36,14 @@ export default function AdPixelThankYou() {
         <div className="adpx-brand">Cogentix Research</div>
         <div className="adpx-tick" aria-hidden="true">&#10003;</div>
         <h1 className="adpx-title">Thank you! Your response has been recorded.</h1>
-        <p className="adpx-text">You can now close this page.</p>
+        {next ? (
+          <p className="adpx-text">
+            Taking you to join the SurveyFieldwork panel for more paid surveys…{" "}
+            <a href={next}>Continue</a>
+          </p>
+        ) : (
+          <p className="adpx-text">You can now close this page.</p>
+        )}
       </section>
     </main>
   );
