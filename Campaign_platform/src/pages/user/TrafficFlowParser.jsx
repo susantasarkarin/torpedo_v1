@@ -14,6 +14,8 @@ import "./TrafficFlowParser.css";
 const PRESCREEN_STEPS = ["country", "consent", "dob", "state", "city", "postal", "email", "gender"];
 // Asked by steps 4-6 instead of as separate screening questions.
 const PLACE_QUESTION_IDS = new Set(["p_state", "p_city", "p_zip"]);
+// Not asked on the landing page (owner, 2026-12-06): NCCS education + household items.
+const NOT_ASKED_IDS = new Set(["p_nccs_edu", "p_nccs_items"]);
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/;
 
 // Landing questions come from the server (routers/traffic.py routing_landing_config):
@@ -655,7 +657,8 @@ export default function TrafficFlowParser() {
   // Country shown in question 1: Cloudflare's IP country (server), else ipinfo, else the link's cc.
   const countryCode = normalizeCountryCode(landing?.country || geo?.country || urlParams.cc);
   const knownProfile = Boolean(landing?.knownProfile);
-  const serverQuestions = (landing?.questions || []).filter((q) => knownProfile || !PLACE_QUESTION_IDS.has(q.id));
+  const serverQuestions = (landing?.questions || [])
+    .filter((q) => !NOT_ASKED_IDS.has(q.id) && (knownProfile || !PLACE_QUESTION_IDS.has(q.id)));
   const serverPlaceQ = (id) => (landing?.questions || []).find((q) => q.id === id);
 
   // India (list from the server): city first, then the state only when the city
@@ -692,6 +695,13 @@ export default function TrafficFlowParser() {
     if (!isAdClick) return "";
     adRidRef.current = adRidRef.current || `ad-${generateTransId()}`;
     return adRidRef.current;
+  };
+
+  // India: a 10-digit mobile number gets +91 (also accepts it typed with 0 / 91 / +91).
+  const fullPhone = () => {
+    if (countryCode !== "IN") return pii.phone.trim();
+    const digits = pii.phone.replace(/\D/g, "").replace(/^(91|0)(?=[6-9][0-9]{9}$)/, "");
+    return `+91${digits}`;
   };
 
   // Pre-screen terminate (not in the country, no consent, under 18): recorded by
@@ -827,7 +837,7 @@ export default function TrafficFlowParser() {
           fbc: readCookie("_fbc"),
           // Survey routing: qualification answers (+ state / city / postal code); PII only for Paid Ads traffic
           qualification: { ...answers, ...placeAnswers },
-          ...(landing?.pii?.required ? { pii: { ...pii, email: enteredEmail, phone: pii.phone.trim() } } : {}),
+          ...(landing?.pii?.required ? { pii: { ...pii, email: enteredEmail, phone: fullPhone() } } : {}),
           // SFW quality score inputs
           sfwVisitorId: getSfwVisitorId(),
           botSignals: getBotSignals(),
@@ -976,7 +986,8 @@ export default function TrafficFlowParser() {
       case "gender": return gender ? "" : "Please select your gender";
       case "details":
         if (!pii.firstName.trim() || !pii.lastName.trim()) return "Please enter your first and last name";
-        if (!/^\+?[0-9 ()-]{7,20}$/.test(pii.phone.trim())) return "Please enter a valid phone number";
+        if (countryCode === "IN" ? !/^[6-9][0-9]{9}$/.test(pii.phone.replace(/\D/g, "").replace(/^(91|0)(?=[6-9][0-9]{9}$)/, ""))
+          : !/^\+?[0-9 ()-]{7,20}$/.test(pii.phone.trim())) return "Please enter a valid mobile number";
         if (!pii.verifyConsent) return "Please agree to the use of your details for verification to continue";
         return "";
       case "security": return botAnswer ? "" : "Please answer the question";
@@ -1091,29 +1102,47 @@ export default function TrafficFlowParser() {
       case "details":
         return (
           <>
-            <h2 className="sq-title">A few more details</h2>
-            <p className="sq-sub">Used only to verify your responses.</p>
-            <div className="sq-grid">
+            <h2 className="sq-title">Almost done!</h2>
+            <p className="sq-sub">Just a few details so we can verify your responses.</p>
+            <div className="sq-fields">
               {[
-                { key: "firstName", label: "First name", type: "text", auto: "given-name" },
-                { key: "lastName", label: "Last name", type: "text", auto: "family-name" },
-                { key: "phone", label: "Phone", type: "tel", auto: "tel" },
+                { key: "firstName", label: "First name", type: "text", auto: "given-name", placeholder: "e.g. Priya" },
+                { key: "lastName", label: "Last name", type: "text", auto: "family-name", placeholder: "e.g. Sharma" },
               ].map((f) => (
-                <input key={f.key} type={f.type} autoComplete={f.auto} aria-label={f.label} placeholder={f.label}
-                  className="sq-input" value={pii[f.key]}
-                  onChange={(e) => { setPii((prev) => ({ ...prev, [f.key]: e.target.value })); clearError(); }} />
+                <div key={f.key} className="sq-field">
+                  <label htmlFor={`pii-${f.key}`}>{f.label}</label>
+                  <input id={`pii-${f.key}`} type={f.type} autoComplete={f.auto} placeholder={f.placeholder}
+                    className="sq-input" value={pii[f.key]}
+                    onChange={(e) => { setPii((prev) => ({ ...prev, [f.key]: e.target.value })); clearError(); }} />
+                </div>
+              ))}
+              <div className="sq-field sq-field-wide">
+                <label htmlFor="pii-phone">Mobile number</label>
+                <div className={countryCode === "IN" ? "sq-phone" : undefined}>
+                  {countryCode === "IN" && <span className="sq-phone-cc" aria-hidden="true">+91</span>}
+                  <input id="pii-phone" type="tel" autoComplete="tel-national" inputMode="tel"
+                    placeholder={countryCode === "IN" ? "98765 43210" : "Phone number"} maxLength={20}
+                    className="sq-input" value={pii.phone}
+                    onChange={(e) => { setPii((prev) => ({ ...prev, phone: e.target.value })); clearError(); }} />
+                </div>
+              </div>
+            </div>
+            <div className="sq-consents">
+              {[
+                { key: "verifyConsent", text: landing.pii.verifyText, tag: "Required" },
+                { key: "panelConsent", text: landing.pii.panelText.replace(/^Optional:\s*/i, ""), tag: "Optional" },
+              ].map((c) => (
+                <label key={c.key} className={`sq-consent${pii[c.key] ? " selected" : ""}`}>
+                  <input type="checkbox" checked={pii[c.key]}
+                    onChange={(e) => { setPii((prev) => ({ ...prev, [c.key]: e.target.checked })); clearError(); }} />
+                  <span>
+                    <span className={`sq-tag${c.tag === "Required" ? " sq-tag-req" : ""}`}>{c.tag}</span>
+                    {c.text}
+                  </span>
+                </label>
               ))}
             </div>
-            {[
-              { key: "verifyConsent", text: landing.pii.verifyText, required: true },
-              { key: "panelConsent", text: landing.pii.panelText, required: false },
-            ].map((c) => (
-              <label key={c.key} className="sq-check">
-                <input type="checkbox" checked={pii[c.key]}
-                  onChange={(e) => { setPii((prev) => ({ ...prev, [c.key]: e.target.checked })); clearError(); }} />
-                <span>{c.text}{c.required && <span style={{ color: "#c00" }}> *</span>}</span>
-              </label>
-            ))}
+            <p className="sq-privacy"><span aria-hidden="true">🔒</span> Your details are kept private and secure.</p>
           </>
         );
       case "security":

@@ -396,3 +396,119 @@ body {
   margin-bottom: 8px;
   font-size: 1rem;
 }
+
+/* Paid Ads details page */
+.sq-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.sq-field label {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.sq-field-wide { grid-column: 1 / -1; }
+
+.sq-phone {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.sq-phone:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.sq-phone-cc {
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  background: #f1f5f9;
+  border-right: 1px solid #cbd5e1;
+  color: #334155;
+  font-weight: 600;
+}
+
+.sq-phone .sq-input,
+.sq-phone .sq-input:focus {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sq-consents {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.sq-consent {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 16px 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: #475569;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.sq-consent:hover { border-color: #93c5fd; }
+
+.sq-consent.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.sq-consent input {
+  margin-top: 2px;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.sq-tag {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-right: 8px;
+  background: #e2e8f0;
+  color: #475569;
+  vertical-align: 1px;
+}
+
+.sq-tag-req {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.sq-privacy {
+  margin: 18px 0 0;
+  font-size: 0.85rem;
+  color: #64748b;
+  text-align: center;
+}
+
+@media (max-width: 480px) {
+  .sq-fields { grid-template-columns: 1fr; }
+}
