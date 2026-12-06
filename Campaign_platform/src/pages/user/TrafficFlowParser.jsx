@@ -14,8 +14,8 @@ import "./TrafficFlowParser.css";
 const PRESCREEN_STEPS = ["country", "consent", "dob", "state", "city", "postal", "email", "gender"];
 // Asked by steps 4-6 instead of as separate screening questions.
 const PLACE_QUESTION_IDS = new Set(["p_state", "p_city", "p_zip"]);
-// Not asked on the landing page (owner, 2026-12-06): NCCS education + household items.
-const NOT_ASKED_IDS = new Set(["p_nccs_edu", "p_nccs_items"]);
+// Screening questions (NCCS, children, employment...) come from the server only when a
+// live project the visitor could enter screens on them (owner, 2026-12-06).
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/;
 
 // Landing questions come from the server (routers/traffic.py routing_landing_config):
@@ -658,7 +658,7 @@ export default function TrafficFlowParser() {
   const countryCode = normalizeCountryCode(landing?.country || geo?.country || urlParams.cc);
   const knownProfile = Boolean(landing?.knownProfile);
   const serverQuestions = (landing?.questions || [])
-    .filter((q) => !NOT_ASKED_IDS.has(q.id) && (knownProfile || !PLACE_QUESTION_IDS.has(q.id)));
+    .filter((q) => knownProfile || !PLACE_QUESTION_IDS.has(q.id));
   const serverPlaceQ = (id) => (landing?.questions || []).find((q) => q.id === id);
 
   // India (list from the server): city first, then the state only when the city
