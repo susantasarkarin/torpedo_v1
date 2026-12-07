@@ -59,6 +59,9 @@ function Platform({ id, p, onSaved }) {
             {p.updated_at && <> · updated {formatDateTime(p.updated_at)}{p.updated_by ? ` by ${p.updated_by}` : ""}</>}
             {p.last_ok_at && <> · last OK {formatDateTime(p.last_ok_at)}</>}
           </p>
+          {p.unlocks?.length > 0 && (
+            <p className="text-sm text-gray-700 mt-1">Unlocks: {p.unlocks.join(" · ")}</p>
+          )}
           {p.last_error && <p className="text-sm font-semibold text-red-700">Last error: {p.last_error}</p>}
         </div>
         {p.connected && (
@@ -89,8 +92,9 @@ function Platform({ id, p, onSaved }) {
         {Object.keys(p.settings).map((f) => (
           <label key={f} className="block text-sm">
             <span className="font-medium">{label(f)}</span>
-            <input className="form-input mt-1 w-full font-mono" placeholder='text, or {"SFW": "…", "COGENTIX": "…", "BIM": "…"}'
+            <input className="form-input mt-1 w-full font-mono" placeholder={p.hints?.[f] || 'text, or {"SFW": "…", "COGENTIX": "…", "BIM": "…"}'}
               value={settings[f] || ""} onChange={(e) => setSettings({ ...settings, [f]: e.target.value })} />
+            {p.hints?.[f] && <span className="block text-xs text-gray-600 mt-1">{p.hints[f]}</span>}
           </label>
         ))}
       </div>
@@ -118,7 +122,7 @@ export default function MarketingIntegrations() {
             <h2 className="card-title">Integrations</h2>
             <p className="card-description">
               Tokens are encrypted on the server and never shown again: a field says only whether it is set.
-              Steps for each platform are in docs/marketing/MARKETING_AUDIT.md §4.
+              Each platform lists what it unlocks and the format of its IDs; BU maps use {"SFW": "…"} style JSON.
             </p>
           </div>
           <button type="button" className="btn btn-secondary flex items-center gap-1" onClick={load}><RefreshCw size={16} /> Refresh</button>
