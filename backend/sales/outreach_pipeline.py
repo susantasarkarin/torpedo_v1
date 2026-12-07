@@ -5,6 +5,8 @@ Module 4: Business unit routing via Qwen
 Module 5: Gmail outreach + follow-up scheduling
 Module 6: Email tracking & reply sentiment analysis via Qwen
 
+LEGACY v1 outreach pipeline. Its lead store is campaign_platform.leads (dormant since 2026-04; live outreach is v2 in database `torpedo`). Do not re-point this module at crm_db.leads or email_automation.leads: it sends mail.
+
 Pipeline flow per lead:
   enriched lead
     → route_lead_to_bu()        [Qwen picks BU + drafts personalised email]
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 from celery_app import celery_app
-from db_pools import get_background_db
+from db import panel
 
 try:
     from messaging.facade import SendBlocked
@@ -152,7 +154,7 @@ def route_lead_to_bu(self, lead_id: str) -> Dict[str, Any]:
         from bson import ObjectId
         from ai_governance.ai_gateway import get_ai_gateway
 
-        db = get_background_db()
+        db = panel()
         leads = db["leads"]
         lead = leads.find_one({"_id": ObjectId(lead_id)})
         if not lead:
@@ -254,7 +256,7 @@ def send_initial_outreach(self, lead_id: str) -> Dict[str, Any]:
     """
     try:
         from bson import ObjectId
-        db = get_background_db()
+        db = panel()
         leads = db["leads"]
         events = db["email_events"]
 
@@ -351,7 +353,7 @@ def schedule_followups(
     Called after each successful send.
     """
     from bson import ObjectId
-    db = get_background_db()
+    db = panel()
     leads = db["leads"]
     lead = leads.find_one({"_id": ObjectId(lead_id)})
     if not lead:
@@ -411,7 +413,7 @@ def send_followup_email(
     """
     try:
         from bson import ObjectId
-        db = get_background_db()
+        db = panel()
         leads = db["leads"]
         events = db["email_events"]
 
@@ -553,7 +555,7 @@ def handle_email_event(event: Dict[str, Any]) -> Dict[str, Any]:
     if not lead_id:
         return {"error": "no_lead_id"}
 
-    db = get_background_db()
+    db = panel()
     leads = db["leads"]
 
     if event_type == "delivered":
@@ -638,7 +640,7 @@ def analyze_reply(self, lead_id: str, reply_body: str, gmail_message_id: str) ->
         from bson import ObjectId
         from ai_governance.ai_gateway import get_ai_gateway
 
-        db = get_background_db()
+        db = panel()
         leads = db["leads"]
         lead = leads.find_one({"_id": ObjectId(lead_id)})
         if not lead:

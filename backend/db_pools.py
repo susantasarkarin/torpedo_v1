@@ -12,24 +12,31 @@ always resolved (MONGODB_DATABASE was never set, so the old default applied).
 New code should import from db directly and name its database explicitly.
 """
 
+import warnings
+
 try:
     from db import by_name, panel
 except ImportError:  # imported as backend.db_pools from the repo root
     from backend.db import by_name, panel  # type: ignore
 
+_DEPRECATION_MSG = "db_pools no-name helpers are deprecated; use db.panel() etc."
+
 
 def get_api_db():
-    """Default database for former API-pool callers (campaign_platform)."""
+    """Deprecated. Default database for former API-pool callers (campaign_platform)."""
+    warnings.warn(_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
     return panel()
 
 
 def get_background_db():
-    """Default database for former background-pool callers (campaign_platform)."""
+    """Deprecated. Default database for former background-pool callers (campaign_platform)."""
+    warnings.warn(_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
     return panel()
 
 
 def get_ai_db():
-    """Default database for former AI-pool callers (campaign_platform)."""
+    """Deprecated. Default database for former AI-pool callers (campaign_platform)."""
+    warnings.warn(_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
     return panel()
 
 
@@ -39,14 +46,17 @@ def get_db(db_name: str):
 
 
 def get_api_collection(name: str):
+    warnings.warn(_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
     return panel()[name]
 
 
 def get_background_collection(name: str):
+    warnings.warn(_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
     return panel()[name]
 
 
 def get_ai_collection(name: str):
+    warnings.warn(_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
     return panel()[name]
 
 

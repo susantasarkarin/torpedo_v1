@@ -25,6 +25,8 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
+from services import india_cities
+
 NCCS_GRADES = ["A1", "A2", "A3", "B1", "B2", "C1", "C2", "D1", "D2", "E1", "E2", "E3"]
 
 NCCS_EDUCATION = [
@@ -82,6 +84,16 @@ def norm_place(value: Any) -> str:
     return _CITY_ALIASES.get(v, v)
 
 
+def norm_city(value: Any) -> str:
+    """City comparison key: any spelling of a listed India city (aliases and merged
+    suburbs: Noida = Gurugram = Delhi NCR) becomes the list name (services/india_cities.py)."""
+    return norm_place(india_cities.canonical_city(value))
+
+
+def norm_state(value: Any) -> str:
+    return norm_place(india_cities.canonical_state(value))
+
+
 def _ints(values: Any, lo: int, hi: int) -> List[int]:
     out = []
     for v in values if isinstance(values, list) else []:
@@ -104,9 +116,9 @@ def from_panel_answers(answers: Dict[str, Any], country: str = "", today: Option
     today = today or date.today()
     out: Dict[str, Any] = {}
     if str(answers.get("CORE_05") or "").strip():
-        out["state"] = str(answers["CORE_05"]).strip()
+        out["state"] = india_cities.canonical_state(answers["CORE_05"])
     if str(answers.get("CORE_06") or "").strip():
-        out["city"] = str(answers["CORE_06"]).strip()
+        out["city"] = india_cities.canonical_city(answers["CORE_06"])
     if str(answers.get("CORE_07") or "").strip():
         out["zip_code"] = str(answers["CORE_07"]).strip()
     count = answers.get("CORE_13")
@@ -133,6 +145,10 @@ def from_landing_answers(answers: Dict[str, Any]) -> Dict[str, Any]:
     for field, key in (("state", "p_state"), ("city", "p_city"), ("zip_code", "p_zip")):
         if answers.get(key):
             out[field] = answers[key]
+    if out.get("city"):
+        out["city"] = india_cities.canonical_city(out["city"])
+    if out.get("state"):
+        out["state"] = india_cities.canonical_state(out["state"])
     if isinstance(answers.get("p_children"), list):
         out["children_ages"] = answers["p_children"]
     if answers.get("p_nccs_edu") and isinstance(answers.get("p_nccs_items"), list):
@@ -145,7 +161,7 @@ def from_landing_answers(answers: Dict[str, Any]) -> Dict[str, Any]:
 def clean_answers(raw: Dict[str, Any]) -> Dict[str, Any]:
     """The p_* landing answers, validated; unknown keys dropped."""
     out: Dict[str, Any] = {}
-    for key in ("p_state", "p_city"):
+    for key in ("p_state", "p_city", "p_town"):  # p_town: typed when the city is "Other"
         v = str(raw.get(key) or "").strip()[:80]
         if v:
             out[key] = v
@@ -216,16 +232,16 @@ def reasons(crit: Dict[str, Any], profile: Dict[str, Any]) -> List[str]:
     profile = profile or {}
     out = []
     if crit["states"]:
-        state = norm_place(profile.get("state"))
+        state = norm_state(profile.get("state"))
         if not state:
             out.append("state_missing")
-        elif state not in {norm_place(s) for s in crit["states"]}:
+        elif state not in {norm_state(s) for s in crit["states"]}:
             out.append("state")
     if crit["cities"]:
-        city = norm_place(profile.get("city"))
+        city = norm_city(profile.get("city"))
         if not city:
             out.append("city_missing")
-        elif city not in {norm_place(c) for c in crit["cities"]}:
+        elif city not in {norm_city(c) for c in crit["cities"]}:
             out.append("city")
     if crit["zipPrefixes"]:
         z = re.sub(r"\s", "", str(profile.get("zip_code") or "")).upper()
@@ -276,6 +292,7 @@ def questions(crits: List[Dict[str, Any]], known: Dict[str, Any], country: str =
             places, seen = [], set()
             for c in crits:
                 for p in c["states" if f == "state" else "cities"]:
+                    p = india_cities.canonical_state(p) if f == "state" else india_cities.canonical_city(p)
                     if norm_place(p) not in seen:
                         seen.add(norm_place(p))
                         places.append(p)

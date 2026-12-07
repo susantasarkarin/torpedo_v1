@@ -49,7 +49,7 @@ Unique rule: a field is `unique` in the registry only if its writers really enfo
 | `outreach_campaigns_v2` | `status` | - |
 | `outreach_templates_v2` | `template_id` | - |
 | `outreach_templates_v2` | `company_brand 1, step_type 1` | - |
-| `outreach_sends_v2` | `message_id` | unique=True |
+| `outreach_sends_v2` | `gmail_message_id` | sparse=True (2026-11-16: was unique `message_id`) |
 | `outreach_sends_v2` | `campaign_id 1, lead_id 1` | - |
 | `outreach_sends_v2` | `status 1, scheduled_at 1` | - |
 | `outreach_send_logs` | `logged_at desc` | - |
@@ -280,7 +280,7 @@ _No index definitions. See the backlog section for files that create indexes for
 | `search_cache` | `query_hash` | unique=True |
 | `search_cache` | `created_at` | - |
 | `search_cache` | `provider` | - |
-| `search_cache` | `job_title 1, industry 1, location 1` | name=search_cache_components |
+| `search_cache` | `job_title 1, industry 1, location 1` | - (default name `job_title_1_industry_1_location_1`, matches prod) |
 | `search_cache` | `expires_at` | expireAfterSeconds=0 |
 | `search_cache_metrics` | `date` | - |
 | `search_cache_metrics` | `date 1, hour 1` | - |
@@ -293,7 +293,7 @@ _No index definitions. See the backlog section for files that create indexes for
 | `dedup_logs` | `reason` | - |
 | `dedup_logs` | `source` | - |
 | `rfqs` | `status 1, created_at desc` | name=rfqs_status_date |
-| `leads_raw` | `email` | unique=True, sparse=True |
+| `leads_raw` | `email` | - (non-unique; 2026-11-16: prod has 47 duplicate email groups) |
 | `leads_raw` | `linkedin_url` | unique=True, sparse=True |
 | `web_sites` | `domain` | unique=True |
 | `web_sites` | `bu` | - |
@@ -434,9 +434,7 @@ _No index definitions. See the backlog section for files that create indexes for
 | `surveys` | `provider 1` | - |
 | `surveys` | `provider 1, external_id 1` | - |
 | `surveys` | `provider 1, is_active 1` | - |
-| `survey_metrics` | `survey_id 1` | - |
-| `survey_metrics` | `provider 1` | - |
-| `survey_metrics` | `last_updated desc` | - |
+| `survey_metrics` | `survey_id 1` | unique=True (2026-11-16: moved from `cint_research` to `survey_allocation`; prod matches) |
 | `allocation_log` | `respondent_id 1` | - |
 | `allocation_log` | `survey_id 1` | - |
 | `allocation_log` | `provider 1` | - |
@@ -504,9 +502,9 @@ Same collection and keys with different options (or the same name with different
 | file:line | collection | writer says | registry says | effect |
 |---|---|---|---|---|
 | `outreach_engine/workflow_engine.py:72-73`, `outreach_engine/migration.py:431-432` | `torpedo.outreach_leads_v2` | unique `lead_id`, unique `email` | non-unique `lead_id`, `email` | Whichever runs first owns the `email_1`/`lead_id_1` name. The other fails with IndexOptionsConflict, swallowed by its try. canonical_ingestion needs non-unique email (one doc per campaign), so the workflow unique is the suspect. Decide before enforcing. |
-| `leads/email_processor.py:56` | `email_automation.leads_raw` | non-unique `email` | unique+sparse `email` | Conflict. Keep the unique (canonical_ingestion relies on it). |
-| `leads/search_cache.py:59` | `email_automation.search_cache` | same keys, default name | name `search_cache_components` | Same keys under two names is rejected by MongoDB. Pick one name. |
-| `app/services/survey_allocation_service.py:95` | `cint_research.survey_metrics` (inferred) | unique `survey_id` | non-unique `survey_id` | Registry follows database_setup_cint.py. Decide which is intended. |
+| `leads/email_processor.py:56` | `email_automation.leads_raw` | non-unique `email` | non-unique `email` | Resolved 2026-11-16 (see corrections). |
+| `leads/search_cache.py:59` | `email_automation.search_cache` | default name | default name | Resolved 2026-11-16: registry no longer names it. |
+| `app/services/survey_allocation_service.py:95` | `survey_allocation.survey_metrics` | unique `survey_id` | unique `survey_id` | Resolved 2026-11-16 (see corrections). |
 | `main.py:3969` | `email_automation.leads` (inferred) | unique+sparse `email` | sparse `email` | Unique is not in the registry. Add it only after checking for duplicate emails in the collection. |
 | `routers/panel_admin.py:61` | `campaign_platform.panelists` | non-unique `email` | unique `email` | Whichever runs first owns `email_1`. The unique is the intended one (panel signup). |
 | (registry, from HEAD) `torpedo_gmail.email_metadata` | - | writers create unique (mailbox_id, gmail_message_id) | also unique single `gmail_message_id` | Single-field unique blocks the same Gmail message in two mailboxes. Owner decision: drop it. Kept here because HEAD had it. |
@@ -605,3 +603,23 @@ Coverage note: the scan resolves `db['x']`, `db.x` and simple variable assignmen
 
 `startup_checks._audit_indexes` runs `ensure_indexes(build=AUTO_CREATE_INDEXES)` once, then the older subset audit. `_ensure_messaging_indexes` also runs (messaging/suppression.py, messaging/log.py) and is outside the registry.
 
+
+## 2026-11-16 corrections
+
+Checked against prod `getIndexes()` and duplicate counts (read-only).
+
+Changed in the registry and callers:
+- `torpedo.outreach_sends_v2`: unique `message_id` replaced by sparse `gmail_message_id` (no prod doc has `message_id`). Callers: `outreach_engine/workflow_engine.py`, `outreach_engine/migration.py`.
+- `email_automation.leads_raw` `email`: now plain non-unique (47 duplicate groups in prod). Callers: `leads/canonical_ingestion.py` (was unique+sparse), `leads/email_processor.py` (already plain).
+- `campaign_platform.panelists` `email`: unique (prod is unique, 0 duplicates). Caller `routers/panel_admin.py` now asks unique.
+- `survey_metrics`: moved from `cint_research` to `survey_allocation`, unique `survey_id` (prod matches). Caller `database_setup_cint.py` now unique. `survey_allocation_service.py` already unique.
+- `email_automation.search_cache`: custom name `search_cache_components` dropped; prod name `job_title_1_industry_1_location_1` kept.
+- `torpedo.outreach_leads_v2`: `lead_id` and `email` non-unique (13,332 duplicate email groups, 12,025 duplicate lead_id groups in prod). Callers `outreach_engine/workflow_engine.py`, `outreach_engine/migration.py` now non-unique.
+- `marketing/schema.py`: `marketing_eval_runs` entry fixed to `([("at", -1)], {})`.
+- `indexes.ensure_indexes`: new `drift` list per database. Same name and keys but different unique/sparse/expireAfterSeconds/partialFilterExpression is reported, not rebuilt. Return shape is otherwise unchanged.
+
+Unchanged: `torpedo.outreach_bounce_suppression` `email` stays unique (0 duplicates in prod now).
+
+Still unbuilt, and why:
+- `outreach_sends_v2.gmail_message_id` (sparse): the registry will create it on the next `ensure_indexes(build=True)`. It was left unbuilt in this pass because the registry was not run against prod. Build it with the normal startup or maintenance run.
+- `traffic_flow_db.cpx_entry_guards` TTL on `created_at` (604800s): not in the registry. `main.py` ~line 668 requests it, but the plain `created_at_1` index created on line 667 already exists in prod, so the TTL request conflicts and never builds. All 1,270 docs are older than 7 days, so building the TTL would delete them. Owner must approve, then drop `created_at_1` and create the TTL index. Not done.

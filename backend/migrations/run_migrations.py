@@ -103,7 +103,15 @@ class MigrationRunner:
         try:
             # Load and run migration
             migration = self.load_migration(migration_name)
-            
+
+            if not hasattr(migration, "up"):
+                # Not an error: these modules have their own CLI entry point and
+                # are not recorded in migrations_log by this runner.
+                logger.warning(
+                    f"Skipping {migration_name}: no up(). "
+                    "Run this migration with its own CLI, see migrations/README.md")
+                return True
+
             logger.info(f"Running up() for {migration_name}")
             result = migration.up(self.db)
             

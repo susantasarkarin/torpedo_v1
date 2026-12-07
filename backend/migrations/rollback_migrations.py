@@ -70,7 +70,9 @@ class MigrationRollback:
             migration = self.load_migration(migration_name)
             
             if not hasattr(migration, 'down'):
-                logger.error(f"Migration {migration_name} does not have down() function")
+                logger.error(
+                    f"Skipping {migration_name}: no down(). "
+                    "Run this migration with its own CLI, see migrations/README.md")
                 return False
             
             logger.info(f"Running down() for {migration_name}")

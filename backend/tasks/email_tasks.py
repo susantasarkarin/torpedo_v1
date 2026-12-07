@@ -10,7 +10,7 @@ from typing import Dict, Any, Optional, List
 from celery import shared_task, current_task
 
 from celery_app import celery_app
-from db_pools import get_background_db, get_background_collection
+from db import panel
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def sync_account_emails(
     task_id = self.request.id
     
     # Get account from database using background pool
-    accounts_collection = get_background_collection('imap_accounts')
+    accounts_collection = panel()['imap_accounts']
     account_doc = accounts_collection.find_one({"email": account_email})
     
     if not account_doc:
@@ -155,7 +155,7 @@ def sync_all_accounts(
     from celery import group
     
     # Get all active accounts using background pool
-    db = get_background_db()
+    db = panel()
     accounts_collection = db['imap_accounts']
     
     active_accounts = list(accounts_collection.find(
@@ -267,7 +267,7 @@ def get_sync_status(account_email: Optional[str] = None) -> Dict[str, Any]:
     Returns:
         Sync status information
     """
-    progress_collection = get_background_collection('parallel_sync_progress')
+    progress_collection = panel()['parallel_sync_progress']
     
     if account_email:
         progress = progress_collection.find_one({"email": account_email})

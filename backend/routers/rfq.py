@@ -239,7 +239,7 @@ async def get_rfq_stats(
 
     # Keep the legacy per-status shape the existing RFQ page renders, alongside
     # the new state rollup.
-    legacy = {
+    legacy_shape = {
         "pending": {"count": 0, "total_value": 0},
         "quoted": {"count": 0, "total_value": 0},
         "negotiating": {"count": 0, "total_value": 0},
@@ -255,11 +255,11 @@ async def get_rfq_stats(
     for stage, count in spine_stats["by_stage"].items():
         status = stage_to_status.get(stage)
         if status:
-            legacy[status]["count"] += count
+            legacy_shape[status]["count"] += count
 
     return {
         "success": True,
-        "stats": legacy,
+        "stats": legacy_shape,
         "by_state": spine_stats["by_state"],
         "by_stage": spine_stats["by_stage"],
         # Deprecated: a cross-currency sum, kept only so old clients don't

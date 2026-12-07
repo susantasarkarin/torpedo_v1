@@ -1,374 +1,299 @@
-# MongoDB Restructure Plan
+# MongoDB Restructure Plan v2
 
-> **Corrections from the production inventory of 2026-11-16 (read before acting on any phase).**
-> This plan was written from static code analysis. Real production numbers are in `docs/mongo_prod_inventory_2026-11-16.md` and contradict it in these places:
->
-> - Marketing collections are NOT in `crm_db` on prod. They live in `email_automation` (`review_queue_items` 1,331 docs and written daily, `web_events`, `web_audiences`, `seo_issues`, `seo_audits`). Marketing steps must be rewritten with `email_automation` as the source.
-> - `torpedo_gmail.mail_pool` does not exist. The mail store is `torpedo_gmail.email_metadata` only: 392,803 docs, 3.2 GB, written continuously (the plan assumed about 142k).
-> - `survey_allocation` is NOT retirable as planned: `surveys` 2.75M docs and `survey_metrics` 2.79M docs are written daily. A cross-database move is a full copy, not a rename.
-> - These databases do not exist on prod, so only code references need removing: `internal_db`, `gmail_archive`, `prompt_management`, `cpx_db`, `cint_db`, `leads`, `ai_enrichment`. `linkedin_db` exists but is empty.
-> - Outreach v1 is already empty on prod (`campaigns`, `campaign_sends`, `campaign_recipients`, `sends` all 0 docs), so retiring it is a code-only change.
-> - `email_automation`: 77 of 185 collections are empty, 29 stale, 61 live.
-> - `operations_db` (36 docs) and `marketing_db` (3 docs) are tiny but live.
-> - Still open, owner decision: live sales paths (`sales/outreach_pipeline.py`, `sales/validation.py`, `sales/tasks.py`, `routers/sales_outreach.py`, `app/services/crm_service.py`) use `campaign_platform.leads` (193 orphan docs, last write 2026-04-13) through `db_pools`. Pick `crm_db.leads` (13,238) or `email_automation.leads` (339) before re-pointing them.
->
-> No data has been moved. Done on 2026-11-16: 32 missing indexes built on prod (list in `/root/backups/index_built_20261116.json` on the VM); finance, traffic and sales-dashboard tasks re-pointed in code to the databases their collections live in.
+Date: 2026-11-16. All times IST. Supersedes v1 (static analysis, 2026-11-15). Counts are exact from the inventory; re-run it before every group (R13).
+Sources: `docs/mongo_prod_inventory_2026-11-16.md` (prod, read-only), `docs/mongo_index_registry.md`, `backend/db.py`.
 
+**Status: no data has been moved.** No data move happens without the owner's go-ahead per group. Groups B and C are each approved as a group. Each group D item is approved on its own (section 10).
 
-Date: 2026-11-15. Scope: single self-hosted Mongo (no replica set, no multi-document transactions), 8GB VM shared with the v2 repo. Source of truth for counts: static inventory (counts +/-10%, existence of db.collection pairs reliable).
+## 0. Summary
 
-Phase 0 (code only: single factory `db.py`, typo dbs `cpx_db`/`cint_db` fixed, per-call clients removed, one registry `indexes.py` covering crm_db and torpedo) is DONE and is the precondition for everything below. This plan starts at Phase 1.
+- Prod: 17 databases, 5,029 MB of data, 6.8 GiB on disk. email_automation alone has 1,073,816 docs.
+- Seven retired databases are already absent on prod (internal_db, gmail_archive, prompt_management, cpx_db, cint_db, leads, ai_enrichment).
+- Large live data stays put: panel (3.76M docs), survey_allocation (5.54M), traffic url_parameters (793k), cint_surveys (94,793), torpedo_gmail.email_metadata (392,803).
 
-Note on the working tree: the branch `chore/structure-cleanup-2026-11-15` already deletes `outreach/`, `email_crm_pipeline/`, `analytics/`, `intelligence/`, `ml/`, `email_classification/` and the legacy routers. Writer lists below are from the inventory; any writer already deleted on that branch drops out of the effort counts. Re-grep each collection before its cutover (Phase 3 gate).
+## 1. Status
 
-## Standing rules (apply to every phase)
+### 1.1 A. DONE (2026-11-16)
+
+| Item | Result |
+|---|---|
+| Single Mongo factory `backend/db.py` | crm(), finance(), mail(), outreach(), panel(), settings(), legacy(), cint(), cpx(), traffic(), by_name() |
+| Per-call Mongo clients | Removed |
+| Index registry `backend/indexes.py` | 423 entries, 11 databases |
+| Missing indexes | 32 built on prod (list: `/root/backups/index_built_20261116.json` on the VM) |
+| Finance, traffic, sales-dashboard tasks | Routed to the databases their collections live in |
+| Bedrock, Qwen, OpenAI paths | Removed |
+
+## 2. Target topology (corrected to prod)
+
+### 2.1 Surviving databases
+
+| Database | Role | On prod now (colls, docs, MB) | Target change | Status |
+|---|---|---|---|---|
+| crm_db | CRM truth | 17, 123,387, 16.7 | Receives D1 to D4 and D9 users/relationships | Keep |
+| finance_db | Money | 18, 18,960, 7.3 | No moves. Add `account_id` links (D2) | Keep |
+| torpedo_gmail | Mail store | 17, 392,817, 3,185.9 | Receives mail derivatives (D6) | Keep |
+| torpedo | Outreach, lead-gen | 18, 152,774, 27.1 | Receives leads_raw, leads_enriched (D1); suppression target (D5) | Keep |
+| campaign_platform | Panel only | 35, 3,758,007, 446.9 | Non-panel empties leave (C); decision 13 | Keep |
+| cint_research | Routing | 8, 102,968, 412.0 | No moves (holds cint_metrics, 8,099) | Keep |
+| cpx_research | Routing | 2, 0, 0.0 | No moves. Empty; cpx data is in traffic_flow_db | Keep |
+| traffic_flow_db | Routing | 13, 870,280, 374.7 | No moves | Keep |
+| torpedo_settings | Config | 12, 73, 0.2 | Receives D9 | Keep |
+| ai_governance | AI guard | 4 (table lists 3), 31,132, 2.9 | No moves. ladder_* stays (decision 12) | Keep |
+| survey_allocation | Allocation | 4, 5,538,044, 338.7 | Not moved, not retired (D8) | Keep |
+
+### 2.2 Other databases
+
+| Database | Status | Decision |
+|---|---|---|
+| email_automation | Legacy, shrinking. 185 colls: 77 empty, 29 stale, 61 live, 18 unknown | Shrinks via B, C, D2 to D6, D9. Marketing (D7) stays |
+| operations_db | mystery_shopping_audits, 36 docs (2026-11-10) | Decision 13 |
+| marketing_db | websites, 3 docs (2026-10-26) | Decision 13 |
+| surveyfieldwork | 13 colls, 0 docs. Not in owner topology | Decision 15 |
+| linkedin_db | 3 colls, 0 docs | B4 re-points code; C archives the 3 colls |
+| Absent on prod | internal_db, gmail_archive, prompt_management, cpx_db, cint_db, leads, ai_enrichment | B1 removes code references |
+
+### 2.3 Corrections to v1 (checked against prod)
+
+| v1 said | Prod fact | v2 handling |
+|---|---|---|
+| Marketing canonical in crm_db | No marketing collections in crm_db. Live copies are in email_automation | Stays in email_automation (D7) |
+| torpedo_gmail.mail_pool canonical, about 142k mails | mail_pool absent. email_metadata: 392,803 docs, 3,185.7 MB | Canonical is torpedo_gmail.email_metadata. It does not move |
+| survey_allocation retires to traffic_flow_db | surveys and survey_metrics written today | Keep the database (D8) |
+| scheduler_config canonical | Absent | Canonical is torpedo_settings.app_settings and config |
+| ladder_* and user_profiles to torpedo_settings | ladder_jobs (29,583), ladder_spend live in ai_governance. user_profiles absent | ladder stays in ai_governance |
+| cint_metrics in torpedo_settings | cint_research.cint_metrics, 8,099 docs | Stays in cint_research |
+| email_automation.rfqs merges into opportunities | rfqs 0 docs; rfq_candidates and crm_db.rfqs absent | Only rfq_decisions (43) and rfq_review_queue (2) move (D4) |
+| 944 vendor_leads already copied to crm_db.vendor_leads | crm_db.vendor_leads absent. EA vendor_leads: 2,848 live | Move all 2,848 (D1) |
+| contact_history, email_extractions, email_conversations, emails, gmail_archive.emails, activities, audit_log, email_audit_log, panel_vendors merges | Absent or 0 docs | Moot. Empty copies go to group C |
+| users to crm_db.users | crm_db.users absent. EA users: 1 doc | Moves with auth (D3) |
+| Duplicate check on accounts.domain_normalized | Field does not exist; writers use `domain` | Use `domain` (section 7) |
+| Registry: cint_research has surveys, survey_metrics, respondents, allocation_log | Those 4 live in survey_allocation | Re-home the entries (B5) |
+| "Ten live dbs" | 11 surviving, plus email_automation (shrinking), plus 3 undecided | Topology in 2.1 |
+
+## 3. Standing rules (every group)
 
 | Rule | Detail |
 |---|---|
-| Move, do not rename | A collection keeps its name when it changes db. Renames multiply code churn. Exceptions are name collisions at the destination (listed explicitly). |
-| Route table | `db.py` gets one dict `ROUTES = {"leads_enriched": ("torpedo","leads_enriched"), ...}` and one accessor `coll(name)`. Mode per group from env `DB_ROUTE_<GROUP>` = `old` (default), `dual`, `new`. Call-site changes are mechanical: `client["email_automation"]["x"]` becomes `coll("x")`. |
-| Provenance (technical) | Every copied doc gets `_mig: {src: "email_automation.sales_accounts", batch: "20261201a", at: <utc>}`. Removed by one `$unset` after Phase 4 plus 30 days. |
-| Provenance (business) | Where several stores merge into one collection, a permanent `source` field is set (examples in section 2). |
-| _id policy | Pure moves preserve `_id` exactly (type included). Merges into an existing collection get a fresh ObjectId plus `legacy_id` (string) and `legacy_coll`. Never coerce string `_id` to ObjectId during a copy; report them (risk R1). |
-| Copy mechanics | Python script, `bulk_write` of `ReplaceOne(upsert=True)` keyed by `_id`, batches of 500, `sleep(0.2)` between batches, one collection at a time, sorted by `_id`, resumable from last `_id`. Idempotent: re-runnable at any time. |
-| Archive instead of drop | The source collection is `renameCollection`d inside its own db to `_archived_<name>_<YYYYMMDD>` (metadata-only, instant, no extra RAM or disk). A mongodump of it is taken first, which satisfies the "archive before drop" convention. Rollback is rename back. |
-| Deploy | Backend and Celery workers restarted together with the same env (workers read the route table at import). Deploy is by hand (auto-deploy is not reliable): pull, check venv imports, restart backend + sales worker + linkedin-beat. |
-| Prod safety | Migration scripts require `--apply` and print every resolved `(db, coll)` first. Never run tests/smoke on the VM. |
+| Move, do not rename | A collection keeps its name when it changes db. Renames only for archive (C) |
+| Route table | `db.py` gets `ROUTES = {"leads_raw": ("torpedo", "leads_raw"), ...}` and `coll(name)`, resolved through `by_name()`. Mode per group from env `DB_ROUTE_<GROUP>` = `old` (default), `dual`, `new`. Call sites change mechanically: `client["email_automation"]["x"]` becomes `coll("x")` |
+| Provenance | Each copied doc gets `_mig: {src, batch, at}`. Business `source` field on every merge. `$unset` of `_mig` after cutover plus 30 days |
+| _id policy | Moves keep `_id` exactly, type included. Merges get a fresh ObjectId plus `legacy_id` and `legacy_coll`. Never coerce string ids (R1) |
+| Copy mechanics | Script, `bulk_write` of `ReplaceOne(upsert=True)` keyed by `_id`. Batches of 500, `sleep(0.2)`, one collection at a time, sorted by `_id`, resumable |
+| Archive, never drop | `renameCollection` in the same db to `_archived_<name>_<YYYYMMDD>`. Dump first (section 8). Drop only after 30 days, off-VM copy, owner go-ahead |
+| Deploy | By hand: pull, check venv imports, restart backend, sales worker and linkedin-beat together |
+| Prod safety | `--apply` required. Print every resolved `(db, coll)` first. Never run tests or smoke against the VM |
+| Plan drift | Re-run the inventory before every group. Stop and re-plan if a count moved more than 10% or a collection has a newer write (R13) |
 
-# 1. Target topology
+## 4. Group B: code only, no data touched
 
-## 1.1 Surviving databases
+Rollback for every B item: `git revert` of the deploy commit, deploy by hand.
 
-| Db | Role | Contents after restructure |
-|---|---|---|
-| crm_db | System of record | accounts, contacts, opportunities (RFQs), leads (qualified CRM leads), activities, projects, service_projects, audit_log, vendor_leads, party_relationships, users, marketing/site/SEO/ads collections (one copy), review_queue_items, pm_projects/pm_tasks/pm_time_entries, support ticket set |
-| finance_db | Money | unchanged: customers, invoices, vendors, estimates, bills, payments_*, expenses, zoho_*, bank_*, journal (billing_vendors dropped) |
-| torpedo_gmail | Mail store | email_metadata (mail pool), one mailbox registry, sync state, derived mail collections (classified_gmail, classified_emails, mail_summaries, mail_pool, mail_pool_stats_cache) |
-| torpedo | Outreach + lead-gen | outreach_*_v2 set, bounce suppression, kill switch, quota, leads_raw, leads_enriched, lead-gen caches/logs/ICP configs, Clay set, LinkedIn set, web_search_jobs, templates |
-| campaign_platform | Survey panel only | panelists, panel_invitation_log, panel_email_suppression, panel_rewards, panel_sessions, panel_vendors |
-| cint_research, cpx_research, traffic_flow_db | Survey routing | unchanged, plus survey_allocation collections folded into traffic_flow_db |
-| torpedo_settings | Config | app_settings, config, scheduler_config, ai_prompts, ai_governance_log, email_signatures, survey_filters, openai_usage_logs, cint_metrics, ladder_* |
-| ai_governance | AI guard | unchanged (email_classification_guard, labelled_examples, qwen_jobs); added to indexes.py |
-| qre_health_survey | External survey app | untouched (separate product on the VM) |
-
-Ten live dbs after cleanup (down from about 20). Rationale: a db boundary equals lifecycle and blast radius (CRM truth, money, mail volume, outreach send state, panel, config). A naming convenience stays a collection prefix, not a db.
-
-## 1.2 Retired databases
-
-| Db | Decision | Reason |
-|---|---|---|
-| email_automation | Retire in stages (map in 1.3) | about 180 collections, catch-all |
-| gmail_archive | Retire. `emails` diffed against torpedo_gmail.email_metadata by message id; unmatched rows copied in with `source: "gmail_archive"`; then archive | one legacy reader (routers/gmail.py:1755) |
-| operations_db | Retire. All collections to `crm_db.mystery_<name>` (prefix avoids collisions) | one writer (routers/mystery_shopping, the only module-level Motor client); the Phase 2 pre-flight lists the real names with `list_collection_names()` |
-| marketing_db | Retire. websites, navigation, pages, blog_posts to `crm_db.site_websites`, `site_navigation`, `site_pages`, `site_blog_posts` | marketing stack already lives in crm_db; routers/marketing_site is the only user |
-| prompt_management | Retire. Merge into `torpedo_settings.ai_prompts` with `source: "prompt_management"` | one user; prompts are config |
-| survey_allocation | Retire. respondents, surveys, survey_metrics, allocation_log to `traffic_flow_db.alloc_respondents`, `alloc_surveys`, `alloc_metrics`, `alloc_log` | allocation is routing; prefix avoids clash with cint/cpx surveys; writer is app/services/survey_allocation_service |
-| internal_db | DROP (archive first) | leads/clay_models only, likely dead; confirm no reads in logs before archive |
-| linkedin_db | Retire. automation_jobs to `torpedo.linkedin_automation_jobs` | joins the LinkedIn set moving from email_automation to torpedo |
-| cpx_db, cint_db, leads, ai_enrichment | Phantom dbs from typos | Phase 0 fixed the code; Phase 4 checks `listDatabases` and drops any that exist and are empty; if non-empty, mongodump and review by hand |
-
-## 1.3 email_automation collection map
-
-"Archive" means Phase 4 rename to `_archived_<name>_<YYYYMMDD>`. Archives are dumped off-VM and dropped after 30 days.
-
-| Group | Source collections | Destination | Reason |
+| ID | Work | Modules and references | Check before |
 |---|---|---|---|
-| Lead pool | leads_raw, leads_enriched | torpedo.leads_raw, torpedo.leads_enriched (moved, same names) | enrichment pool sits beside the outreach that consumes it; link field to outreach_leads_v2 (2.1) |
-| Leads legacy | leads | Archive | crm_db.leads already holds migrated rows (migrations/002); verify `legacy_id` coverage first |
-| Leads mail-derived | email_leads | torpedo.leads_raw with `source: "email_leads"` | same shape class, produced by ai_classifier |
-| Vendor leads | vendor_leads | crm_db.vendor_leads | 944 already flagged and copied 2026-10-24; this finishes it |
-| Companies | sales_accounts | crm_db.accounts (merge, 2.2) | duplicate CRM |
-| Companies | clients, vendors | crm_db.accounts (migrated by migrations/003); read-only mirror then Archive | routers still read them |
-| Company caches | company_cache, ai_discovered_companies, company_domains, company_enrichment_cache, company_type_usage | torpedo (same names) | lead-gen caches, not CRM entities |
-| Contacts | contacts, contact_history, email_extractions | crm_db.contacts (merge by email+account), crm_db.activities (`source: "contact_history"`), crm_db.email_extractions | second CRM written by the deleted crm_populator; readers remain |
-| RFQ | rfqs, rfq_candidates, rfq_decisions, rfq_review_queue, rfq | crm_db.opportunities (`source: "rfqs"`), crm_db.rfq_candidates, crm_db.rfq_decisions, crm_db.rfq_review_queue | RFQ is an opportunity (spine intent) |
-| Projects | projects, projects_qualification_backup_auto | crm_db.projects (2.5); backup collection Archive | |
-| Campaigns v1 | campaigns, campaign_sends, campaign_recipients, email_campaigns, email_variants, campaign_decisions, reply_decisions, campaign_stats, campaign_optimizations, campaign_reports, ab_tests, outreach_* (v1 DI set), automation_rules, reengagement_pool, lead_outreach_drafts, outreach_send_logs | Archive | v1 retired, v2 canonical; export campaigns + sends to CSV first |
-| Templates | templates, email_templates, outreach_templates | torpedo.templates (merge, `source` per origin) | |
-| Templates | whatsapp_templates | crm_db.whatsapp_templates (one copy) | |
-| Suppression | suppression_list | torpedo.outreach_bounce_suppression (`source: "suppression_list"`) | 2.6 |
-| Mail-derived | classified_gmail, classified_emails, mail_summaries, mail_pool, mail_sender_analysis, sender_metadata | torpedo_gmail (same names) | |
-| Mail stray | emails, email_conversations | merge into torpedo_gmail.email_metadata by message id where unmatched, else Archive | 2.4 |
-| Mailboxes | mailboxes, gmail_accounts, imap_accounts, gmail_account_usage | torpedo_gmail.workspace_mailboxes (merge, `kind`) | 2.8 |
-| Deliverability | domain_health, reputation_metrics, deliverability_alerts, email_events | torpedo (same names) | belongs to outreach sending |
-| Lead-gen ops | email_patterns, email_address_structures, email_domain_structures, web_search_jobs (+_archive), search_cache (+_metrics), search_plans_cache, search_query_leads, cse_query_ledger, google_cse_*, skrapp_usage, icp_configs, icp_segments, icp_search_hints, url_validation_*, batch_enrichment_*, extraction_backlog, ingestion_log, csv_column_mappings, lead_ai_classification_logs, lead_extraction_logs, enrichment_logs, company_enrichment_logs, enrichment_runs, dedup_index, dedup_logs, ai_classified_leads, ai_review_queue, potential_client_leads, error_tracking, scheduler_logs, agent_jobs, agent_configurations | torpedo (same names) | lead-gen runtime state |
-| LinkedIn | linkedin_connections, linkedin_sessions, linkedin_messages, linkedin_activities, linkedin_templates | torpedo (same names) | |
-| Marketing | content_items, gsc_*, inbox_items, review_queue_items, web_events, web_sessions, web_visitors, web_audiences, web_decisions, seo_issues, ad_accounts, ads, decisions, consents | crm_db (same names; crm_db copy wins on conflict, EA copy Archive after diff) | 2.7 |
-| Settings | app_settings, scheduler_settings, scheduler_state | torpedo_settings (2.9) | |
-| Usage | openai_usage_logs, ai_usage_logs | torpedo_settings.openai_usage_logs (merge, `source`) | |
-| Relationships | party_relationships | crm_db.party_relationships | override list is CRM truth (Hansa client, Cint vendor) |
-| Auth | users | crm_db.users | auth must not live in a catch-all; routers, app/security, rbac re-pointed together |
-| Panel | panel_vendors | campaign_platform.panel_vendors | |
-| Audit/activity | activities, audit_log, email_audit_log | crm_db.activities, crm_db.audit_log (merge with `source`) | spine already owns both |
-| Ops state | migrations_log, backfill_runs, reports, inbox_items, lists, review_queue_items | crm_db (same names; review queues merge with `queue` field) | |
-| Mail pipeline | threads, mail_followups, mail_events, vendor_bids | crm_db (same names) | outputs of mail_pipeline/runner |
-| Platform | ladder_jobs, ladder_spend, user_profiles | torpedo_settings | |
-| Analytics | cohorts, funnels, email_tracking, scheduled_reports | Archive | writers deleted on the cleanup branch |
-| Cleanup logs | six `*_cleanup_log`, email_recovery_log | DROP (Archive then 30 days) | one-off script residue |
+| B1 | Remove references to absent databases (internal_db, gmail_archive, prompt_management, cpx_db, cint_db, ai_enrichment, and `leads` used as a db name) | Grep string literals. Known reader: routers/gmail.py:1755 reads gmail_archive and silently returns nothing. Default: delete it if no UI calls it, else point it at torpedo_gmail.email_metadata | Typo fixes for cpx_db and cint_db landed. CI grep fails on these names (R5) |
+| B2 | Retire outreach v1 code | Writers from v1 list: routers/campaigns, routers/campaign_automation, automation/*, agents/campaign_autopilot, campaigns/*, leads/campaign_integration. Confirm `Depends(get_database)` is gone from outreach/router.py. Step 1: return 410 at each mount. Step 2 (7 days, no 410 hits in logs): delete | Routers may be mounted in main.py (grep include_router). UI check: grep frontend for `/campaigns` before step 1 |
+| B3 | Retire the dormant v1 sales pipeline. Never re-point it | sales/outreach_pipeline.py. Its collection campaign_platform.leads (193 docs, 2026-04-13) goes to C row 19. Four live modules also read it via db_pools (sales/validation.py, sales/tasks.py, routers/sales_outreach.py, app/services/crm_service.py). Their change waits for decision 2 | UI check on sales pages |
+| B4 | Re-point LinkedIn code to torpedo | linkedin_db (3 colls) and email_automation.linkedin_* (5 colls): all 0 docs. Target torpedo.linkedin_* (automation_jobs becomes torpedo.linkedin_automation_jobs). linkedin_automation/database.py, service.py | None (no data) |
+| B5 | Fix the index registry (no data touched) | (a) Move entries for surveys, survey_metrics, respondents, allocation_log from cint_research to survey_allocation. (b) Re-attribute the conflict at survey_allocation_service.py:95 to survey_allocation.survey_metrics. (c) Keep billing_vendors indexes until C archives it. (d) Resolve the five conflicts in the registry | Must land before `AUTO_CREATE_INDEXES=true` |
+| B6 | Env drift | Remove per-package `MONGO_DB_NAME` defaults (email_sync defaults to campaign_platform while services write torpedo_gmail; R2, R3) | Check prod env files for stale values. Startup log prints resolved `(db, coll)` |
 
-# 2. Entity consolidation (10 overlap groups)
+## 5. Group C: small data, archive in place
 
-## 2.1 Leads (7 stores, about 25 writers)
+Approval: owner go-ahead for the group. Each row also passes C0.
 
-| Item | Decision |
-|---|---|
-| Canonical, cold prospects | `torpedo.outreach_leads_v2` (send state, gates, suppression, enrollment). |
-| Canonical, qualified leads | `crm_db.leads` (post-reply, inbound, marketing form). Written only through crm_service. |
-| Enrichment pool | `torpedo.leads_raw` (staging) and `torpedo.leads_enriched` (verdicts: classification_basket, outreach_bucket). Moved, not merged. |
-| Link fields | `outreach_leads_v2.enriched_id` -> leads_enriched `_id`; `crm_db.leads.outreach_lead_id` -> v2 `_id`. |
-| Semantics warning | Merging leads_enriched into v2 would blur "this company was classified" with "this address may be mailed". The 2026-09-26 incident (enrollment read the wrong classifier, 8,759 REJECT/REVIEW leads mailed) came from that blur. Keep two collections plus a link; the send gate reads the verdict through the link. |
-| Provenance | email_leads rows into leads_raw: `source: "email_leads"`. email_automation.leads rows not already in crm_db.leads: `source: "legacy_leads"`, `legacy_id`. |
-| Mirrors | email_automation.leads_raw/leads_enriched are read-only mirrors in Phase 3, archived in Phase 4. campaign_platform.email_leads is dropped. |
-| Writers to re-point | leads_enriched (9): bounce_recovery, skrapp_jobs, company_fit, automation/reply_engine, outreach_engine/sending_engine, routers/sales_accounts, background_job_scheduler, bucket_classifier, leads/scheduler. leads_raw (3): email_processor, leads/router, email_pattern_system. email_leads: ai_classifier. vendor_leads: email_processor, scripts/classify_ai_database. |
+**C0 (per collection):** (1) its B item is deployed; (2) grep finds no writer; (3) inventory re-run shows newest write older than 60 days (or 0 docs) and nothing newer than the B deploy; (4) latest nightly backup has its OK marker (section 8).
 
-## 2.2 Accounts, customers, companies
+**C1 (action):** `db.getSiblingDB("<db>").getCollection("<name>").renameCollection("_archived_<name>_<YYYYMMDD>")`
 
-| Item | Decision |
-|---|---|
-| Canonical | `crm_db.accounts`, single dedupe path `crm_service.get_or_create_account`. |
-| Finance | `finance_db.customers` stays a separate entity by design; link is `customers.account_id` (backfill/finance_customers.py), `merged_into` marks losers. No change. |
-| sales_accounts | Merge into accounts. Match by normalized domain, then name. Matched rows add only missing fields (never overwrite) and append `sources: ["sales_accounts"]`. Unmatched rows become accounts with `lifecycle: "prospect"`, `source: "sales_accounts"`, `legacy_id`. |
-| Semantics warning | sales_accounts holds prospects scraped from mail, not companies we transact with. Do not set client or vendor on import. Relationship type is not derivable from the word RFQ; it comes only from party_relationships or an operator. If unmatched rows exceed 1,000, report to the owner before inserting. |
-| clients, vendors (EA) | Already in accounts via migrations/003. Read-only mirror, then Archive. |
-| company_cache, ai_discovered_companies | Not accounts. Move to torpedo; set `account_id` when a domain matches. |
-| Writers to re-point | routers/sales_accounts (the six cleanup scripts are one-off and left alone or deleted). |
+**C2 (rollback):** rename back. If a writer re-created the old name, stop and merge by hand. Never overwrite. Or `mongorestore --nsFrom/--nsTo` from the nightly dump.
 
-## 2.3 Outreach v1 vs v2
+### 5.1 Stale non-empty collections (last write before 2026-09-17), and rows 19 to 24
+| # | db.collection | Docs | MB | Last write | Action |
+|---|---|---:|---:|---|---|
+| 1 | email_automation.ai_review_queue | 15 | 0.0 | 2026-08-02 | Archive (live queue: torpedo_gmail.ai_review_queue, 6) |
+| 2 | email_automation.web_search_jobs_archive | 14 | 0.0 | 2026-06-16 | Archive |
+| 3 | email_automation.auto_classifier_stats | 1 | 0.0 | 2026-01-19 | Archive |
+| 4 | email_automation.company_enrichment_logs | 1 | 0.0 | 2026-01-26 | Archive |
+| 5 | email_automation.enrichment_logs | 1,000 | 0.0 | 2026-01-26 | Archive |
+| 6 | email_automation.crm_sync_logs | 200 | 0.0 | 2026-01-26 | Archive |
+| 7 | email_automation.agent_execution_logs | 20 | 0.0 | 2026-01-26 | Archive |
+| 8 | email_automation.scheduler_logs | 2,033 | 0.1 | 2026-05-02 | Archive |
+| 9 | email_automation.search_cache_metrics | 1,357 | 0.1 | 2026-05-02 | Archive |
+| 10 | email_automation.gemini_quota | 358 | 0.0 | 2026-04-28 | Archive |
+| 11 | email_automation.openai_quota | 16 | 0.0 | 2026-04-30 | Archive |
+| 12 | email_automation.openai_requests | 189 | 0.1 | 2026-04-30 | Archive |
+| 13 | email_automation.potential_client_leads | 53 | 0.0 | 2026-02-20 | Archive |
+| 14 | email_automation.reports | 2 | 0.0 | 2026-08-01 | Archive |
+| 15 | email_automation.templates | 10 | 0.0 | 2026-02-13 | Archive (v1 target torpedo.templates does not exist) |
+| 16 | email_automation.warm_outreach_queue | 1,210 | 0.2 | 2026-09-01 | Archive. C0 must confirm no send reader |
+| 17 | email_automation.mail_followup_drafts | 6,296 | 2.3 | 2026-09-02 | Archive |
+| 18 | Six cleanup logs: contact_identity 736, fabricated_domain 7, person_fallback 3,159, placeholder_accounts 4, rfq_backfill 668, websearch_accounts 1,368 | 5,942 | 0.6 | 2026-08-29 | Archive each (v1 said drop). email_recovery_log is absent |
+| 19 | campaign_platform.leads | 193 | 0.1 | 2026-04-13 | Archive after B3 |
+| 20 | campaign_platform.panelists_dedupe_backup | 2,974 | 0.3 | 2026-05-31 | Archive |
+| 21 | torpedo.outreach_campaigns_v2_backup_20261015 | 5 | 0.0 | 2026-04-09 | Archive |
+| 22 | torpedo.traffic | 494 | 0.2 | 2026-02-05 | Archive after C0 (traffic lives in traffic_flow_db) |
+| 23 | torpedo.vendors | 1 | 0.0 | 2026-02-04 | Archive |
+| 24 | crm_db.panel_mirror | 45,708 | 2.8 | 2026-06-08 | Archive after C0 finds no reader. If read, move to D (decision 4) |
 
-| Item | Decision |
-|---|---|
-| Canonical | v2 in `torpedo` (live, sends real mail). |
-| v1 | email_automation campaigns, campaign_sends, campaign_recipients, email_campaigns and the v1 outreach_* set: no data moved into v2 (outreach_engine/migration.py already did it). Export campaigns + sends to CSV in `docs/archive/`, then Archive in Phase 4. |
-| Writers | routers/campaigns, routers/campaign_automation, automation/*, agents/campaign_autopilot, campaigns/*, leads/campaign_integration. Decision: delete or return 410 at Phase 3 instead of re-pointing. Check no UI page still calls `/campaigns`. |
-| Latent bug | outreach/router.py `Depends(get_database)` lives in a file the cleanup branch deletes; confirm it is gone. |
+Rows 1 to 24: **68,092 docs, about 7 MB.**
 
-## 2.4 Email metadata and mail pool
+Conditional (archive only if no write after the B deploy; OpenAI path removed in A): campaign_platform.openai_requests (20,218 docs, last 2026-11-16 00:13) and campaign_platform.openai_quota (186, 2026-11-15 14:13).
 
-| Item | Decision |
-|---|---|
-| Canonical | `torpedo_gmail.email_metadata` (about 142k mails, reanalysis_v2 fields). It does not move; only stray copies move into it. |
-| Duplicates | campaign_platform.email_metadata, email_automation.emails, email_conversations, gmail_archive.emails. Diff by message id; absent rows are copied with `source: "<db>.<coll>"`; present rows are not touched; then Archive. |
-| email_sync | Its default `MONGO_DB_NAME` is campaign_platform while services write torpedo_gmail. Fixed in Phase 1 by `coll("email_metadata")` only (R2). |
-| mail_pool | `torpedo_gmail.mail_pool` canonical; email_automation.mail_pool merged by message id with `source`. Review queues: email_automation.review_queue_items and ai_review_queue merge into `crm_db.review_queue_items` with `queue: "mail"|"ai"`. |
-| Writers (6) | gmail_service, gmail_workspace_service, rfq_thread_text, qualification_autofill, shadow_replay, rfq_reset_rebuild. Do not run stray-copy merges while a mail reanalysis run is active (check `backfill_runs`). |
+### 5.2 Empty collections: archive when their group retires them
 
-## 2.5 Projects and RFQs
+| Where | Collections | Count |
+|---|---|---:|
+| linkedin_db | accounts, automation_jobs, opportunities | 3 |
+| email_automation, outreach v1 | campaigns, campaign_sends, campaign_recipients, campaign_send_queue, sends | 5 |
+| email_automation, mailbox copies | mailboxes, imap_accounts, gmail_account_usage | 3 |
+| email_automation, stray copies | emails, email_metadata, email_leads, clients, rfqs, panel_vendors, audit_log, email_audit_log | 8 |
+| torpedo_gmail | mailboxes, imap_accounts | 2 |
+| torpedo | app_settings | 1 |
+| finance_db | billing_vendors (after B5(c)) | 1 |
+| campaign_platform, non-panel | aliases, campaign_clay_configs, categorization_queue, cost_ledgers, cpx_callback_logs, email_metadata, emails, execution_logs, import_sessions, mailboxes, rate_limits, sources, sync_state, sync_states, url_parameters, workbook_cells, workbook_columns, workbook_rows, workbooks, workflow_tasks, workflows, ai_review_queue | 22 |
 
-| Item | Decision |
-|---|---|
-| RFQ canonical | `crm_db.opportunities` (bridges spine_rfq.py and backfill_spine_rfqs.py exist). email_automation.rfqs merged with `source: "rfqs"`, `legacy_id`, matched on thread/message id first so rows already bridged are not duplicated. |
-| crm_db.rfqs | Phantom (only marketing reads it). Count, Archive, re-point the marketing reader to opportunities. |
-| Project canonical | `crm_db.projects` (won_handoff, rfq_from_mail). email_automation.projects merged with `source: "ops_projects"`, `legacy_id`. |
-| Semantics warning | An opportunity is not a project. Do not merge them; link `projects.opportunity_id` and `service_projects.project_id`. Ops projects with no matching won opportunity import with `opportunity_id: null` and go on an owner review list. |
-| torpedo_settings projects/tasks/time_entries | Internal PM, a different meaning from client projects. Move to `crm_db.pm_projects`, `pm_tasks`, `pm_time_entries` (rename required to avoid colliding with crm_db.projects). Writer: projects/service.py only. |
-| campaign_platform.projects | Archive. |
-| String-_id phantoms | The merge skips and reports any source row with a string `_id` whose 24-hex form exists as an ObjectId in the target (R1). The "try as string _id" fallbacks (routers/cpx_api.py:330, routers/traffic.py:5410) are removed only after the Phase 2 histogram shows zero string ids in the affected collections. |
-| Writers (about 12 files) | projects (5 writers incl. qualification_autofill, backfill, routers, services); rfqs: department_router, sales/schemas. Re-point via `coll()`. |
+Total: **45 empties.** Other empty collections stay in place (no data, no cost).
 
-## 2.6 Suppression
+### 5.3 Stale but kept (no action)
 
-| Item | Decision |
-|---|---|
-| Canonical, cold mail | `torpedo.outreach_bounce_suppression` (8 files, name kept). email_automation.suppression_list merged in with `source: "suppression_list"`, lowercase email as the unique key. |
-| Panel | `campaign_platform.panel_email_suppression` stays. Semantics differ (panelist consent and bounce vs cold prospect). Not merged. |
-| Link | One helper `messaging/suppression.is_suppressed(email, scope)` with scope outreach, panel, all. The unsubscribe handler writes both stores with `source`. |
-| Gate | The unique index on normalized email is created only after the duplicate report is empty (R6). |
-| Writers | sales/outreach_pipeline, cold_outreach_router, messaging/suppression, panel_bounce_handler, scripts/migrate_suppressions. |
+cint_research.cint_entry_links (50, 2026-02-17); traffic_flow_db.survey_transactions (2) and cpx_entry_guards (1,270); torpedo.outreach_campaigns_v2 (5), outreach_mailboxes (1), torpedo_gmail.workspace_mailboxes (5); finance_db.vendors (36); survey_allocation.respondents (346, 2026-02-03); email_automation.dedup_index (8,626, read by ingest); icp_configs, icp_segments, csv_column_mappings, agent_configurations (config). The four `projects_*backup*` collections (24 docs, 2026-10-15 to 10-22) become stale about 2026-12-14. Already-archived names: crm_db._archived_records_20261003 (1,565) is decision 16; the 2026-10-24 `_archived_purged_leads` copies wait until 2026-11-23.
 
-## 2.7 Marketing (3 homes)
+## 6. Group D: large or live, each item needs its own approval
 
-| Item | Decision |
-|---|---|
-| Canonical | `crm_db` (marketing/schema.py already targets it). |
-| Moves | torpedo.seo_audits, seo_issues, cwv_results to crm_db (cwv_results exists there: merge with `source: "torpedo"`). email_automation duplicates of content_items, gsc_pages_daily, inbox_items, review_queue_items, web_events, web_sessions, web_visitors, whatsapp_templates, seo_issues: diff by `_id` and natural key, copy only missing rows, then Archive. |
-| Writers (about 12) | marketing/*, web_tracking/*. Mostly flip to `coll()`. |
-| Index | marketing/schema.py creates 1 index for 15+ collections; add them to indexes.py in Phase 1 (non-unique). |
+**Procedure (D1 to D9):**
+1. Pre-flight (read-only): inventory re-run, `_id` histogram, natural-key duplicate report.
+2. Owner approval recorded in section 10.
+3. Dual-write: `DB_ROUTE_<GROUP>=dual`. Old side authoritative. New side `update_one(..., upsert=True)` keyed by `_id`. New-side failures counted in `torpedo_settings.config.dualwrite_fail`, never raised. Exit: 48 h with 0 failures.
+4. Copy: script with `--apply`, off-peak, backup first (section 8).
+5. Verify: section 7. All must pass. If not, the group stays in `dual`.
+6. Cutover: `DB_ROUTE_<GROUP>=new`, deploy by hand, watch 7 days.
+7. Archive old side (group C rules) after 7 quiet days.
 
-## 2.8 Mailbox registries (8 collections)
+**Rollback at any step:** `DB_ROUTE_<GROUP>=old` and restart. New-side writes are inert. Remove with `deleteMany({"_mig.batch": "<run_id>"})` or drop the fresh collection.
 
-| Item | Decision |
-|---|---|
-| Canonical (sync accounts) | `torpedo_gmail.workspace_mailboxes` (12 writers). mailboxes, accounts, gmail_accounts, imap_accounts (both dbs) merged with `kind: "gmail"|"workspace"|"imap"`, `source`, unique key `email`. |
-| Outreach senders | `torpedo.outreach_mailboxes` stays (quota, warmup, kill switch). A mailbox can sync mail without being allowed to send, so no merge; link `mailbox_id` -> workspace_mailboxes `_id`. |
-| Secrets | Credential and token fields are copied opaque; the copy script never prints or logs them. |
-| Writers | gmail_service, gmail_workspace_service, email_sync, scripts. |
+| Group | Item | Docs | MB | Last write | Action |
+|---|---|---:|---:|---|---|
+| D1 Leads | torpedo.outreach_leads_v2 | 44,938 | 12.3 | 2026-11-02 | Canonical cold prospects. Never moves |
+| D1 | crm_db.leads | 13,238 | 1.5 | 2026-10-26 | Canonical qualified leads. Stays |
+| D1 | email_automation.leads_raw | 28,656 | 14.8 | 2026-10-26 | Move to torpedo.leads_raw |
+| D1 | email_automation.leads_enriched | 30,526 | 27.7 | 2026-11-09 | Move to torpedo.leads_enriched |
+| D1 | email_automation.leads | 339 | 0.2 | 2026-11-12 | Fill-only merge into crm_db.leads (`source: legacy_leads`) |
+| D1 | email_automation.vendor_leads | 2,848 | 1.1 | 2026-11-15 | Move to crm_db.vendor_leads (created fresh) |
+| D2 Accounts | crm_db.accounts | 10,390 | 2.0 | 2026-11-04 | Canonical. Dedupe via crm_service.get_or_create_account |
+| D2 | email_automation.sales_accounts | 5,983 | 0.5 | 2026-11-04 | Fill-only merge by normalized domain, then name. Unmatched become `prospect`. Owner review if unmatched above 1,000 |
+| D2 | email_automation.accounts (85), vendors (6) | 91 | 0.0 | 2026-10-19 / 10-31 | Same rule. No client or vendor type inferred on import |
+| D2 | finance_db.customers, finance_db.vendors | 2,500 | 0.8 | 2026-10-27 / 08-01 | Stay as separate entities. Link `account_id` |
+| D3 Contacts | crm_db.contacts | 4,388 | 0.7 | 2026-11-04 | Canonical |
+| D3 | email_automation.contacts | 5,706 | 0.7 | 2026-11-05 | Fill-only merge by lowercased email. `source: email_automation` |
+| D3 | email_automation.party_relationships | 19 | 0.0 | 2026-10-26 | Move to crm_db.party_relationships (created). Override list: Hansa client, Cint vendor |
+| D3 | email_automation.users | 1 | 0.0 | 2026-01-16 | Move to crm_db.users (created), same commit as the auth re-point |
+| D4 Projects | crm_db.projects, crm_db.opportunities | 1,963, 1,960 | 2.8 | 2026-11-05 | Canonical. Opportunity is not project: link, do not merge |
+| D4 | email_automation.projects | 503 | 0.3 | 2026-11-06 | Merge into crm_db.projects (`source: ops_projects`). No won opportunity: `opportunity_id: null`, review list |
+| D4 | email_automation.rfq_decisions, rfq_review_queue | 43, 2 | 0.1 | 2026-11-05 / 09-20 | Move to crm_db (created) |
+| D5 Suppression | torpedo.outreach_bounce_suppression | 40,942 | 1.8 | 2026-11-15 | Canonical cold-mail suppression. Unique email index exists |
+| D5 | email_automation.suppression_list | 40,797 | 2.3 | 2026-10-25 | Fill-only merge, lowercased key, `source: suppression_list` |
+| D5 | campaign_platform.panel_email_suppression | 29,427 | 1.4 | 2026-10-27 | Stays. Separate scope. Not merged |
+| D6 Mail | torpedo_gmail.email_metadata | 392,803 | 3,185.7 | 2026-11-16 08:22 | Canonical mail store. Does not move |
+| D6 | email_automation.classified_emails | 560,741 | 37.5 | 2026-11-16 04:47 | Move to torpedo_gmail.classified_emails |
+| D6 | email_automation.mail_summaries | 193,897 | 37.1 | 2026-11-16 07:47 | Move to torpedo_gmail.mail_summaries |
+| D6 | email_automation.classified_gmail | 6,939 | 4.2 | 2026-11-16 04:37 | Move to torpedo_gmail.classified_gmail |
+| D6 | email_automation.mail_decisions | 5,926 | 0.6 | 2026-11-16 08:17 | Recommended: include |
+| D6 | email_automation.mail_sender_analysis | 7,023 | 8.9 | no timestamp | Stays until R1 resolved (string ids) |
+| D7 Marketing | 14 live collections in email_automation (review_queue_items 1,331; touchpoints 14,673; keyword_positions 756; seo_issues 166; and others) | about 17,400 | about 20 | 2026-10-25 to 11-16 | Stays in email_automation. v1 crm_db target on hold |
+| D8 survey_allocation | surveys, survey_metrics | 2,745,990, 2,791,708 | 246.9, 91.5 | 2026-11-16 08:28 | Not moved. A move is a full 5.5M-doc copy, not a rename |
+| D9 Settings | torpedo_settings.app_settings (5), config (2) | 7 | 0.0 | n/a (string ids) | Canonical |
+| D9 | email_automation.app_settings (1), scheduler_settings (1) | 2 | 0.0 | n/a | Merge key by key into torpedo_settings. Conflicts to `app_settings_conflicts` |
+| D9 | email_automation.scheduler_state (2) | 2 | 0.0 | n/a | Merge last, inside dual-write window |
+| D10 Stays | ladder_jobs (ai_governance) | 29,583 | 1.7 | 2026-11-16 08:07 | Stays |
+| D10 | panel_invitation_log, panelists (campaign_platform) | 3,480,809, 224,010 | 429.5, 14.0 | 2026-11-15 / 10-31 | Stays (panel) |
+| D10 | cint_surveys, url_parameters, routing_sessions | 94,793, 793,175, 71,170 | 411.6, 366.1, 7.3 | 2026-11-16 / 11-13 | Stays (routing) |
+| D10 | extraction_backlog, email_address_structures | 2,634, 51,550 | 29.4, 10.6 | n/a (string ids) | Stays until R1 |
 
-## 2.9 Settings
+Group D totals to move: D1 62,369 docs; D2 6,074 rows; D3 5,726 docs; D4 548 docs; D5 40,797 rows; D6 761,577 docs (78.8 MB, plus 5,926 mail_decisions); D9 11 docs.
 
-| Item | Decision |
-|---|---|
-| Canonical | `torpedo_settings.app_settings` (about 30 files) and `config` (config_store). |
-| Merge | email_automation.app_settings (routers/operations.py:1444) merged key by key. On conflict torpedo_settings wins and the loser goes to `app_settings_conflicts` for owner review. |
-| Scheduler | `scheduler_config` canonical; scheduler_settings and scheduler_state merged with `kind: "settings"|"state"`. scheduler_state is hot runtime data: merge last, inside the dual-write window. |
-| Not merged | `ai_governance` stays its own db (AI guard blast radius). |
+Gates: D5 flip only with `torpedo.outreach_kill_switch` on. D6 copy only when no mail reanalysis run is active (`backfill_runs`, last 2026-11-16 03:45). D7 cannot start until `marketing/*` and `web_tracking/*` write targets are confirmed (R17).
 
-## 2.10 Vendors
+## 7. Verification (mongosh on the VM; save to `docs/archive/verify_<run_id>.txt`)
 
-| Item | Decision |
-|---|---|
-| Canonical | `crm_db.accounts` with `account_type: "vendor"` (relationship per party_relationships). |
-| Finance | `finance_db.vendors` stays (bills, payments); add `account_id` link (same pattern as customers). billing_vendors (index only) is dropped. |
-| Leads and panel | vendor_leads to crm_db.vendor_leads; panel_vendors to campaign_platform. |
-| Reader | routers/unified_vendors keeps merge-on-read but sources become accounts + the finance link. repositories/vendor_repo re-pointed via `coll()`. |
-| Semantics | Cint = vendor, Hansa = client (override list). A merge must never infer vendor or client from RFQ mail. |
-
-## 2.11 Second CRM (inventory group J)
-
-email_crm_pipeline (DB_CRM defaulting to email_automation) is deleted on the cleanup branch. Its output collections (contacts, sales_accounts, rfqs, contact_history, email_extractions) are handled in 1.3 and 2.2/2.5. After Phase 3 the env vars `CRM_TARGET_DB`, `EMAIL_SOURCE_DB` are removed.
-
-# 3. Migration sequence
-
-All phases run per collection group, not big-bang. Group order, lowest risk first:
-
-| Order | Group | Why here |
-|---|---|---|
-| 1 | internal_db, cleanup logs, gmail_archive, prompt_management, marketing_db, operations_db, linkedin_db | few readers, no live writes |
-| 2 | settings, templates, relationships, users | small, read-heavy |
-| 3 | marketing duplicates, review queues | no sends depend on them |
-| 4 | lead-gen ops and caches, leads_raw/leads_enriched | many files, mechanical |
-| 5 | mailbox registry, mail stray copies | touches sync; mail reanalysis idle |
-| 6 | suppression | send path; outside send windows |
-| 7 | sales_accounts, contacts, rfqs, projects merges | semantic merges, owner review in the loop |
-| 8 | campaigns v1 retirement | last; route deletion |
-
-## Phase 1: Dual-write / shadow (code deploy, no data moved)
-
-| Step | Action |
-|---|---|
-| 1 | Add `ROUTES`, `coll()` and `DB_ROUTE_*` modes to `db.py`. Default `old`: behavior identical to today. |
-| 2 | In `dual` mode, writes go to old first, then to new via `update_one(..., upsert=True)` keyed by `_id`. A failure on the new side is logged and counted (`dualwrite_fail` in torpedo_settings.config), never raised. Reads stay on old. |
-| 3 | Add missing collections to `indexes.py` (non-unique only): marketing set in crm_db, torpedo extras, ai_governance, cint_research. |
-| 4 | Flip `DB_ROUTE_<GROUP>=dual` one group at a time, restart backend + workers. |
-| 5 | Fix env drift: remove per-package `MONGO_DB_NAME` defaults; email_sync and leads read the route table only. |
-
-Backup before the first flip:
 ```
-nice -n 19 ionice -c3 mongodump --uri="$MONGO_URI" --db=torpedo --gzip --archive=/var/backups/mongo/torpedo_20261201_p1.gz
-nice -n 19 ionice -c3 mongodump --uri="$MONGO_URI" --db=email_automation --gzip --archive=/var/backups/mongo/ea_20261201_p1.gz
-```
-Run one at a time; check `df -h /var/backups` and `free -m` first; use `--excludeCollection` for large low-value logs (web_events, search_cache).
-
-Rollback: set `DB_ROUTE_<GROUP>=old`, restart. New-side writes are inert (nothing reads them) and are removed by `deleteMany({"_mig.batch": ...})` or by dropping the new collection.
-
-Exit criteria: 48 hours of dual-write with `dualwrite_fail` = 0 per group.
-
-## Phase 2: Copy with provenance and verification
-
-Per group, off-peak (India night), one collection at a time, abort if swap above 60% or load above 3. llama servers untouched.
-
-| Step | Action |
-|---|---|
-| 1 | Pre-flight (read-only): per source collection count, `_id` type histogram, duplicate report for the planned unique key. |
-| 2 | Run the copy script (Standing rules); `_mig.batch` set to the run id. |
-| 3 | Run the verification below. All must pass. |
-| 4 | Create unique indexes on the new collection only after the duplicate report is empty (R6). |
-
-Backup (only for destinations that already exist and receive merges; fresh destinations roll back by drop):
-```
-nice -n 19 ionice -c3 mongodump --uri="$MONGO_URI" --db=<dest_db> --collection=<coll> --gzip --archive=/var/backups/mongo/<dest_db>_<coll>_pre_p2.gz
-```
-
-Verification (mongosh, on the VM; output saved to `docs/archive/verify_<batch>.txt`):
-```
-// 1. counts: provenance-tagged dst rows must equal src count
+// 1. Counts: dst tagged rows equal src count (D1 example)
 db.getSiblingDB("email_automation").leads_enriched.countDocuments({})
 db.getSiblingDB("torpedo").leads_enriched.countDocuments({"_mig.src":"email_automation.leads_enriched"})
 
-// 2. _id type histogram, must match src vs dst; string ids are reported
+// 2. _id type histogram, src and dst must match (string ids reported)
 db.leads_enriched.aggregate([{$group:{_id:{$type:"$_id"},n:{$sum:1}}}])
 
-// 3. missing ids: page src ids 50k at a time, $in against dst, expect 0 missing
+// 3. Missing ids: page src ids 50k at a time, $in against dst, expect 0
 
-// 4. freshness after dual-write: max(updated_at) dst >= src
+// 4. Freshness: max(updated_at) dst >= src
 db.leads_enriched.aggregate([{$group:{_id:null,m:{$max:"$updated_at"}}}])
 
-// 5. sample equality: 200 docs via $sample on src, fetch by _id on dst,
-//    compare after removing _mig; mismatches must be 0
+// 5. Sample equality: 200 docs via $sample on src, fetch by _id on dst, compare minus _mig. Mismatches 0
 
-// 6. natural-key duplicates on merge destinations
-db.accounts.aggregate([{$group:{_id:"$domain_normalized",n:{$sum:1}}},{$match:{n:{$gt:1}}},{$count:"dups"}])
+// 6. Natural-key duplicates on merge destinations
+db.accounts.aggregate([{$group:{_id:"$domain",n:{$sum:1}}},{$match:{n:{$gt:1}}},{$count:"dups"}])
 db.outreach_bounce_suppression.aggregate([{$group:{_id:{$toLower:"$email"},n:{$sum:1}}},{$match:{n:{$gt:1}}},{$count:"dups"}])
 
-// 7. provenance coverage on merges
+// 7. Provenance coverage on merges
 db.accounts.aggregate([{$group:{_id:"$source",n:{$sum:1}}}])
+
+// 8. D6: tagged copy count equals src; email_metadata count unchanged
+db.getSiblingDB("torpedo_gmail").classified_emails.countDocuments({"_mig.src":"email_automation.classified_emails"})
+db.getSiblingDB("torpedo_gmail").email_metadata.estimatedDocumentCount()
 ```
 
-Group checks: suppression: every email in `suppression_list` exists in `outreach_bounce_suppression` (not-found count 0). Accounts: unmatched sales_accounts count reported before insert. Mail: email_metadata count grows only by the diff report. Mailboxes: each `email` present once.
+## 8. Backups
 
-Rollback: `db.<coll>.deleteMany({"_mig.batch":"<batch>"})` for merges into existing collections; `drop()` for fresh destinations. Sources untouched and dual-write still on, so no data is lost.
+**Nightly (existing):** `/var/www/campaign_platform/backups/<timestamp>/full.archive.gz`, `latest` symlink. Latest: `20261115T213001Z`, 1,385,875,451 bytes, OK marker and dump.log present (2026-11-16 03:00 IST). Before any C or D group: confirm OK marker and age under 24 h. Disk: 120 GB free on `/`.
 
-## Phase 3: Cut reads over
-
-| Step | Action |
-|---|---|
-| 1 | Re-grep the old `db.collection` pair across the repo and Celery task modules; every hit goes through `coll()`. Add one test per group asserting the route resolves to the expected `(db, coll)` and the code under test calls it (R5). |
-| 2 | Flip `DB_ROUTE_<GROUP>=new`: writes go to new first and are mirrored back to old, so old stays warm for rollback. |
-| 3 | Deploy, restart backend + sales worker + linkedin-beat. Smoke with read-only endpoints only. |
-| 4 | Watch 7 days: error rate, `dualwrite_fail`, mail reanalysis jobs, outreach send counters, panel completion rate. |
-
-Backup immediately before each flip:
+**Per group:**
 ```
-nice -n 19 ionice -c3 mongodump --uri="$MONGO_URI" --db=<dest_db> --gzip --archive=/var/backups/mongo/<dest_db>_pre_cut_20261208.gz
+nice -n 19 ionice -c3 mongodump --uri="$MONGO_URI" --db=<db> --collection=<coll> --gzip --archive=/var/www/campaign_platform/backups/<run_id>/<db>_<coll>.archive.gz
 ```
+Exclude from any full dump: traffic_flow_db.url_parameters, campaign_platform.panel_invitation_log, survey_allocation.surveys, survey_allocation.survey_metrics. One dump at a time. Check `df -h` and `free -m` first.
 
-Rollback: `DB_ROUTE_<GROUP>=old`, restart. Reads return to old, which has been mirrored; no data operation needed. If mirror failures are non-zero, the group stays in `dual`.
-
-Special gates: suppression flips only between send windows with `outreach_kill_switch` on for the flip (off again after a read-only check). Mailboxes flip only while no mail sync is running.
-
-## Phase 4: Drop with dated archive
-
-| Step | Action |
-|---|---|
-| 1 | Stop the reverse mirror (route stays `new`), confirm 7 quiet days. |
-| 2 | Final dump: `mongodump --uri="$MONGO_URI" --db=<old_db> --collection=<coll> --gzip --archive=/var/backups/mongo/<old_db>_<coll>_final_20261215.gz` |
-| 3 | `db.<coll>.renameCollection("_archived_<coll>_20261215")` in the old db (metadata-only). |
-| 4 | After 30 more days: copy the dumps off-VM, then `drop()` the `_archived_*` set. When a db has no live collections, drop the db. |
-| 5 | Remove the old side of `ROUTES`, the `DB_ROUTE_*` flags and retired env vars (`MONGODB_DB`, `MONGODB_DATABASE`, `CRM_TARGET_DB`, `EMAIL_SOURCE_DB`, `LEAD_AGENTS_DB`). `updateMany({}, {$unset:{_mig:""}})` in batches. |
-
-Rollback: `renameCollection` back to the original name (instant), or `mongorestore --nsFrom/--nsTo` from the final dump; then set the route flag to `old`.
-
-# 4. Risk register
+## 9. Risk register (updated to prod)
 
 | # | Risk | Likelihood / impact | Mitigation |
 |---|---|---|---|
-| R1 | String vs ObjectId `_id` phantoms (4 project copies re-IDed 2026-10-03; main.py:4575; fallbacks in cpx_api and traffic) | Medium / high: duplicates or lost joins after a merge | `_id` histogram in Phase 2 pre-flight; moves preserve type; merges add `legacy_id`; skip-and-report on 24-hex collision; fallbacks removed only after zero string ids |
-| R2 | email_sync defaults to campaign_platform while services write torpedo_gmail | High / medium: sync writes to the wrong db, mail pool goes stale | Phase 1 step 5; `coll("email_metadata")` only; startup log prints resolved `(db, coll)` per route; freshness check (verification 4) |
-| R3 | `MONGO_DB_NAME` means different dbs per package (torpedo vs campaign_platform); MONGODB_DB, MONGODB_DATABASE | High / high | Env vars removed from db selection; the route table is the only selector; deploy checks env files for stale values (an empty MONGO_URI env file once crash-looped linkedin celery) |
-| R4 | Shared 8GB VM memory during copies (swap-saturated v1+v2; the llama cache-ram collapse) | Medium / high: VM collapse, Mongo OOM | one collection at a time, batches of 500, sleeps, nice/ionice, off-peak, abort at swap > 60% or load > 3; no parallel mongodump |
-| R5 | Tests never exercise db selection (fakes monkeypatch per-module helpers; `_fakemongo` does not pin a db name) | High / medium: silent mis-routing ships | `tests/test_routes.py` asserts the route table; `_fakemongo` records `(db, coll)` accessed, asserted in one test per migrated group; CI grep fails on `client["<retired_db>"]` and retired db literals |
-| R6 | Unique-index creation on dirty data (suppression emails, account domains, mailbox emails) | High / medium: build fails or blocks writes | duplicate report first; dedupe with provenance; `partialFilterExpression` to skip nulls; create on the new collection only, never on a live source |
-| R7 | No transactions: a crash mid-copy or mid-merge leaves partial state | Medium / medium | idempotent upsert copy by `_id`; `_mig.batch` makes every run undoable; merges are fill-only |
-| R8 | Semantic over-merge (prospect treated as client, REJECT lead mailed, panel opt-out lost) | Medium / high | links not merges for leads, opportunities vs projects, panel suppression; no client/vendor inferred on import; owner review lists for unmatched sales_accounts and ops projects |
-| R9 | Concurrent sessions editing the same tree and VM | High / medium | one group per deploy; explicit-path staging; verify the deployed commit on the VM; scripts require `--apply` |
-| R10 | Live sends depend on moved collections (suppression, kill switch, v2 leads) | Low / very high: mail to suppressed or rejected leads | v2 leads/sends/campaigns never change db; only the suppression merge touches the send path, gated by kill switch and send windows |
-| R11 | Import-time and class-held clients cache an old route after a flip | Medium / medium | workers restart with the backend; mode logged at import; a heartbeat in torpedo_settings.config compares route modes across processes and alerts on a mismatch |
-| R12 | Disk space for dumps and archives on the VM | Low / medium | `df -h` check per phase; dumps copied off-VM before Phase 4 step 4; documented `--excludeCollection` for low-value logs |
+| R1 | String vs ObjectId `_id`. Sample shows strings in email_address_structures (51,550), company_types (13,307), skrapp_companies (13,230), email_domain_structures (7,780), mail_sender_analysis (7,023), contact_icp_checks (3,265), extraction_backlog (2,634). Earlier phantoms: 4 project copies re-IDed 2026-10-03 | Medium / high | Histogram in pre-flight. Moves keep type. Merges add `legacy_id`. Skip and report 24-hex collisions. Remove string fallbacks (cpx_api, traffic) only at zero string ids |
+| R2 | email_sync defaults to campaign_platform, services write torpedo_gmail. campaign_platform.email_metadata is 0 docs today | Low now / medium | B6. Startup log of resolved routes. Freshness check |
+| R3 | `MONGO_DB_NAME` means different dbs per package; MONGODB_DB, MONGODB_DATABASE also exist. An empty MONGO_URI env file once crash-looped linkedin celery | High / high | Route table is the only selector (B6). Deploy checks env files |
+| R4 | Shared 8 GB VM with v2 and llama servers | Medium / high | One collection at a time, batches of 500, sleeps, nice and ionice, off-peak, abort on swap above 60% or load above 3 |
+| R5 | Tests never exercise db selection | High / medium | `tests/test_routes.py` asserts routes. CI grep fails on retired names |
+| R6 | Unique indexes on dirty data. Conflicts: outreach_leads_v2 (unique lead_id and email vs registry non-unique), leads_raw email, panelists email (unique intended), email_automation.leads email (339 rows), search_cache name | High / medium | Duplicate report first. partialFilterExpression for nulls. Create on new collection only. Resolve in B5(d) |
+| R7 | No transactions; crash mid-copy leaves partial state | Medium / medium | Idempotent upsert by `_id`. `_mig.batch` undo. Merges fill-only |
+| R8 | Semantic over-merge: prospect treated as client, REJECT lead mailed, panel opt-out lost | Medium / high | Links not merges. No client or vendor inferred on import |
+| R9 | Two sessions share tree and VM | High / medium | One group per deploy. Explicit-path staging. Verify deployed commit |
+| R10 | Live sends depend on suppression, kill switch, v2 leads. outreach_sends_v2 idle since 2026-10-23 | Low / very high | v2 leads, sends, campaigns never change db. Suppression flips only with kill switch on |
+| R11 | Import-time clients cache old route after flip | Medium / medium | Workers restart with backend. Mode logged at import. Heartbeat compares modes |
+| R12 | Dump disk space | Low / medium | 120 GB free. `df -h` per group. Off-VM copy before C3 |
+| R13 | **Plan drift from prod.** The 2026-11-16 inventory contradicted v1 in at least 12 places | High / high | Re-run inventory before every group. Stop if a count moved more than 10% or a newer write exists. Inventory older than 7 days is stale |
+| R14 | Readers of absent dbs return nothing silently (routers/gmail.py:1755) | High / low today | B1 removes or re-points them |
+| R15 | Archive rename, then a writer re-creates the old name (split brain) | Medium / medium | C0 steps 2 and 3. C2 never overwrites |
+| R16 | Registry builds indexes in the wrong db (cint_research.surveys, survey_metrics, respondents, allocation_log do not exist there). Building them creates empty collections | Medium / low | B5(a). AUTO_CREATE_INDEXES stays false until B5 |
+| R17 | Marketing code targets crm_db; data lives in email_automation. Writes could land in a new crm_db collection | Medium / medium | Confirm write target of marketing/* and web_tracking/* before D7 |
+| R18 | ai_governance per-db total says 4 collections (31,132 docs); table lists 3 (30,944) | Known / low | Re-run inventory with the 4th collection named before C touches ai_governance |
 
-# 5. Effort (file touches, derived from the inventory writer lists)
+## 10. What the owner must decide
 
-Counts are modules to edit, not call sites. The 85 one-off scripts are excluded except those run by cron or Celery.
-
-| Phase | Work | Files |
-|---|---|---|
-| 1 | `db.py` route table + dual-write helper; `indexes.py` additions; env drift fixes (email_sync/router, leads/*, cold_outreach_router, outreach_unsubscribe) | about 20 |
-| 1 | Route-table tests, `_fakemongo` db recording | about 4 |
-| 2 | Migration runner + one config per group, verification script, pre-flight report | about 4 new files, no existing code touched |
-| 3 | Leads and lead-gen (leads_enriched 40 users, leads_raw 35, overlapping) | about 50 |
-| 3 | Accounts, contacts, RFQ, projects, clients/vendors mirrors | about 35 |
-| 3 | Mail and mailboxes, review queues | about 20 |
-| 3 | Marketing and web_tracking | about 16 |
-| 3 | Settings, templates, users (routers, security, rbac), party_relationships | about 25 |
-| 3 | Suppression | about 7 |
-| 3 | Campaigns v1 retirement (delete or 410) | about 15 |
-| 3 | Small dbs (gmail_archive 1, operations_db 1, marketing_db 1, prompt_management 1, survey_allocation 4, linkedin_db 3) | about 11 |
-| 4 | Remove old route side, env vars, `_mig` unset script | about 10 |
-
-Total about 190 file-touches, roughly 180 of them mechanical `coll()` swaps in Phase 3. Files that touch several groups count once per group, so unique files are closer to 140. Writers already deleted on the cleanup branch (about 30 files) come off the totals. Phase 3 groups 3, 4, 5, 7 each exceed 10 files, so the owner's go-ahead is needed before each starts.
-
-## Defaults applied unless the owner objects
-
-| Question | Default |
-|---|---|
-| Is any UI still calling v1 `/campaigns` routes? | Assume no: return 410 at Phase 3 |
-| Downtime window? | None assumed; suppression flip uses the kill switch |
-| Keep `_archived_*` for 30 days before drop? | Yes |
+| # | Decision | Options | Recommendation | Data involved |
+|---|---|---|---|---|
+| 1 | Approve group B (code-only; deploy by hand) | Approve all / per item / defer | Approve all. Campaign routes return 410 first | 0 docs |
+| 2 | Legacy v1 sales pipeline modules (sales/outreach_pipeline.py, sales/validation.py, sales/tasks.py, routers/sales_outreach.py, crm_service.py lead update) use campaign_platform.leads | Retire the pipeline / keep it isolated on campaign_platform.leads / point at crm_db.leads | Keep isolated now (done in code 2026-11-16), then retire. Never point it at crm_db.leads or email_automation.leads: this pipeline sends mail and has been dormant since 2026-04 | 193 docs, last write 2026-04-13 |
+| 3 | Approve group C (rows 1 to 24, 45 empties) | Approve all / per row after C0 / defer | Per row after C0 | 68,092 stale docs (about 7 MB) |
+| 4 | crm_db.panel_mirror | Archive after C0 / keep / move to campaign_platform | Archive after C0 if no reader; else keep | 45,708 docs, 2.8 MB |
+| 5 | D1 leads move | Move / leave | Move | 62,369 docs, 43.8 MB |
+| 6 | D2 accounts merge | Merge fill-only / leave | Merge fill-only | 6,074 rows into 10,390 |
+| 7 | D3 contacts, relationships, users | Merge / leave | Merge. Users move with auth | 5,726 docs, 1 user |
+| 8 | D4 projects and RFQ rows | Merge / leave | Merge. Review list for unmatched ops projects | 548 docs |
+| 9 | D5 suppression merge | Merge / keep two stores | Merge fill-only. Panel stays separate. Kill switch on for the flip | 40,797 rows into 40,942 |
+| 10 | D6 mail derivatives into torpedo_gmail; D7 marketing location | D6: move / leave (EA keeps 1.0M docs). D7: stay / move to crm_db | D6: move, include mail_decisions. D7: stay in email_automation | D6 761,577 docs, 78.8 MB (+5,926). D7 about 17,400 docs |
+| 11 | D8 survey_allocation | Keep / move to traffic_flow_db (v1) | Keep. Not moved, not retired | 5,538,044 docs, 338.7 MB |
+| 12 | D9 settings; ladder_* location | Merge; ladder in ai_governance / move ladder to torpedo_settings (v1) | Merge settings. Ladder stays in ai_governance | 11 docs. Ladder 29,583 docs |
+| 13 | Tiny live: operations_db (36), marketing_db (3), campaign_platform.sales_dashboards (5), sales_reports (4) | Move to crm_db / keep | Move to crm_db (mystery_shopping_audits, site_websites, sales_dashboards, sales_reports). Drop source dbs only with owner go-ahead | 48 docs |
+| 14 | crm_db.invoices (297) vs finance_db.invoices (290) | finance canonical / crm canonical | finance_db.invoices canonical. Archive crm_db.invoices after diff | 587 docs |
+| 15 | surveyfieldwork (13 empty colls, not in owner topology) | Keep / archive now | Keep until its owner confirms it is unused | 0 docs |
+| 16 | Archived leftovers: crm_db._archived_records_20261003, finance_db._removed_test_residue_20261002, crm_db._archived_test_leads_20261026 | Drop after off-VM copy / keep | Drop first two after off-VM copy. Drop the 10-26 archive on or after 2026-11-25 | 1,590 docs |
+| 17 | AUTO_CREATE_INDEXES | Keep false / true now | Keep false until B5 merged | 0 docs |

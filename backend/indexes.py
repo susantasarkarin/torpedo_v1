@@ -107,7 +107,8 @@ INDEXES = {
             ([("company_brand", 1), ("step_type", 1)], {}),
         ],
         "outreach_sends_v2": [
-            ("message_id", {"unique": True}),   # sending_engine + workflow_engine enforce this
+            # 2026-11-16: message_id is not a field on any prod document; sends carry gmail_message_id.
+            ("gmail_message_id", {"sparse": True}),
             ([("campaign_id", 1), ("lead_id", 1)], {}),
             ([("status", 1), ("scheduled_at", 1)], {}),
         ],
@@ -428,7 +429,7 @@ INDEXES = {
             ('query_hash', {'unique': True}),
             ('created_at', {}),
             ('provider', {}),
-            ([('job_title', 1), ('industry', 1), ('location', 1)], {'name': 'search_cache_components'}),
+            ([('job_title', 1), ('industry', 1), ('location', 1)], {}),  # prod name: job_title_1_industry_1_location_1
             ("expires_at", {"expireAfterSeconds": 0}),   # TTL, search_cache expiry
         ],
         "search_cache_metrics": [
@@ -451,7 +452,8 @@ INDEXES = {
             ([('status', 1), ('created_at', -1)], {'name': 'rfqs_status_date'}),
         ],
         "leads_raw": [
-            ("email", {"unique": True, "sparse": True}),   # canonical_ingestion.py
+            # 2026-11-16: plain. Prod has 47 duplicate email groups, so unique cannot be built.
+            ("email", {}),   # canonical_ingestion.py, email_processor.py
             ("linkedin_url", {"unique": True, "sparse": True}),
         ],
         # marketing/schema.py (DB = email_automation; not written by any crm writer)
@@ -632,7 +634,7 @@ INDEXES = {
             ('decision_type', {}),
         ],
         "marketing_eval_runs": [
-            ([('at', -1)], {}),   # marketing/schema.py has this as a bare tuple (unpack bug, see HANDOFF)
+            ([('at', -1)], {}),   # marketing/schema.py entry fixed 2026-11-16 (was a bare tuple)
         ],
         "marketing_reports": [
             ('week', {'unique': True}),
@@ -702,11 +704,6 @@ INDEXES = {
             ([('provider', 1), ('external_id', 1)], {}),
             ([('provider', 1), ('is_active', 1)], {}),
         ],
-        "survey_metrics": [
-            ([('survey_id', 1)], {}),
-            ([('provider', 1)], {}),
-            ([('last_updated', -1)], {}),
-        ],
         "allocation_log": [
             ([('respondent_id', 1)], {}),
             ([('survey_id', 1)], {}),
@@ -714,6 +711,13 @@ INDEXES = {
             ([('timestamp', -1)], {}),
             ([('status', 1)], {}),
             ([('timestamp', 1)], {'expireAfterSeconds': 2592000}),
+        ],
+    },
+    "survey_allocation": {
+        # 2026-11-16: survey_metrics lives in survey_allocation, not cint_research.
+        # Prod: survey_id unique (survey_allocation_service._create_indexes), no duplicates.
+        "survey_metrics": [
+            ([('survey_id', 1)], {'unique': True}),
         ],
     },
     "cpx_research": {
@@ -821,7 +825,24 @@ def create_index_safe(collection, keys, **kwargs):
 # Registry driver
 # ---------------------------------------------------------------------------
 def _new_stats():
-    return {"created": 0, "existing": 0, "conflicts": [], "failed": [], "missing": []}
+    return {"created": 0, "existing": 0, "conflicts": [], "failed": [], "missing": [], "drift": []}
+
+
+# Options whose mismatch between registry and live index is reported as drift.
+_DRIFT_OPTS = ("unique", "sparse", "expireAfterSeconds", "partialFilterExpression")
+
+
+def _option_drift(opts, live):
+    """Option names where the registry spec and the live index disagree."""
+    drifted = []
+    for key in _DRIFT_OPTS:
+        want = opts.get(key)
+        have = live.get(key)
+        if key in ("unique", "sparse"):
+            want, have = bool(want), bool(have)
+        if want != have:
+            drifted.append("%s: registry=%r live=%r" % (key, want, have))
+    return drifted
 
 
 def ensure_indexes(db_names=None, client=None, build=True):
@@ -835,8 +856,10 @@ def ensure_indexes(db_names=None, client=None, build=True):
 
     Returns:
         {db_name: {"created": int, "existing": int, "conflicts": [str],
-                   "failed": [str], "missing": [str]}}
+                   "failed": [str], "missing": [str], "drift": [str]}}
         "missing" is only filled when build is False.
+        "drift" lists existing indexes (same name and keys) whose unique/sparse/
+        expireAfterSeconds/partialFilterExpression differ from the registry; not rebuilt.
     """
     names = list(db_names) if db_names else list(INDEXES)
     summary = {}
@@ -871,6 +894,9 @@ def ensure_indexes(db_names=None, client=None, build=True):
                     special = any(d in ("text", "hashed") for _, d in want)
                     if special or [tuple(k) for k in info[name].get("key", [])] == want:
                         stats["existing"] += 1
+                        # Same name, same keys: report option drift but never rebuild.
+                        for item in _option_drift(opts, info[name]):
+                            stats["drift"].append("%s.%s: %s" % (coll_name, name, item))
                     else:
                         stats["conflicts"].append("%s.%s: name taken by different keys" % (coll_name, name))
                     continue
@@ -900,10 +926,10 @@ def ensure_indexes(db_names=None, client=None, build=True):
                     stats["failed"].append("%s.%s: %s" % (coll_name, name, e))
 
         logger.info(
-            "index registry %s: created=%d existing=%d conflicts=%d failed=%d missing=%d",
+            "index registry %s: created=%d existing=%d conflicts=%d failed=%d missing=%d drift=%d",
             db_name, stats["created"], stats["existing"], len(stats["conflicts"]),
-            len(stats["failed"]), len(stats["missing"]))
-        for line in stats["conflicts"] + stats["failed"]:
+            len(stats["failed"]), len(stats["missing"]), len(stats["drift"]))
+        for line in stats["conflicts"] + stats["failed"] + stats["drift"]:
             logger.warning("index registry %s: %s", db_name, line)
     return summary
 

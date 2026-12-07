@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 
 from celery_app import celery_app
-from db_pools import get_ai_db, get_ai_collection
+from db import panel
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +47,8 @@ def process_email_with_agent1(
     task_id = self.request.id
     
     # Use AI pool for database operations
-    leads_collection = get_ai_collection('email_leads')
-    summaries_collection = get_ai_collection('ai_summaries')
+    leads_collection = panel()['email_leads']
+    summaries_collection = panel()['ai_summaries']
     
     try:
         # Get the lead
@@ -182,9 +182,9 @@ def categorize_batch_with_agent2(
     task_id = self.request.id
     
     # Use AI pool
-    summaries_collection = get_ai_collection('ai_summaries')
-    categories_collection = get_ai_collection('ai_categories')
-    runs_collection = get_ai_collection('categorization_runs')
+    summaries_collection = panel()['ai_summaries']
+    categories_collection = panel()['ai_categories']
+    runs_collection = panel()['categorization_runs']
     
     try:
         # Get summaries
@@ -299,8 +299,8 @@ def process_new_leads_pipeline(
     task_id = self.request.id
     
     # Use AI pool
-    leads_collection = get_ai_collection('email_leads')
-    summaries_collection = get_ai_collection('ai_summaries')
+    leads_collection = panel()['email_leads']
+    summaries_collection = panel()['ai_summaries']
     
     # Find unprocessed leads
     query = {"ai_processed": {"$ne": True}}
@@ -362,9 +362,9 @@ def get_ai_processing_stats() -> Dict[str, Any]:
     from datetime import timedelta
     
     # Use AI pool
-    leads_collection = get_ai_collection('email_leads')
-    summaries_collection = get_ai_collection('ai_summaries')
-    runs_collection = get_ai_collection('categorization_runs')
+    leads_collection = panel()['email_leads']
+    summaries_collection = panel()['ai_summaries']
+    runs_collection = panel()['categorization_runs']
     
     now = datetime.utcnow()
     last_24h = now - timedelta(hours=24)

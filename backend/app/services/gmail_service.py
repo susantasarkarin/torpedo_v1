@@ -161,7 +161,11 @@ class GmailService:
     RETRY_DELAY = 1.0
     
     def __init__(self, mongo_uri: Optional[str] = None, db_name: str = "torpedo_gmail"):
-        """Initialize Gmail service on the shared db.py handle (mongo_uri is ignored)."""
+        """Initialize Gmail service on the shared db.py handle.
+
+        mongo_uri: IGNORED. Kept only for call-site compatibility; the connection
+        comes from db.py (by_name(db_name)).
+        """
         self.db = by_name(db_name)
         
         # Collections

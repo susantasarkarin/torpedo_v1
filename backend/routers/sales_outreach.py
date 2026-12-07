@@ -240,8 +240,8 @@ async def get_lead_status(lead_id: str):
     """
     try:
         from bson import ObjectId
-        from db_pools import get_background_db
-        db = get_background_db()
+        from db import panel
+        db = panel()
 
         lead = db["leads"].find_one({"_id": ObjectId(lead_id)})
         if not lead:

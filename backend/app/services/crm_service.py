@@ -441,9 +441,9 @@ def mark_opportunity_won(opp_id: str) -> Optional[Dict[str, Any]]:
     lead_id = opportunity.get("lead_id")
     if lead_id:
         try:
-            from db_pools import get_background_db
+            from db import panel
             from bson import ObjectId
-            db = get_background_db()
+            db = panel()
             db["leads"].update_one(
                 {"_id": ObjectId(str(lead_id))},
                 {"$set": {

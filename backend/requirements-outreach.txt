@@ -150,3 +150,6 @@ jinja2>=3.1.6
 openpyxl>=3.1
 xlrd>=2.0
 pypdf>=4.0
+
+# Branded Word export of Knowledge Base answers and drafts (knowledge_base/docx_export.py)
+python-docx>=1.1

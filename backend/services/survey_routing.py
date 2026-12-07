@@ -439,9 +439,13 @@ async def is_full(url_col, project: Dict[str, Any]) -> bool:
     return full
 
 
-async def routable_projects(projects_col, country: str) -> List[Dict[str, Any]]:
-    """Live, routing-enabled projects with a live link for this country, in priority order."""
-    query: Dict[str, Any] = {"is_deleted": {"$ne": True}, "routingEnabled": True}
+async def routable_projects(projects_col, country: str, same_country_any_live: bool = False) -> List[Dict[str, Any]]:
+    """Live, routing-enabled projects with a live link for this country, in priority order.
+    same_country_any_live: every live project (routing switch or not) whose country is
+    exactly `country` -- where traffic for a closed project goes (2026-12-03)."""
+    query: Dict[str, Any] = {"is_deleted": {"$ne": True}}
+    if not same_country_any_live:
+        query["routingEnabled"] = True
     docs = await projects_col.find(query).to_list(length=500)
     out = []
     for p in docs:
@@ -449,7 +453,10 @@ async def routable_projects(projects_col, country: str) -> List[Dict[str, Any]]:
             continue
         if not (p.get("liveLink") or p.get("clientLink")):
             continue
-        if country and norm_country(p.get("countryCode")) and norm_country(p.get("countryCode")) != country:
+        cc = norm_country(p.get("countryCode"))
+        if same_country_any_live and (not country or cc != country):
+            continue
+        if country and cc and cc != country:
             continue
         out.append(p)
     out.sort(key=lambda p: (_int_or_none(p.get("routingPriority")) or 1000, str(p.get("createdAt") or "")))
@@ -468,7 +475,7 @@ async def _already_in(url_col, record: Dict[str, Any], survey_no: str) -> bool:
 
 async def eligible_projects(
     url_col, projects_col, record: Dict[str, Any], country: str, exclude: List[str],
-    objective: str = "value",
+    objective: str = "value", same_country_any_live: bool = False,
 ) -> List[Tuple[Dict[str, Any], List[str]]]:
     """Eligible routable projects for this respondent, best first (services/survey_allocation.py).
     objective="conversion" ranks by chance of completing alone (Panel members)."""
@@ -477,7 +484,7 @@ async def eligible_projects(
     profile = record.get("profilingData") or {}
     bank = await load_bank(projects_col.database)
     out = []
-    for project in await routable_projects(projects_col, country):
+    for project in await routable_projects(projects_col, country, same_country_any_live):
         survey_no = str(project.get("surveyNo") or "")
         if not survey_no or survey_no in exclude:
             continue

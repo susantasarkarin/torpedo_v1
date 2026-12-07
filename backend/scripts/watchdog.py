@@ -121,7 +121,7 @@ async def check_cint():
         from app.integrations.cint_integration import CintIntegration
         from app.models.cint import OpportunitiesSubscriptionConfig
         
-        cint = CintIntegration()
+        cint = CintIntegration.load_from_env()
         await cint.initialize()
         
         if not cint.cint_service:
@@ -171,10 +171,9 @@ def check_cint_surveys():
     log("INFO", "Cint", "Checking Cint survey inventory...")
     
     try:
-        from pymongo import MongoClient
-        
-        client = MongoClient(MONGO_URI)
-        cint_db = client["cint_db"]
+        from db import cint  # cint_research (was the absent "cint_db" typo)
+
+        cint_db = cint()
         surveys = cint_db["cint_surveys"]
         
         total_count = surveys.count_documents({})

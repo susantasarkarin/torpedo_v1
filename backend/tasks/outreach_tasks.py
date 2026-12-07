@@ -14,7 +14,7 @@ from bson import ObjectId
 from ai_governance.claude_gateway import AsyncClaudeChatClient
 
 from celery_app import celery_app
-from db_pools import get_background_db
+from db import panel
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def schedule_campaign_batch_task(
 	from app.services.outreach import OutreachSchedulerService
 
 	task_id = self.request.id
-	db = get_background_db()
+	db = panel()
 	scheduler_service = OutreachSchedulerService(db)
 
 	result = scheduler_service.schedule_campaign_batch(
@@ -99,7 +99,7 @@ def send_scheduled_emails_task(
 	from app.services.outreach import EmailSenderService, OutreachSchedulerService, SenderAccount
 
 	task_id = self.request.id
-	db = get_background_db()
+	db = panel()
 
 	scheduler = OutreachSchedulerService(db)
 	email_sender = EmailSenderService(tracking_domain=os.getenv("TRACKING_DOMAIN"))
@@ -226,7 +226,7 @@ def process_webhook_event_task(
 	from app.services.outreach import OutreachWebhookHandler
 
 	task_id = self.request.id
-	db = get_background_db()
+	db = panel()
 	webhook_handler = OutreachWebhookHandler(db)
 
 	if event_type == "open":
@@ -286,7 +286,7 @@ def process_outreach_lead_task(
 	from app.services.outreach import CompanyData, OutreachOrchestrator
 
 	task_id = self.request.id
-	db = get_background_db()
+	db = panel()
 
 	async def _run() -> Dict[str, Any]:
 		ai_client = AsyncClaudeChatClient()  # governed Claude client via ai_governance

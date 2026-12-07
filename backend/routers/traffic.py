@@ -46,6 +46,7 @@ from services import inapp_browser
 from services import panel_profile
 from services import respondent_profile
 from services import panel_questions
+from services import india_cities
 from services.respondent_quality import entry_quality_fields
 from session_state import verify_session
 
@@ -311,12 +312,32 @@ def _extract_client_variable_from_customer(customer_doc: Optional[Dict[str, Any]
     return ""
 
 
+_CLOSED_PROJECT_STATUSES = {"close", "closed"}
+
+
 async def _resolve_live_project_async(project_number: str) -> Optional[Dict[str, Any]]:
     """
     Resolve a live project from the study pool by project number (surveyNo).
 
     Accepts exact surveyNo; if numeric, also tries zero-padded variants.
     """
+    project_doc = await _find_project_async(project_number)
+    if not project_doc or _normalize_project_status(project_doc.get("projectStatus")) != "live":
+        return None
+    return project_doc
+
+
+async def _resolve_closed_project_async(project_number: str) -> Optional[Dict[str, Any]]:
+    """A closed project by number: its pid-link traffic is diverted to a live project
+    in the same country (2026-12-03)."""
+    project_doc = await _find_project_async(project_number)
+    if not project_doc or _normalize_project_status(project_doc.get("projectStatus")) not in _CLOSED_PROJECT_STATUSES:
+        return None
+    return project_doc
+
+
+async def _find_project_async(project_number: str) -> Optional[Dict[str, Any]]:
+    """A non-deleted project by surveyNo, whatever its status."""
     normalized_number = str(project_number or "").strip()
     if not normalized_number:
         return None
@@ -333,12 +354,6 @@ async def _resolve_live_project_async(project_number: str) -> Optional[Dict[str,
             "surveyNo": {"$in": list(candidates)},
         }
     )
-    if not project_doc:
-        return None
-
-    if _normalize_project_status(project_doc.get("projectStatus")) != "live":
-        return None
-
     return project_doc
 
 
@@ -2315,6 +2330,17 @@ async def routing_landing_config(request: Request):
         project = await _resolve_live_project_async(pid)
         if project:
             projects.append(project)
+        else:
+            # Closed study: ask what the same-country live projects it diverts to screen on
+            closed = await _resolve_closed_project_async(pid)
+            closed_country = survey_routing.norm_country((closed or {}).get("countryCode")) or country
+            if closed and closed_country:
+                try:
+                    projects += await survey_routing.routable_projects(
+                        get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS), closed_country,
+                        same_country_any_live=True)
+                except Exception as e:
+                    print(f"[warn] closed-project landing lookup failed: {e}")
     if survey_routing.routing_enabled() and (pid or str(qp.get("route", "")).lower() in {"1", "true", "yes"}):
         try:
             projects += await survey_routing.routable_projects(
@@ -2360,10 +2386,21 @@ async def routing_landing_config(request: Request):
         "questions": survey_routing.questions_for(projects, bank, known=known_targeting, country=country,
                                                   known_answers=known_answers),
         "paidAds": paid,
+        # Linked from the landing page's data-consent question (asked of everyone).
+        "privacyUrl": survey_routing.privacy_policy_url(),
+        # India: the city question is a dropdown of this list (metro / tier 1 / tier 2 + Other).
+        "indiaCities": india_cities.public_list() if country == "IN" and not known_profile else None,
         "pii": {"required": True, "verifyText": survey_routing.VERIFY_CONSENT_TEXT,
                 "panelText": survey_routing.PANEL_CONSENT_TEXT,
                 "policyUrl": survey_routing.privacy_policy_url()} if paid else {"required": False},
     }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/routing/india-cities")
+async def routing_india_cities():
+    """The India city list (metro / tier 1 / tier 2) used by the landing page, the
+    Panel and project city targeting (services/india_cities.py)."""
+    return JSONResponse(content=india_cities.public_list(), headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.post("/api/routing/inapp-event")
@@ -3079,6 +3116,51 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             "1", "true", "yes", "on"
         }
         
+        # Landing pre-screen terminate (asked one question per page): not living in
+        # the detected country, no data consent, or under 18. Recorded as
+        # PRESCREEN_TERM; the respondent goes to their vendor's terminate redirect
+        # and never reaches a survey.
+        prescreen_reason = str(data.get("prescreenTerm") or "").strip().lower()
+        if prescreen_reason:
+            if prescreen_reason not in {"country", "consent", "underage"}:
+                raise HTTPException(status_code=400, detail="Unknown pre-screen reason")
+            print(f"PRESCREEN TERM ({prescreen_reason}) vid={vendor_id} rid={respondent_id} panel={panel_id}")
+            fwd_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "")
+            now_utc = datetime.utcnow()
+            try:
+                await get_async_url_parameters_collection().insert_one({
+                    "timestamp": now_utc.isoformat(),
+                    "status": "PRESCREEN_TERM",
+                    "prescreenTermReason": prescreen_reason,
+                    "createdAt": now_utc,
+                    "updatedAt": now_utc,
+                    "respondentId": respondent_id,
+                    "vendorId": vendor_id,
+                    "countryCode": country_code,
+                    "panelId": panel_id,
+                    "params": params or {},
+                    "url": str(data.get("url") or "")[:2000],
+                    "clientIp": fwd_ip,
+                    "userAgent": str(data.get("userAgent") or request.headers.get("user-agent") or "")[:500],
+                })
+            except Exception as rec_err:
+                print(f"[warn] could not record pre-screen term: {rec_err}")
+            redirect_url = f"{FRONTEND_URL}/survey-error?error=not_eligible"
+            if vendor_id:
+                try:
+                    vendor_doc = await asyncio.wait_for(_resolve_vendor_async(vendor_id), timeout=3.0)
+                    redirect_url = _build_vendor_redirect_url(vendor_doc, ["terminateRD"], redirect_url, respondent_id)
+                except Exception:
+                    pass
+            if panel_id:
+                redirect_url = f"{redirect_url}{'&' if '?' in redirect_url else '?'}panel={panel_id}"
+            return JSONResponse(content={
+                "allocation_success": False,
+                "allocation_error": "prescreen_term",
+                "prescreen_term": True,
+                "redirect_url": redirect_url,
+            })
+
         # Security check (question + hidden trap + minimum time). A failure is
         # final: the visit is recorded as SECURITY_TERM ("Security Term") and the
         # respondent goes to their vendor's terminate redirect — never to a survey.
@@ -3259,6 +3341,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             user_email = pii.pop("email", "")
             ad_fields.update(pii)
             ad_fields["paidAds"] = True
+        else:
+            # PII is collected from ad-network traffic only (owner, 2026-12-06): no
+            # email from any other source, typed or passed in the entry link.
+            user_email = ""
         if user_email:
             print(f"ðŸ“§ User email: {user_email}")
 
@@ -3443,13 +3529,20 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 print(f"[warn] question bank load failed: {b_err}")
             project_doc = None
             target = None        # the project this respondent is sent to
-            route_reason = ""    # entry_link | prescreen_fail | country | router_link
+            route_reason = ""    # entry_link | prescreen_fail | country | router_link | project_closed
+            route_country = ip_country
             prescreen = None
 
             if is_project_adhoc_flow:
                 print(f"Strategy: PROJECT-BASED (ADHOC). PID={project_number}, SFWID={traffic_id}")
                 project_doc = await _resolve_live_project_async(project_number)
-                if not project_doc:
+                closed_doc = None if project_doc else await _resolve_closed_project_async(project_number)
+                closed_country = survey_routing.norm_country((closed_doc or {}).get("countryCode")) or ip_country
+                if closed_doc and closed_country:
+                    # Closed study: divert to a live project in the same country
+                    print(f"Project {project_number} is closed -> live project in {closed_country}")
+                    route_reason, route_country = "project_closed", closed_country
+                elif not project_doc:
                     allocation_error = f"Live project not found for number: {project_number}"
                 elif not (project_doc.get("liveLink") or project_doc.get("clientLink")):
                     allocation_error = "Project has no live link configured."
@@ -3481,14 +3574,15 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 await async_url_collection.update_one({"_id": ObjectId(traffic_id)}, {"$set": {"prescreen": prescreen}})
 
             # Router link, or the entry project didn't fit: next eligible survey in this country
-            if target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first"):
+            if target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first", "project_closed"):
                 try:
                     candidates = await asyncio.wait_for(survey_routing.eligible_projects(
-                        async_url_collection, projects_col, record, ip_country,
+                        async_url_collection, projects_col, record, route_country,
                         [str(project_number)] if project_number else [],
                         # Panel members: highest chance of completing first (2026-11-24);
                         # live routing-enabled projects without qualifications are included
-                        objective="conversion" if route_reason == "panel_first" else "value"), timeout=5.0)
+                        objective="conversion" if route_reason == "panel_first" else "value",
+                        same_country_any_live=route_reason == "project_closed"), timeout=5.0)
                 except Exception as r_err:
                     candidates = []
                     print(f"[warn] routing lookup failed for {traffic_id}: {r_err}")
@@ -3516,6 +3610,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     "entryType": {"entry_link": "pid_link", "router_link": "router_link",
                                   "prescreen_fail": "rerouted_prescreen",
                                   "country": "rerouted_country",
+                                  "project_closed": "rerouted_closed",
                                   "panel_first": "panel_project"}.get(route_reason, route_reason),
                 }
                 if route_reason != "entry_link":
@@ -5163,6 +5258,7 @@ async def vendor_takesurvey(
             if not vid or (not rid and not is_ad_click):
                 print("âŒ /takesurvey: Missing required params (vid, rid)")
                 return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=missing_params")
+
 
             import os as _os
             from fastapi.responses import FileResponse as _FileResponse
