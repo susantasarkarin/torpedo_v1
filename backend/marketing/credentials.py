@@ -40,6 +40,36 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
 }
 
 
+# what each platform powers (shown on the admin page; kept next to the fields it describes)
+UNLOCKS: Dict[str, list] = {
+    "google_service_account": ["GA4 daily traffic and channel data", "Search Console queries, pages, sitemaps, URL index status"],
+    "pagespeed": ["Core Web Vitals per company site (PageSpeed Insights)"],
+    "google_ads": ["Daily campaign import", "Offline conversions (lead, qualified lead, RFQ, won)", "Pause / resume / budget / target CPA actions"],
+    "linkedin": ["Daily campaign import (INR spend, leads)", "Company page stats and posts", "Conversions API upload", "Lead Gen Form sync"],
+    "meta": ["Facebook + Instagram ad insights and account status", "Conversions API upload", "Lead Ads sync (1 h SLA)", "Page and Instagram posts, comment and DM replies"],
+    "whatsapp": ["Replies inside the 24-hour window", "Template messages (after owner approval)"],
+    "quora": ["Quora lead and ad data from CSV exports (no API)"],
+}
+
+# settings field -> how to fill it in (shown as the input's hint)
+HINTS: Dict[str, Dict[str, str]] = {
+    "google_service_account": {"ga4_property_ids": 'per BU: {"COGENTIX": ["123", "456"]}',
+                               "gsc_sites": 'per BU: {"SFW": "sc-domain:example.com"}'},
+    "pagespeed": {"urls": "list of URLs to test"},
+    "google_ads": {"client_id": "OAuth client ID", "login_customer_id": "MCC ID, digits only",
+                   "customer_ids": 'per BU: {"SFW": "1234567890"}',
+                   "conversion_ids": 'per BU: {"SFW": {"lead": "customers/123/conversionActions/456"}}'},
+    "linkedin": {"client_id": "app client ID", "organization_ids": 'per BU: {"SFW": "<org id>"}',
+                 "ad_account_ids": 'per BU: {"SFW": "<ad account id>"}', "insight_partner_id": "partner ID",
+                 "conversion_ids": 'per BU: {"SFW": {"lead": "<conversion rule id>"}}'},
+    "meta": {"app_id": "app ID", "page_ids": 'per BU: {"SFW": "<page id>"}', "instagram_ids": 'per BU: {"SFW": "<ig id>"}',
+             "ad_account_ids": 'per BU: {"SFW": "<ad account id>"}', "pixel_ids": 'per BU: {"SFW": "<pixel id>"}'},
+    "whatsapp": {"waba_id": "WhatsApp Business Account ID",
+                 "phone_number_ids": 'per BU: {"SFW": "<id>"} or {"ALL": "<id>"} for one shared number'},
+    "quora": {"pixel_ids": 'per BU: {"SFW": "<pixel id>"}', "csv_folder": "folder for exports; default /var/lib/crm/quora/<BU>/"},
+}
+
+
 class CredentialsUnavailable(RuntimeError):
     pass
 
@@ -67,7 +97,7 @@ def status(gd: Optional[Callable] = None) -> Dict[str, Any]:
         enc = d.get("secrets") or {}
         # the first listed secret is the one the platform cannot work without
         connected = bool(enc.get(spec["secrets"][0])) if spec["secrets"] else bool(d.get("settings"))
-        out[p] = {"label": spec["label"], "plan": spec["plan"],
+        out[p] = {"label": spec["label"], "plan": spec["plan"], "unlocks": UNLOCKS.get(p, []), "hints": HINTS.get(p, {}),
                   "secrets": {f: bool(enc.get(f)) for f in spec["secrets"]},
                   "settings": {f: (d.get("settings") or {}).get(f) for f in spec["settings"]},
                   "connected": connected,
