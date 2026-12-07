@@ -1,0 +1,483 @@
+"""Growth engine for the company websites (2026-12-07): more search traffic and better rankings.
+
+Per site, every week:
+  collect()      Search Console (pages x queries), GA4 (landing pages), the first-party tracker
+                 and open SEO audit issues -- each source is optional; a missing one is recorded.
+  find_gaps()    deterministic rules: pages ranking 8-20, pages with many impressions and few
+                 clicks, queries with impressions and no good page, AI crawlers blocked.
+  propose()      Claude (platform_core.ladder, task "growth_content") turns a compact brief into
+                 content proposals. Every number a proposal cites must appear in the brief;
+                 proposals that fail that check are dropped.
+  approve()      an owner approves or rejects each proposal in Marketing > Websites.
+  publish()      approved file changes are applied to a LOCAL clone of the site repo and committed
+                 on a branch. Nothing is pushed or deployed here.
+
+Nothing reaches a live site from this module.
+"""
+import json
+import os
+import re
+import subprocess
+from datetime import timedelta
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+from marketing import schema
+from marketing.schema import utcnow
+
+WINDOW_DAYS = 28
+GSC_LAG_DAYS = 2                      # Search Console data is ~2 days behind
+MIN_IMPRESSIONS = 50                  # below this a query/page is noise
+PAGE2_RANGE = (8.0, 20.0)             # ranks just off page 1: the cheapest gains
+LOW_CTR = 0.02                        # shown often, rarely clicked
+LOW_CTR_MIN_IMPRESSIONS = 200
+TOP_N = 10
+
+ALLOWED_TYPES = {"title", "meta_description", "update_page", "new_article", "internal_link",
+                 "cta_text", "schema", "robots_policy", "llms_txt", "sitemap"}
+# AI crawlers that power AI search answers (citations). Training-only bots are a separate choice.
+AI_SEARCH_BOTS = ["OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "Claude-User", "PerplexityBot"]
+AI_TRAINING_BOTS = ["GPTBot", "ClaudeBot", "anthropic-ai", "Google-Extended", "CCBot"]
+# Referrers that are AI assistants sending people to a site (GA4 sessionSource)
+AI_REFERRERS = ("chatgpt.com", "chat.openai.com", "perplexity.ai", "claude.ai", "gemini.google.com",
+                "copilot.microsoft.com", "you.com")
+
+SYSTEM = (
+    "You are the search-growth analyst for Cogentix Research and its sister sites. Your only objectives: "
+    "more organic traffic and better rankings, including visibility in AI search answers. "
+    "You receive a JSON brief of measured data for ONE site. Propose at most 6 concrete changes. "
+    "Rules: cite only numbers that appear in the brief; never invent statistics, client names or results; "
+    "keep the company's plain, partner-style voice; each change must have a clear 'before' and 'after' "
+    "(exact text for title/meta/cta; a short outline for new_article/update_page). "
+    "Return JSON only, matching the schema."
+)
+
+SCHEMA = {
+    "type": "object",
+    "properties": {"proposals": {"type": "array", "maxItems": 6, "items": {
+        "type": "object",
+        "properties": {
+            "type": {"type": "string", "enum": sorted(ALLOWED_TYPES)},
+            "url": {"type": "string"},
+            "title": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+            "rationale": {"type": "string"},
+            "metric": {"type": "string"},
+        },
+        "required": ["type", "title", "after", "evidence", "rationale", "metric"],
+    }}},
+    "required": ["proposals"],
+}
+
+
+def _db(gd: Callable):
+    return gd(schema.DB)
+
+
+def _host(url: str) -> str:
+    return (urlparse(url or "").hostname or "").removeprefix("www.")
+
+
+def registered_domain(domain: str) -> str:
+    parts = domain.split(".")
+    return ".".join(parts[-2:]) if len(parts) > 2 else domain
+
+
+def sites(gd: Optional[Callable] = None) -> List[Dict[str, Any]]:
+    """The company sites the tracker already knows (web config, falling back to its defaults)."""
+    try:
+        from platform_core import config_store
+        cfg = config_store.get("web") or {}
+    except Exception:
+        cfg = {}
+    if not cfg.get("sites"):
+        from web_tracking import rules as web_rules
+        cfg = web_rules.DEFAULTS
+    return [{"domain": s["domain"], "bu": s.get("bu"), "key": s["domain"]} for s in cfg.get("sites") or []]
+
+
+# ---------------------------------------------------------------------------
+# 1. Collect
+# ---------------------------------------------------------------------------
+
+def _window(now) -> Tuple[str, str]:
+    end = (now - timedelta(days=GSC_LAG_DAYS)).date()
+    start = end - timedelta(days=WINDOW_DAYS - 1)
+    return start.isoformat(), end.isoformat()
+
+
+def collect(site: Dict[str, Any], gd: Callable, now, http=None, settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Everything known about one site. Each source records its own status.
+    http / settings may be passed in (tests); otherwise the service account from Integrations is used."""
+    start, end = _window(now)
+    out: Dict[str, Any] = {"site": site["domain"], "bu": site.get("bu"), "window": {"start": start, "end": end},
+                           "sources": {}}
+    settings = settings or {}
+    if http is None:
+        try:
+            from marketing import google_data
+            http, settings = google_data.session_from_credentials(gd)
+        except Exception as e:
+            out["sources"]["google"] = f"not connected: {str(e)[:120]}"
+            http = None
+
+    if http is not None:
+        try:
+            from marketing import google_data
+            prop = f"sc-domain:{registered_domain(site['domain'])}"
+            rows = google_data.gsc_rows(http, prop, start, end, ["page", "query"])
+            out["gsc"] = [r for r in rows if _host(r.get("page")) == site["domain"] or
+                          _host(r.get("page")).endswith("." + registered_domain(site["domain"]))]
+            out["sources"]["search_console"] = f"ok: {len(out['gsc'])} page-query rows"
+        except Exception as e:
+            out["sources"]["search_console"] = f"error: {str(e)[:120]}"
+        try:
+            from marketing import google_data
+            props = (settings.get("ga4_property_ids") or {}).get(site.get("bu")) or []
+            if isinstance(props, str):
+                props = [props]
+            ga = []
+            for p in props:
+                ga += google_data.ga4_rows(http, str(p), start, end)
+            out["ga4"] = ga
+            out["sources"]["ga4"] = f"ok: {len(ga)} rows from {len(props)} propert(y/ies)" if props else \
+                "no GA4 property id for this business unit"
+        except Exception as e:
+            out["sources"]["ga4"] = f"error: {str(e)[:120]}"
+    else:
+        out["sources"].setdefault("search_console", "skipped")
+        out["sources"].setdefault("ga4", "skipped")
+
+    # First-party tracker (read-only): what visitors did on the site
+    try:
+        ev = _db(gd)["web_events"]
+        since = now - timedelta(days=WINDOW_DAYS)
+        pipeline = [{"$match": {"host": site["domain"], "at": {"$gte": since}}},
+                    {"$group": {"_id": "$type", "n": {"$sum": 1}}}]
+        out["tracker"] = {r["_id"]: r["n"] for r in ev.aggregate(pipeline)}
+        out["sources"]["tracker"] = f"ok: {sum(out['tracker'].values())} events"
+    except Exception as e:
+        out["tracker"] = {}
+        out["sources"]["tracker"] = f"error: {str(e)[:120]}"
+
+    # Open SEO audit issues for this site
+    try:
+        pipeline = [{"$match": {"site": site["domain"], "status": {"$ne": "resolved"}}},
+                    {"$group": {"_id": "$code", "n": {"$sum": 1}, "examples": {"$push": "$url"}}},
+                    {"$sort": {"n": -1}}, {"$limit": 15}]
+        out["seo_issues"] = [{"code": r["_id"], "count": r["n"], "examples": [u for u in r["examples"][:3] if u]}
+                             for r in _db(gd)["seo_issues"].aggregate(pipeline)]
+        out["sources"]["seo_audit"] = f"ok: {len(out['seo_issues'])} issue types"
+    except Exception as e:
+        out["seo_issues"] = []
+        out["sources"]["seo_audit"] = f"error: {str(e)[:120]}"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 2. Rules: find the gaps (no AI here)
+# ---------------------------------------------------------------------------
+
+def _pages(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    agg: Dict[str, Dict[str, float]] = {}
+    for r in rows:
+        a = agg.setdefault(r["page"], {"clicks": 0.0, "impressions": 0.0, "pos_w": 0.0})
+        a["clicks"] += r.get("clicks", 0)
+        a["impressions"] += r.get("impressions", 0)
+        a["pos_w"] += (r.get("position", 0) or 0) * r.get("impressions", 0)
+    for a in agg.values():
+        a["position"] = round(a.pop("pos_w") / a["impressions"], 1) if a["impressions"] else 0.0
+        a["ctr"] = round(a["clicks"] / a["impressions"], 4) if a["impressions"] else 0.0
+    return agg
+
+
+def find_gaps(data: Dict[str, Any]) -> Dict[str, Any]:
+    rows = data.get("gsc") or []
+    pages = _pages(rows)
+    page2, low_ctr = [], []
+    for url, a in pages.items():
+        if a["impressions"] < MIN_IMPRESSIONS:
+            continue
+        if PAGE2_RANGE[0] <= a["position"] <= PAGE2_RANGE[1]:
+            page2.append({"url": url, **{k: a[k] for k in ("impressions", "clicks", "position", "ctr")}})
+        if a["position"] <= 10 and a["impressions"] >= LOW_CTR_MIN_IMPRESSIONS and a["ctr"] < LOW_CTR:
+            low_ctr.append({"url": url, **{k: a[k] for k in ("impressions", "clicks", "position", "ctr")}})
+
+    # Queries with real demand whose best page ranks poorly or nowhere: candidates for new content
+    best: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        q = r["query"]
+        if q not in best or r.get("impressions", 0) > best[q].get("impressions", 0):
+            best[q] = r
+    totals_by_query: Dict[str, float] = {}
+    for r in rows:
+        totals_by_query[r["query"]] = totals_by_query.get(r["query"], 0) + r.get("impressions", 0)
+    gaps = []
+    for q, imp in totals_by_query.items():
+        if imp < MIN_IMPRESSIONS:
+            continue
+        b = best[q]
+        if (b.get("position") or 0) > PAGE2_RANGE[1]:
+            gaps.append({"query": q, "impressions": imp, "best_page": b["page"],
+                         "best_position": round(b.get("position") or 0, 1)})
+
+    ai_access = ai_crawler_access(data.get("robots_txt") or "")
+    return {
+        "page2": sorted(page2, key=lambda x: -x["impressions"])[:TOP_N],
+        "low_ctr": sorted(low_ctr, key=lambda x: -x["impressions"])[:TOP_N],
+        "query_gaps": sorted(gaps, key=lambda x: -x["impressions"])[:TOP_N],
+        "ai_access": ai_access,
+        "totals": {
+            "impressions": round(sum(a["impressions"] for a in pages.values())),
+            "clicks": round(sum(a["clicks"] for a in pages.values())),
+            "pages_seen": len(pages),
+        },
+    }
+
+
+def ai_crawler_access(robots_txt: str) -> List[Dict[str, Any]]:
+    """Which AI crawlers a robots.txt blocks from the whole site (Disallow: / under their name or *)."""
+    groups: Dict[str, List[str]] = {}
+    current: List[str] = []
+    expecting_agents = True
+    for raw in robots_txt.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, value = [p.strip() for p in line.split(":", 1)]
+        field = field.lower()
+        if field == "user-agent":
+            if not expecting_agents:
+                current = []
+            current.append(value)
+            expecting_agents = True
+            groups.setdefault(value, [])
+        elif field in ("disallow", "allow"):
+            expecting_agents = False
+            for agent in current:
+                groups.setdefault(agent, []).append(f"{field}:{value}")
+    findings = []
+    for bot in AI_SEARCH_BOTS + AI_TRAINING_BOTS:
+        rules = groups.get(bot)
+        if rules is None:
+            rules = groups.get("*", [])
+        blocked = any(r == "disallow:/" for r in rules)
+        findings.append({"bot": bot, "kind": "search" if bot in AI_SEARCH_BOTS else "training", "blocked": blocked})
+    return findings
+
+
+def rule_proposals(site: Dict[str, Any], gaps: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Proposals that need no AI: AI search crawlers blocked by robots.txt."""
+    blocked_search = [f["bot"] for f in gaps["ai_access"] if f["kind"] == "search" and f["blocked"]]
+    out = []
+    if blocked_search:
+        out.append({
+            "type": "robots_policy", "url": f"https://{site['domain']}/robots.txt",
+            "title": f"Allow AI search crawlers on {site['domain']}",
+            "before": "User-agent: " + ", ".join(blocked_search) + "\nDisallow: /",
+            "after": "User-agent: " + ", ".join(blocked_search) + "\nAllow: /",
+            "evidence": [f"{len(blocked_search)} AI search crawlers blocked: {', '.join(blocked_search)}"],
+            "rationale": "AI search answers cite pages it can read. Training crawlers are a separate decision "
+                         "and are not changed by this proposal.",
+            "metric": "AI referral sessions and citations, 28 days after publishing",
+            "source": "rule",
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 3. Brief + Claude proposals
+# ---------------------------------------------------------------------------
+
+def brief(site: Dict[str, Any], data: Dict[str, Any], gaps: Dict[str, Any]) -> Dict[str, Any]:
+    ga = {}
+    ai_sessions = 0
+    for r in data.get("ga4") or []:
+        key = r.get("sessionDefaultChannelGroup") or "unknown"
+        ga[key] = ga.get(key, 0) + r.get("sessions", 0)
+        if any(d in (r.get("sessionSource") or "").lower() for d in AI_REFERRERS):
+            ai_sessions += r.get("sessions", 0)
+    return {
+        "site": site["domain"], "bu": site.get("bu"), "window": data.get("window"),
+        "search": gaps["totals"], "page2": gaps["page2"], "low_ctr": gaps["low_ctr"],
+        "query_gaps": gaps["query_gaps"], "tracker_events_28d": data.get("tracker") or {},
+        "ga4_sessions_by_channel": {k: round(v) for k, v in ga.items()} or None,
+        "ai_assistant_sessions": round(ai_sessions) if data.get("ga4") is not None else None,
+        "seo_issues": data.get("seo_issues") or [],
+        "ai_crawler_access": gaps["ai_access"],
+        "sources_status": data.get("sources") or {},
+    }
+
+
+_NUM = re.compile(r"\d+(?:\.\d+)?")
+
+
+def numbers_grounded(proposal: Dict[str, Any], brief_text: str) -> bool:
+    """Every number in the evidence and metric must appear in the brief (no invented statistics)."""
+    text = " ".join(proposal.get("evidence") or []) + " " + str(proposal.get("metric") or "")
+    for n in _NUM.findall(text):
+        if n not in brief_text:
+            return False
+    return True
+
+
+def _valid(p: Dict[str, Any], domain: str, brief_text: str) -> Tuple[bool, str]:
+    if p.get("type") not in ALLOWED_TYPES:
+        return False, "type"
+    url = p.get("url") or ""
+    if url and not (_host(url) == domain or _host(url).endswith("." + registered_domain(domain))):
+        return False, "url is not on this site"
+    if not (p.get("after") or "").strip():
+        return False, "no after text"
+    if not numbers_grounded(p, brief_text):
+        return False, "number not in brief"
+    return True, ""
+
+
+MAX_BRIEF_CHARS = 5500                # the ladder cuts input at ~6000 characters; never send a cut brief
+
+
+def fit_brief(b: Dict[str, Any]) -> Dict[str, Any]:
+    """Shrink the longest lists until the brief fits, so Claude never reads a truncated one."""
+    b = dict(b)
+    while len(json.dumps(b, default=str)) > MAX_BRIEF_CHARS:
+        lists = [k for k, v in b.items() if isinstance(v, list) and v]
+        if not lists:
+            break
+        longest = max(lists, key=lambda k: len(json.dumps(b[k], default=str)))
+        b[longest] = b[longest][:-1]
+    return b
+
+
+def propose(site: Dict[str, Any], b: Dict[str, Any], *, ladder_run=None) -> Dict[str, Any]:
+    """Ask Claude for proposals. Returns {"status", "proposals", "dropped"}."""
+    if ladder_run is None:
+        from platform_core import ladder
+        ladder_run = ladder.run
+    if not (b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues")):
+        return {"status": "nothing_to_do", "proposals": [], "dropped": []}
+    b = fit_brief(b)
+    brief_text = json.dumps(b, default=str, sort_keys=True)
+    res = ladder_run(task="growth_content", system=SYSTEM, body=brief_text, schema=SCHEMA,
+                     tiers=["sonnet"], ref={"collection": "marketing.growth_proposals", "id": site["domain"]},
+                     bu=site.get("bu"), code_check=lambda data, _clean=None: [] if data else ["empty answer"])
+    if res.get("status") != "ok":
+        return {"status": res.get("status") or "failed", "proposals": [], "dropped": []}
+    kept, dropped = [], []
+    for p in (res.get("data") or {}).get("proposals") or []:
+        ok, why = _valid(p, site["domain"], brief_text)
+        (kept if ok else dropped).append({**p, "source": "claude"} if ok else {"title": p.get("title"), "reason": why})
+    return {"status": "ok", "proposals": kept, "dropped": dropped}
+
+
+# ---------------------------------------------------------------------------
+# 4. Store, run, approve
+# ---------------------------------------------------------------------------
+
+def store(gd: Callable, site: Dict[str, Any], run_id: str, items: List[Dict[str, Any]]) -> int:
+    col = _db(gd)["growth_proposals"]
+    n = 0
+    for p in items:
+        doc = {k: p.get(k) for k in ("type", "url", "title", "before", "after", "evidence", "rationale", "metric", "source")}
+        doc.update(site=site["domain"], bu=site.get("bu"), run_id=run_id, status="proposed",
+                   file=p.get("file"), created_at=utcnow(), updated_at=utcnow())
+        # the same change proposed again in the next run is not stored twice
+        key = {"site": site["domain"], "type": doc["type"], "url": doc["url"], "title": doc["title"]}
+        if col.find_one({**key, "status": "proposed"}):
+            continue
+        col.insert_one({**key, **doc})
+        n += 1
+    return n
+
+
+def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_run=None,
+             robots_txt: Optional[str] = None) -> Dict[str, Any]:
+    now = now or utcnow()
+    run_id = now.strftime("%Y%m%d%H%M%S") + "-" + site["domain"]
+    data = collect(site, gd, now, http=http)
+    if robots_txt is None:
+        robots_txt = _fetch_robots(site["domain"])
+    data["robots_txt"] = robots_txt
+    gaps = find_gaps(data)
+    b = brief(site, data, gaps)
+    rules = rule_proposals(site, gaps)
+    ai = propose(site, b, ladder_run=ladder_run)
+    stored = store(gd, site, run_id, rules + ai["proposals"])
+    _db(gd)["growth_runs"].insert_one({"run_id": run_id, "site": site["domain"], "at": now, "sources": data["sources"],
+                                       "totals": gaps["totals"], "claude": ai["status"],
+                                       "dropped": ai["dropped"], "stored": stored})
+    return {"site": site["domain"], "run_id": run_id, "sources": data["sources"], "claude": ai["status"],
+            "stored": stored, "dropped": len(ai["dropped"])}
+
+
+def run_all(gd: Callable, now=None, **kw) -> List[Dict[str, Any]]:
+    return [run_site(s, gd, now, **kw) for s in sites(gd)]
+
+
+def _fetch_robots(domain: str) -> str:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"https://{domain}/robots.txt", timeout=10) as r:
+            return r.read(200_000).decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def decide(gd: Callable, proposal_id: str, action: str, user: str) -> Dict[str, Any]:
+    from bson import ObjectId
+    if action not in ("approve", "reject") or not ObjectId.is_valid(proposal_id):
+        raise ValueError("approve | reject")
+    col = _db(gd)["growth_proposals"]
+    doc = col.find_one({"_id": ObjectId(proposal_id)})
+    if not doc:
+        raise LookupError("not found")
+    if doc["status"] != "proposed":
+        raise ValueError(f"already {doc['status']}")
+    status = "approved" if action == "approve" else "rejected"
+    col.update_one({"_id": doc["_id"]}, {"$set": {"status": status, "decided_by": user, "decided_at": utcnow(),
+                                                  "updated_at": utcnow()}})
+    return {"status": status}
+
+
+# ---------------------------------------------------------------------------
+# 5. Publish to a LOCAL clone (never pushes, never deploys)
+# ---------------------------------------------------------------------------
+
+def repo_dir(domain: str) -> Optional[str]:
+    key = re.sub(r"[^A-Z0-9]", "_", registered_domain(domain).upper())
+    return os.getenv(f"GROWTH_REPO_{key}") or None
+
+
+def apply_file_change(path: str, before: str, after: str) -> None:
+    """Replace exactly one occurrence of `before` with `after` in the file."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if before == "" or text.count(before) != 1:
+        raise ValueError(f"'before' must match exactly once in {os.path.basename(path)} (found {text.count(before)})")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace(before, after, 1))
+
+
+def publish(gd: Callable, proposal_id: str, *, runner=subprocess.run) -> Dict[str, Any]:
+    """Apply an approved file change to the local clone and commit it on a branch. No push, no deploy."""
+    from bson import ObjectId
+    col = _db(gd)["growth_proposals"]
+    doc = col.find_one({"_id": ObjectId(proposal_id)})
+    if not doc or doc["status"] != "approved":
+        raise ValueError("only approved proposals can be published")
+    if not doc.get("file") or not doc.get("before"):
+        col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "updated_at": utcnow()}})
+        return {"status": "manual", "reason": "no file mapped: a developer applies this change"}
+    repo = repo_dir(doc["site"])
+    if not repo:
+        return {"status": "approved", "reason": f"no local clone configured for {doc['site']}"}
+    path = os.path.join(repo, doc["file"])
+    apply_file_change(path, doc["before"], doc["after"])
+    branch = f"growth/{str(doc['_id'])[-8:]}"
+    msg = f"content({doc['type']}): {doc['title'][:60]}"
+    runner(["git", "-C", repo, "checkout", "-B", branch], check=True, capture_output=True)
+    runner(["git", "-C", repo, "commit", "-am", msg], check=True, capture_output=True)
+    col.update_one({"_id": doc["_id"]}, {"$set": {"status": "committed", "branch": branch, "updated_at": utcnow()}})
+    return {"status": "committed", "branch": branch}
