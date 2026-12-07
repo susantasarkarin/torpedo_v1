@@ -122,7 +122,7 @@ export default function MarketingIntegrations() {
             <h2 className="card-title">Integrations</h2>
             <p className="card-description">
               Tokens are encrypted on the server and never shown again: a field says only whether it is set.
-              Each platform lists what it unlocks and the format of its IDs; BU maps use {"SFW": "…"} style JSON.
+              Each platform lists what it unlocks and the format of its IDs; BU maps use {'{"SFW": "…"}'} style JSON.
             </p>
           </div>
           <button type="button" className="btn btn-secondary flex items-center gap-1" onClick={load}><RefreshCw size={16} /> Refresh</button>
