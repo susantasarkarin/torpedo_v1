@@ -1514,6 +1514,8 @@ from routers import marketing_decisions as marketing_decisions_router
 app.include_router(marketing_decisions_router.router)
 from routers import marketing_seo as marketing_seo_router
 app.include_router(marketing_seo_router.router)
+from routers import marketing_growth as marketing_growth_router
+app.include_router(marketing_growth_router.router)
 from routers import marketing_newsletter as marketing_newsletter_router
 app.include_router(marketing_newsletter_router.router)
 app.include_router(marketing_newsletter_router.public_router)
@@ -2508,6 +2510,19 @@ async def startup_event():
 
             scheduler.add_job(_google_data_job, CronTrigger(hour=1, minute=30),  # 07:00 IST
                               id="marketing_google_import", name="Marketing: Search Console + GA4 daily import",
+                              max_instances=1, coalesce=True, replace_existing=True)
+
+            def _growth_job():
+                try:
+                    from database import get_database as _gdb
+                    from marketing import growth
+                    print(f"[Growth] {growth.run_all(_gdb)}")
+                except Exception as e:
+                    print(f"[Growth] Error: {e}")
+
+            # Weekly growth proposals per site (Mondays 09:30 IST, after the Search Console import)
+            scheduler.add_job(_growth_job, CronTrigger(day_of_week="mon", hour=4, minute=0),
+                              id="marketing_growth_weekly", name="Marketing: weekly growth proposals (AI)",
                               max_instances=1, coalesce=True, replace_existing=True)
 
             try:      # registers the Review Queue resume handler for marketing decisions

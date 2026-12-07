@@ -1,0 +1,280 @@
+"""Growth engine (2026-12-07): rules, grounded Claude proposals, approval, local-only publish."""
+import json
+import os
+import subprocess
+from datetime import datetime
+
+import pytest
+from bson import ObjectId
+
+from marketing import growth
+
+SITE = {"domain": "cogentixresearch.com", "bu": "COGENTIX", "key": "cogentixresearch.com"}
+NOW = datetime(2026, 12, 7, 4, 0)
+
+
+class Cursor(list):
+    def sort(self, *a, **k):
+        return self
+
+    def limit(self, n):
+        return Cursor(self[:n])
+
+
+class Col:
+    def __init__(self):
+        self.docs = []
+
+    def find(self, flt=None, projection=None):
+        return Cursor(dict(d) for d in self.docs if all(d.get(k) == v for k, v in (flt or {}).items()))
+
+    def find_one(self, flt, projection=None):
+        for d in self.docs:
+            if all(d.get(k) == v for k, v in flt.items()):
+                return dict(d)
+        return None
+
+    def insert_one(self, doc):
+        doc = dict(doc)
+        doc.setdefault("_id", ObjectId())
+        self.docs.append(doc)
+        return doc
+
+    def update_one(self, flt, update):
+        for d in self.docs:
+            if all(d.get(k) == v for k, v in flt.items()):
+                d.update(update.get("$set", {}))
+                return
+
+
+class DB(dict):
+    def __missing__(self, name):
+        self[name] = Col()
+        return self[name]
+
+
+@pytest.fixture
+def gd():
+    db = DB()
+    return lambda name: db
+
+
+def row(page, query, pos, imp, clicks=0):
+    return {"page": page, "query": query, "position": pos, "impressions": imp, "clicks": clicks,
+            "ctr": clicks / imp if imp else 0}
+
+
+GSC = [
+    row("https://cogentixresearch.com/market-research-india", "market research india", 12.4, 900, 10),   # page 2
+    row("https://cogentixresearch.com/market-research-india", "online survey panel india", 14.0, 300, 2),
+    row("https://cogentixresearch.com/about", "cogentix research", 1.2, 400, 180),                       # healthy
+    row("https://cogentixresearch.com/services", "b2b survey firms", 4.0, 600, 4),                       # low CTR
+    row("https://cogentixresearch.com/services", "b2b survey firms", 4.0, 60, 0),
+    row("https://cogentixresearch.com/blog/x", "ai market research tools", 35.0, 500, 0),              # query gap
+    row("https://cogentixresearch.com/about", "tiny query", 3.0, 5, 0),                                 # noise
+]
+
+ROBOTS_BLOCKING_AI_SEARCH = """User-agent: *
+Allow: /
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: OAI-SearchBot
+Disallow: /
+"""
+
+
+# --- rules -------------------------------------------------------------------
+
+def test_page2_and_low_ctr_and_gaps_found():
+    gaps = growth.find_gaps({"gsc": GSC, "robots_txt": ""})
+    urls = [p["url"] for p in gaps["page2"]]
+    assert "https://cogentixresearch.com/market-research-india" in urls
+    assert "https://cogentixresearch.com/about" not in urls                      # ranks #1, not page 2
+    low = [p["url"] for p in gaps["low_ctr"]]
+    assert "https://cogentixresearch.com/services" in low                        # 600 imp, ~0.7% CTR
+    assert any(g["query"] == "ai market research tools" for g in gaps["query_gaps"])
+    assert not any(g["query"] == "tiny query" for g in gaps["query_gaps"])      # below MIN_IMPRESSIONS
+
+
+def test_page_position_is_impression_weighted():
+    pages = growth._pages([row("p", "a", 2.0, 100), row("p", "b", 10.0, 300)])
+    assert pages["p"]["position"] == 8.0 and pages["p"]["impressions"] == 400
+
+
+def test_ai_crawler_access_reads_groups_and_star_default():
+    f = {x["bot"]: x["blocked"] for x in growth.ai_crawler_access(ROBOTS_BLOCKING_AI_SEARCH)}
+    assert f["OAI-SearchBot"] and f["GPTBot"] and f["ClaudeBot"]
+    assert not f["PerplexityBot"]          # no group of its own and * allows everything
+    assert not f["Google-Extended"]
+
+
+def test_star_disallow_blocks_everyone_without_own_group():
+    f = {x["bot"]: x["blocked"] for x in growth.ai_crawler_access("User-agent: *\nDisallow: /\n")}
+    assert all(f.values())
+
+
+def test_rule_proposal_for_blocked_search_bots_only():
+    gaps = growth.find_gaps({"gsc": [], "robots_txt": ROBOTS_BLOCKING_AI_SEARCH})
+    props = growth.rule_proposals(SITE, gaps)
+    assert len(props) == 1 and props[0]["type"] == "robots_policy"
+    assert "OAI-SearchBot" in props[0]["after"] and "GPTBot" not in props[0]["after"]
+    assert growth.rule_proposals(SITE, growth.find_gaps({"gsc": [], "robots_txt": "User-agent: *\nAllow: /\n"})) == []
+
+
+# --- Claude proposals: grounded or dropped -------------------------------------
+
+def _brief():
+    gaps = growth.find_gaps({"gsc": GSC, "robots_txt": ""})
+    return growth.brief(SITE, {"window": {"start": "a", "end": "b"}, "gsc": GSC, "tracker": {"page_view": 206},
+                               "seo_issues": [{"code": "title_length", "count": 50}], "sources": {}}, gaps)
+
+
+def _page2_numbers():
+    p = _brief()["page2"][0]
+    return p["position"], p["impressions"]
+
+
+def test_numbers_must_be_in_brief():
+    b = json.dumps(_brief(), default=str)
+    pos, imp = _page2_numbers()
+    good = {"evidence": [f"market research india ranks {pos} with {imp} impressions"], "metric": "clicks"}
+    bad = {"evidence": ["market research india ranks 9.9"], "metric": "clicks"}
+    assert growth.numbers_grounded(good, b)
+    assert not growth.numbers_grounded(bad, b)
+
+
+def test_propose_keeps_grounded_and_drops_invented():
+    def fake_ladder(**kw):
+        assert kw["task"] == "growth_content" and kw["tiers"] == ["sonnet"]
+        assert len(kw["body"]) <= growth.MAX_BRIEF_CHARS
+        return {"status": "ok", "data": {"proposals": [
+            {"type": "title", "url": "https://cogentixresearch.com/market-research-india", "title": "Title fix",
+             "after": "Market research in India | Cogentix",
+             "evidence": [f"ranks {_page2_numbers()[0]} on {_page2_numbers()[1]} impressions"],
+             "rationale": "page 2", "metric": "clicks"},
+            {"type": "title", "url": "https://cogentixresearch.com/x", "title": "Invented",
+             "after": "x", "evidence": ["ranks 2.1"], "rationale": "r", "metric": "m"},
+            {"type": "update_page", "url": "https://evil.example.com/", "title": "Off-site", "after": "y",
+             "evidence": [f"ranks {_page2_numbers()[0]}"], "rationale": "r", "metric": "m"},
+        ]}}
+    res = growth.propose(SITE, _brief(), ladder_run=fake_ladder)
+    assert res["status"] == "ok"
+    assert [p["title"] for p in res["proposals"]] == ["Title fix"]
+    reasons = {d["title"]: d["reason"] for d in res["dropped"]}
+    assert reasons["Invented"] == "number not in brief"
+    assert reasons["Off-site"] == "url is not on this site"
+
+
+def test_propose_skips_claude_when_nothing_to_do():
+    called = []
+    res = growth.propose(SITE, {"page2": [], "low_ctr": [], "query_gaps": [], "seo_issues": []},
+                         ladder_run=lambda **kw: called.append(kw))
+    assert res["status"] == "nothing_to_do" and not called
+
+
+def test_brief_is_trimmed_to_fit_the_ladder_limit():
+    big = {"page2": [{"url": f"https://cogentixresearch.com/p{i}", "x": "y" * 300} for i in range(60)],
+           "low_ctr": [], "query_gaps": []}
+    fitted = growth.fit_brief(big)
+    assert len(json.dumps(fitted, default=str)) <= growth.MAX_BRIEF_CHARS
+    assert len(fitted["page2"]) < 60
+
+
+def test_failed_ladder_stores_nothing():
+    res = growth.propose(SITE, _brief(), ladder_run=lambda **kw: {"status": "failed", "data": None})
+    assert res == {"status": "failed", "proposals": [], "dropped": []}
+
+
+# --- store, approve, reject ----------------------------------------------------
+
+def test_store_is_idempotent_for_the_same_open_proposal(gd):
+    item = {"type": "title", "url": "https://cogentixresearch.com/a", "title": "T", "after": "A",
+            "evidence": [], "rationale": "r", "metric": "m", "source": "claude"}
+    assert growth.store(gd, SITE, "run1", [item]) == 1
+    assert growth.store(gd, SITE, "run2", [item]) == 0
+
+
+def test_approve_then_cannot_decide_twice(gd):
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/a", "title": "T",
+                                     "after": "A", "evidence": [], "rationale": "r", "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    assert growth.decide(gd, pid, "approve", "owner") == {"status": "approved"}
+    with pytest.raises(ValueError):
+        growth.decide(gd, pid, "reject", "owner")
+
+
+# --- publish: local clone only, no push ----------------------------------------
+
+def test_apply_file_change_needs_exactly_one_match(tmp_path):
+    f = tmp_path / "index.html"
+    f.write_text("<title>Old</title>\n<title>Old</title>", encoding="utf-8")
+    with pytest.raises(ValueError):
+        growth.apply_file_change(str(f), "<title>Old</title>", "<title>New</title>")
+    f.write_text("<title>Old</title>", encoding="utf-8")
+    growth.apply_file_change(str(f), "<title>Old</title>", "<title>New</title>")
+    assert f.read_text(encoding="utf-8") == "<title>New</title>"
+
+
+def test_publish_commits_on_branch_and_never_pushes(gd, tmp_path, monkeypatch):
+    repo = tmp_path / "site"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    (repo / "index.html").write_text("<title>Old</title>", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/", "title": "Home title",
+                                     "before": "<title>Old</title>", "after": "<title>New</title>",
+                                     "file": "index.html", "evidence": [], "rationale": "r", "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    growth.decide(gd, pid, "approve", "owner")
+
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.run(cmd, **kw)
+
+    res = growth.publish(gd, pid, runner=runner)
+    assert res["status"] == "committed" and res["branch"].startswith("growth/")
+    assert all("push" not in c for c in calls)
+    log = subprocess.run(["git", "-C", str(repo), "log", "--oneline", "-1"], capture_output=True, text=True).stdout
+    assert "content(title)" in log
+    assert (repo / "index.html").read_text(encoding="utf-8") == "<title>New</title>"
+
+
+def test_publish_refuses_unapproved(gd):
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/", "title": "T",
+                                     "before": "a", "after": "b", "file": "index.html", "evidence": [],
+                                     "rationale": "r", "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    with pytest.raises(ValueError):
+        growth.publish(gd, pid)
+
+
+def test_publish_without_file_mapping_is_manual(gd):
+    growth.store(gd, SITE, "run1", [{"type": "new_article", "url": "https://cogentixresearch.com/blog/new",
+                                     "title": "New article", "after": "outline", "evidence": [], "rationale": "r",
+                                     "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    growth.decide(gd, pid, "approve", "owner")
+    assert growth.publish(gd, pid)["status"] == "manual"
+
+
+def test_ai_assistant_referrals_counted_separately():
+    data = {"gsc": [], "ga4": [
+        {"sessionDefaultChannelGroup": "Referral", "sessionSource": "chatgpt.com", "sessions": 12.0},
+        {"sessionDefaultChannelGroup": "Referral", "sessionSource": "perplexity.ai", "sessions": 3.0},
+        {"sessionDefaultChannelGroup": "Organic Search", "sessionSource": "google", "sessions": 40.0}],
+        "tracker": {}, "seo_issues": [], "sources": {}}
+    b = growth.brief(SITE, data, growth.find_gaps(data))
+    assert b["ai_assistant_sessions"] == 15
+    assert growth.brief(SITE, {"gsc": [], "sources": {}}, growth.find_gaps({"gsc": []}))["ai_assistant_sessions"] is None

@@ -3,6 +3,7 @@ import { RefreshCw, Plus, Trash2, Globe, Pencil, Send, Copy, ExternalLink } from
 import { confirmAction, notify } from "../../utils/notify"
 import { formatDateTime } from "../../utils/format"
 import { marketingApi } from "./api"
+import MarketingGrowth from "./MarketingGrowth"
 
 // Marketing > Websites: the company sites' health, and blog posts.
 const api = marketingApi("/api/marketing")
@@ -139,6 +140,8 @@ export default function MarketingWebsites() {
           </button>
         </div>
       </div>
+
+      <MarketingGrowth />
 
       {loading ? <div className="loading-spinner" /> : (
         <>
