@@ -351,15 +351,28 @@ def fit_brief(b: Dict[str, Any]) -> Dict[str, Any]:
     return b
 
 
-def propose(site: Dict[str, Any], b: Dict[str, Any], *, ladder_run=None) -> Dict[str, Any]:
-    """Ask Claude for proposals. Returns {"status", "proposals", "dropped"}."""
+def brief_json(b: Dict[str, Any]) -> str:
+    """The exact text Claude receives for a brief. The ladder keys its queued answers on this text."""
+    return json.dumps(fit_brief(b), default=str, sort_keys=True)
+
+
+def _has_work(b: Dict[str, Any]) -> bool:
+    return bool(b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues"))
+
+
+def propose(site: Dict[str, Any], b: Optional[Dict[str, Any]], *, brief_text: Optional[str] = None,
+            ladder_run=None) -> Dict[str, Any]:
+    """Ask Claude for proposals. Returns {"status", "proposals", "dropped"}.
+    brief_text: an already-built brief_json() string, sent as-is (b is then not needed)."""
     if ladder_run is None:
         from platform_core import ladder
         ladder_run = ladder.run
-    if not (b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues")):
+    if brief_text is None:
+        if not _has_work(b):
+            return {"status": "nothing_to_do", "proposals": [], "dropped": []}
+        brief_text = brief_json(b)
+    elif not _has_work(json.loads(brief_text)):
         return {"status": "nothing_to_do", "proposals": [], "dropped": []}
-    b = fit_brief(b)
-    brief_text = json.dumps(b, default=str, sort_keys=True)
     res = ladder_run(task="growth_content", system=SYSTEM, body=brief_text, schema=SCHEMA,
                      tiers=["sonnet"], ref={"collection": "marketing.growth_proposals", "id": site["domain"]},
                      bu=site.get("bu"), code_check=lambda data, _clean=None: [] if data else ["empty answer"])
@@ -405,15 +418,42 @@ def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_
     rules = rule_proposals(site, gaps)
     ai = propose(site, b, ladder_run=ladder_run)
     stored = store(gd, site, run_id, rules + ai["proposals"])
-    _db(gd)["growth_runs"].insert_one({"run_id": run_id, "site": site["domain"], "at": now, "sources": data["sources"],
-                                       "totals": gaps["totals"], "claude": ai["status"],
-                                       "dropped": ai["dropped"], "stored": stored})
+    # Claude has not answered yet (queue-only): keep the exact brief so pickup_queued can ask again later
+    waiting = ai["status"] not in ("ok", "nothing_to_do")
+    queue = {"brief_json": brief_json(b), "awaiting_claude": True} if waiting else {"awaiting_claude": False}
+    _db(gd)["growth_runs"].insert_one({"run_id": run_id, "site": site["domain"], "bu": site.get("bu"), "at": now,
+                                       "sources": data["sources"], "totals": gaps["totals"], "claude": ai["status"],
+                                       "dropped": ai["dropped"], "stored": stored, **queue})
     return {"site": site["domain"], "run_id": run_id, "sources": data["sources"], "claude": ai["status"],
             "stored": stored, "dropped": len(ai["dropped"])}
 
 
 def run_all(gd: Callable, now=None, **kw) -> List[Dict[str, Any]]:
     return [run_site(s, gd, now, **kw) for s in sites(gd)]
+
+
+def pickup_queued(gd: Callable, now=None, *, ladder_run=None, max_age_days: int = 14) -> List[Dict[str, Any]]:
+    """Ask again for runs still waiting on the Claude Code queue, with the same brief text.
+    Runs older than max_age_days expire. Returns one summary per run that changed."""
+    now = now or utcnow()
+    col = _db(gd)["growth_runs"]
+    out: List[Dict[str, Any]] = []
+    for run in col.find({"awaiting_claude": True}):
+        if run.get("at") and run["at"] < now - timedelta(days=max_age_days):
+            col.update_one({"_id": run["_id"]}, {"$set": {"awaiting_claude": False, "claude": "expired"}})
+            out.append({"run_id": run["run_id"], "site": run["site"], "claude": "expired", "stored": 0})
+            continue
+        site = {"domain": run["site"], "bu": run.get("bu"), "key": run["site"]}
+        res = propose(site, None, brief_text=run["brief_json"], ladder_run=ladder_run)
+        if res["status"] != "ok":
+            continue
+        n = store(gd, site, run["run_id"], res["proposals"])
+        col.update_one({"_id": run["_id"]}, {"$set": {"awaiting_claude": False, "claude": "ok",
+                                                      "dropped": res["dropped"], "picked_up_at": now},
+                                             "$inc": {"stored": n}})
+        out.append({"run_id": run["run_id"], "site": run["site"], "claude": "ok", "stored": n,
+                    "dropped": len(res["dropped"])})
+    return out
 
 
 def _fetch_robots(domain: str) -> str:

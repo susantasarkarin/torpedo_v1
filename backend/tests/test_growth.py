@@ -2,7 +2,7 @@
 import json
 import os
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from bson import ObjectId
@@ -44,6 +44,8 @@ class Col:
         for d in self.docs:
             if all(d.get(k) == v for k, v in flt.items()):
                 d.update(update.get("$set", {}))
+                for k, v in update.get("$inc", {}).items():
+                    d[k] = d.get(k, 0) + v
                 return
 
 
@@ -359,3 +361,76 @@ def test_ai_assistant_referrals_counted_separately():
     b = growth.brief(SITE, data, growth.find_gaps(data))
     assert b["ai_assistant_sessions"] == 15
     assert growth.brief(SITE, {"gsc": [], "sources": {}}, growth.find_gaps({"gsc": []}))["ai_assistant_sessions"] is None
+
+
+# --- Claude Code queue: a run waits, then picks up the answer for the same brief ----------
+
+WAITING = {"status": "failed", "data": None, "problems": ["waiting for the Claude Code queue"], "tier": None}
+
+
+def _run_site(gd, monkeypatch, ladder):
+    monkeypatch.setattr(growth, "collect", lambda site, gd_, now, http=None: {
+        "site": site["domain"], "bu": site.get("bu"), "window": {"start": "a", "end": "b"},
+        "gsc": GSC, "tracker": {}, "seo_issues": [], "sources": {}})
+    return growth.run_site(SITE, gd, NOW, ladder_run=ladder, robots_txt="")
+
+
+def test_run_site_waiting_on_queue_keeps_the_brief(gd, monkeypatch):
+    bodies = []
+
+    def waiting(**kw):
+        bodies.append(kw["body"])
+        return dict(WAITING)
+
+    res = _run_site(gd, monkeypatch, waiting)
+    run = gd("x")["growth_runs"].docs[0]
+    assert res["claude"] == "failed"
+    assert run["awaiting_claude"] is True and run["brief_json"] == bodies[0] and run["bu"] == "COGENTIX"
+
+
+def test_pickup_stores_the_queued_answer_for_the_same_brief(gd, monkeypatch):
+    bodies = []
+
+    def waiting(**kw):
+        bodies.append(kw["body"])
+        return dict(WAITING)
+
+    _run_site(gd, monkeypatch, waiting)
+    pos, imp = _page2_numbers()
+    answer = {"proposals": [{"type": "title", "url": "https://cogentixresearch.com/market-research-india",
+                             "title": "Title fix", "after": "Market research in India | Cogentix",
+                             "evidence": [f"ranks {pos} on {imp} impressions"], "rationale": "page 2",
+                             "metric": "clicks"}]}
+    picked = []
+
+    def queued(**kw):
+        picked.append(kw["body"])
+        return {"status": "ok", "data": answer}
+
+    out = growth.pickup_queued(gd, NOW + timedelta(hours=1), ladder_run=queued)
+    assert picked == bodies                                   # byte-identical to the first run's body
+    assert len(out) == 1 and out[0]["claude"] == "ok" and out[0]["stored"] == 1
+    run = gd("x")["growth_runs"].docs[0]
+    assert run["awaiting_claude"] is False and run["claude"] == "ok" and run["stored"] == 1
+    props = gd("x")["growth_proposals"].docs
+    assert [p["title"] for p in props] == ["Title fix"] and props[0]["run_id"] == run["run_id"]
+
+
+def test_pickup_leaves_run_awaiting_while_queue_is_empty(gd, monkeypatch):
+    _run_site(gd, monkeypatch, lambda **kw: dict(WAITING))
+    out = growth.pickup_queued(gd, NOW + timedelta(hours=1), ladder_run=lambda **kw: dict(WAITING))
+    assert out == []
+    run = gd("x")["growth_runs"].docs[0]
+    assert run["awaiting_claude"] is True and run["claude"] == "failed"
+
+
+def test_run_older_than_14_days_expires(gd):
+    gd("x")["growth_runs"].insert_one({"run_id": "old", "site": SITE["domain"], "bu": "COGENTIX",
+                                       "at": NOW - timedelta(days=15), "brief_json": "{}",
+                                       "awaiting_claude": True, "claude": "failed"})
+    called = []
+    out = growth.pickup_queued(gd, NOW, ladder_run=lambda **kw: called.append(kw))
+    assert called == []
+    assert out == [{"run_id": "old", "site": SITE["domain"], "claude": "expired", "stored": 0}]
+    run = gd("x")["growth_runs"].docs[0]
+    assert run["awaiting_claude"] is False and run["claude"] == "expired"

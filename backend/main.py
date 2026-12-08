@@ -2525,6 +2525,19 @@ async def startup_event():
                               id="marketing_growth_weekly", name="Marketing: weekly growth proposals (AI)",
                               max_instances=1, coalesce=True, replace_existing=True)
 
+            def _growth_pickup_job():
+                try:
+                    from database import get_database as _gdb
+                    from marketing import growth
+                    print(f"[GrowthPickup] {growth.pickup_queued(_gdb)}")
+                except Exception as e:
+                    print(f"[GrowthPickup] Error: {e}")
+
+            # Hourly: runs waiting on the Claude Code queue get their answer as soon as the worker writes it
+            scheduler.add_job(_growth_pickup_job, CronTrigger(minute=50),
+                              id="marketing_growth_pickup", name="Marketing: growth proposals from the Claude Code queue",
+                              max_instances=1, coalesce=True, replace_existing=True)
+
             try:      # registers the Review Queue resume handler for marketing decisions
                 import marketing.engine  # noqa: F401
             except Exception as e:
