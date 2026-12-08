@@ -220,10 +220,87 @@ def test_apply_file_change_needs_exactly_one_match(tmp_path):
     assert f.read_text(encoding="utf-8") == "<title>New</title>"
 
 
+def test_repo_dir_keys_on_full_host_without_www(monkeypatch):
+    monkeypatch.setenv("GROWTH_REPO_BUSINESS_SURVEYFIELDWORK_COM", "/srv/a")
+    monkeypatch.setenv("GROWTH_REPO_BIMWAVESOLUTIONS_COM", "/srv/b")
+    monkeypatch.delenv("GROWTH_REPO_SURVEYFIELDWORK_COM", raising=False)
+    assert growth.repo_dir("business.surveyfieldwork.com") == "/srv/a"
+    assert growth.repo_dir("www.bimwavesolutions.com") == "/srv/b"
+    assert growth.repo_dir("surveyfieldwork.com") is None
+
+
+def test_resolve_file_maps_page_urls_to_files(tmp_path):
+    (tmp_path / "index.html").write_text("home", encoding="utf-8")
+    (tmp_path / "about.html").write_text("about", encoding="utf-8")
+    (tmp_path / "blog").mkdir()
+    (tmp_path / "blog" / "x.html").write_text("post", encoding="utf-8")
+    (tmp_path / "docs" / "y").mkdir(parents=True)
+    (tmp_path / "docs" / "y" / "index.html").write_text("docs", encoding="utf-8")
+    (tmp_path / "team").mkdir()
+    (tmp_path / "team" / "index.html").write_text("team", encoding="utf-8")
+    repo = str(tmp_path)
+    assert growth.resolve_file(repo, "https://s.com") == "index.html"
+    assert growth.resolve_file(repo, "https://s.com/") == "index.html"
+    assert growth.resolve_file(repo, "https://s.com/about") == "about.html"
+    assert growth.resolve_file(repo, "https://s.com/about.html") == "about.html"
+    assert growth.resolve_file(repo, "https://s.com/blog/x") == "blog/x.html"
+    assert growth.resolve_file(repo, "https://s.com/docs/y") == "docs/y/index.html"
+    assert growth.resolve_file(repo, "https://s.com/team/") == "team/index.html"
+    assert growth.resolve_file(repo, "https://s.com/missing") is None
+
+
+def test_resolve_file_rejects_parent_directory_paths(tmp_path):
+    (tmp_path / "site").mkdir()
+    (tmp_path / "outside.html").write_text("outside", encoding="utf-8")
+    repo = str(tmp_path / "site")
+    assert growth.resolve_file(repo, "https://s.com/../outside") is None
+    assert growth.resolve_file(repo, "https://s.com/%2e%2e/outside") is None
+
+
+def test_publish_resolves_file_from_url_and_commits(gd, tmp_path, monkeypatch):
+    repo = tmp_path / "site"
+    (repo / "blog").mkdir(parents=True)
+    (repo / "blog" / "x.html").write_text("<title>Old</title>", encoding="utf-8")
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/blog/x",
+                                     "title": "Post title", "before": "<title>Old</title>",
+                                     "after": "<title>New</title>", "evidence": [], "rationale": "r", "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    growth.decide(gd, pid, "approve", "owner")
+
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+
+    res = growth.publish(gd, pid, runner=runner)
+    branch = res["branch"]
+    assert res["status"] == "committed" and branch.startswith("growth/")
+    g = ["git", "-C", str(repo)]
+    assert calls == [g + ["checkout", "main"], g + ["checkout", "-B", branch],
+                     g + ["commit", "-am", "content(title): Post title"], g + ["checkout", "main"]]
+    doc = gd("x")["growth_proposals"].docs[0]
+    assert doc["status"] == "committed" and doc["file"] == "blog/x.html"
+    assert (repo / "blog" / "x.html").read_text(encoding="utf-8") == "<title>New</title>"
+
+
+def test_publish_url_without_a_file_is_manual(gd, tmp_path, monkeypatch):
+    repo = tmp_path / "site"
+    repo.mkdir()
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/nope",
+                                     "title": "T", "before": "a", "after": "b", "evidence": [], "rationale": "r",
+                                     "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    growth.decide(gd, pid, "approve", "owner")
+    res = growth.publish(gd, pid, runner=lambda cmd, **kw: pytest.fail("git must not run"))
+    assert res == {"status": "manual", "reason": "no file found for https://cogentixresearch.com/nope"}
+
+
 def test_publish_commits_on_branch_and_never_pushes(gd, tmp_path, monkeypatch):
     repo = tmp_path / "site"
     repo.mkdir()
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
     (repo / "index.html").write_text("<title>Old</title>", encoding="utf-8")
@@ -246,9 +323,13 @@ def test_publish_commits_on_branch_and_never_pushes(gd, tmp_path, monkeypatch):
     res = growth.publish(gd, pid, runner=runner)
     assert res["status"] == "committed" and res["branch"].startswith("growth/")
     assert all("push" not in c for c in calls)
-    log = subprocess.run(["git", "-C", str(repo), "log", "--oneline", "-1"], capture_output=True, text=True).stdout
+    log = subprocess.run(["git", "-C", str(repo), "log", res["branch"], "--oneline", "-1"],
+                         capture_output=True, text=True).stdout
     assert "content(title)" in log
-    assert (repo / "index.html").read_text(encoding="utf-8") == "<title>New</title>"
+    shown = subprocess.run(["git", "-C", str(repo), "show", f"{res['branch']}:index.html"],
+                           capture_output=True, text=True).stdout
+    assert shown == "<title>New</title>"
+    assert (repo / "index.html").read_text(encoding="utf-8") == "<title>Old</title>"   # back on main
 
 
 def test_publish_refuses_unapproved(gd):
@@ -260,7 +341,7 @@ def test_publish_refuses_unapproved(gd):
         growth.publish(gd, pid)
 
 
-def test_publish_without_file_mapping_is_manual(gd):
+def test_publish_without_before_is_manual(gd):
     growth.store(gd, SITE, "run1", [{"type": "new_article", "url": "https://cogentixresearch.com/blog/new",
                                      "title": "New article", "after": "outline", "evidence": [], "rationale": "r",
                                      "metric": "m"}])

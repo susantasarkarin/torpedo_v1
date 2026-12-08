@@ -20,7 +20,7 @@ import re
 import subprocess
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from marketing import schema
 from marketing.schema import utcnow
@@ -446,8 +446,26 @@ def decide(gd: Callable, proposal_id: str, action: str, user: str) -> Dict[str, 
 # ---------------------------------------------------------------------------
 
 def repo_dir(domain: str) -> Optional[str]:
-    key = re.sub(r"[^A-Z0-9]", "_", registered_domain(domain).upper())
+    """Folder inside a git repo for this site, from GROWTH_REPO_<full host without www.>."""
+    key = re.sub(r"[^A-Z0-9]", "_", (domain or "").removeprefix("www.").upper())
     return os.getenv(f"GROWTH_REPO_{key}") or None
+
+
+def resolve_file(repo: str, url: str) -> Optional[str]:
+    """The file (relative to `repo`) that serves a page URL, or None. Never resolves outside `repo`."""
+    path = unquote(urlparse(url or "").path or "/")
+    if ".." in path:
+        return None
+    rel = path.strip("/")
+    if not rel:
+        candidates = ["index.html"]
+    elif path.endswith("/"):
+        candidates = [f"{rel}/index.html"]
+    elif rel.endswith(".html"):
+        candidates = [rel]
+    else:
+        candidates = [f"{rel}.html", f"{rel}/index.html"]
+    return next((c for c in candidates if os.path.isfile(os.path.join(repo, c))), None)
 
 
 def apply_file_change(path: str, before: str, after: str) -> None:
@@ -467,17 +485,32 @@ def publish(gd: Callable, proposal_id: str, *, runner=subprocess.run) -> Dict[st
     doc = col.find_one({"_id": ObjectId(proposal_id)})
     if not doc or doc["status"] != "approved":
         raise ValueError("only approved proposals can be published")
-    if not doc.get("file") or not doc.get("before"):
+    if not doc.get("before"):
         col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "updated_at": utcnow()}})
         return {"status": "manual", "reason": "no file mapped: a developer applies this change"}
     repo = repo_dir(doc["site"])
     if not repo:
         return {"status": "approved", "reason": f"no local clone configured for {doc['site']}"}
-    path = os.path.join(repo, doc["file"])
-    apply_file_change(path, doc["before"], doc["after"])
+    rel = doc.get("file") or resolve_file(repo, doc.get("url") or "")
+    if rel and (".." in rel or os.path.isabs(rel)):
+        rel = None
+    if not rel:
+        col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "updated_at": utcnow()}})
+        return {"status": "manual", "reason": f"no file found for {doc.get('url')}"}
+    base = os.getenv("GROWTH_BASE_BRANCH") or "main"
     branch = f"growth/{str(doc['_id'])[-8:]}"
     msg = f"content({doc['type']}): {doc['title'][:60]}"
-    runner(["git", "-C", repo, "checkout", "-B", branch], check=True, capture_output=True)
-    runner(["git", "-C", repo, "commit", "-am", msg], check=True, capture_output=True)
-    col.update_one({"_id": doc["_id"]}, {"$set": {"status": "committed", "branch": branch, "updated_at": utcnow()}})
+    git = ["git", "-C", repo]
+    runner(git + ["checkout", base], check=True, capture_output=True)
+    runner(git + ["checkout", "-B", branch], check=True, capture_output=True)
+    try:
+        apply_file_change(os.path.join(repo, rel), doc["before"], doc["after"])
+        runner(git + ["commit", "-am", msg], check=True, capture_output=True)
+    except Exception:
+        runner(git + ["reset", "--hard"], check=False, capture_output=True)   # drop a half-applied change
+        raise
+    finally:
+        runner(git + ["checkout", base], check=True, capture_output=True)   # next publish starts clean
+    col.update_one({"_id": doc["_id"]}, {"$set": {"status": "committed", "branch": branch, "file": rel,
+                                                  "updated_at": utcnow()}})
     return {"status": "committed", "branch": branch}
