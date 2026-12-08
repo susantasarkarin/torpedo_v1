@@ -11,8 +11,9 @@ Per site, every week:
   approve()      an owner approves or rejects each proposal in Marketing > Websites.
   publish()      approved file changes are applied to a LOCAL clone of the site repo and committed
                  on a branch. Nothing is pushed or deployed here.
+  deploy()       owner-requested per proposal: merge the branch, push to GitHub, run the site's deploy command.
 
-Nothing reaches a live site from this module.
+Nothing reaches a live site except through deploy().
 """
 import json
 import os
@@ -485,27 +486,61 @@ def decide(gd: Callable, proposal_id: str, action: str, user: str) -> Dict[str, 
 # 5. Publish to a LOCAL clone (never pushes, never deploys)
 # ---------------------------------------------------------------------------
 
+def _env_key(domain: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "_", (domain or "").removeprefix("www.").upper())
+
+
 def repo_dir(domain: str) -> Optional[str]:
     """Folder inside a git repo for this site, from GROWTH_REPO_<full host without www.>."""
-    key = re.sub(r"[^A-Z0-9]", "_", (domain or "").removeprefix("www.").upper())
-    return os.getenv(f"GROWTH_REPO_{key}") or None
+    return os.getenv(f"GROWTH_REPO_{_env_key(domain)}") or None
+
+
+def deploy_cmd(domain: str) -> Optional[str]:
+    """Shell command that publishes the site after the push, from GROWTH_DEPLOY_<same key as repo_dir>."""
+    return os.getenv(f"GROWTH_DEPLOY_{_env_key(domain)}") or None
+
+
+def candidate_files(repo: str, url: str) -> List[str]:
+    """Files (relative to `repo`) that may hold a page's text, most likely first, existing ones only.
+    Static sites: the html file for the URL. React sites: blog-posts/<slug>.md and src/constants/seo.js.
+    Never resolves outside `repo`."""
+    path = unquote(urlparse(url or "").path or "/")
+    if ".." in path:
+        return []
+    rel = path.strip("/")
+    if not rel:
+        html = ["index.html"]
+    elif path.endswith("/"):
+        html = [f"{rel}/index.html"]
+    elif rel.endswith(".html"):
+        html = [rel]
+    else:
+        html = [f"{rel}.html", f"{rel}/index.html"]
+    cands = list(html)
+    slug = rel.rsplit("/", 1)[-1]
+    if slug.endswith(".html"):
+        slug = slug[:-5]
+    if slug:
+        cands.append(f"blog-posts/{slug}.md")
+    cands.append("src/constants/seo.js")
+    return [c for c in cands if os.path.isfile(os.path.join(repo, c))]
 
 
 def resolve_file(repo: str, url: str) -> Optional[str]:
-    """The file (relative to `repo`) that serves a page URL, or None. Never resolves outside `repo`."""
-    path = unquote(urlparse(url or "").path or "/")
-    if ".." in path:
+    """The first candidate file for a page URL, or None. Never resolves outside `repo`."""
+    cands = candidate_files(repo, url)
+    return cands[0] if cands else None
+
+
+def find_target(repo: str, url: str, before: str) -> Optional[str]:
+    """The first candidate file whose text contains `before` exactly once, or None."""
+    if not before:
         return None
-    rel = path.strip("/")
-    if not rel:
-        candidates = ["index.html"]
-    elif path.endswith("/"):
-        candidates = [f"{rel}/index.html"]
-    elif rel.endswith(".html"):
-        candidates = [rel]
-    else:
-        candidates = [f"{rel}.html", f"{rel}/index.html"]
-    return next((c for c in candidates if os.path.isfile(os.path.join(repo, c))), None)
+    for c in candidate_files(repo, url):
+        with open(os.path.join(repo, c), encoding="utf-8") as f:
+            if f.read().count(before) == 1:
+                return c
+    return None
 
 
 def apply_file_change(path: str, before: str, after: str) -> None:
@@ -531,12 +566,16 @@ def publish(gd: Callable, proposal_id: str, *, runner=subprocess.run) -> Dict[st
     repo = repo_dir(doc["site"])
     if not repo:
         return {"status": "approved", "reason": f"no local clone configured for {doc['site']}"}
-    rel = doc.get("file") or resolve_file(repo, doc.get("url") or "")
-    if rel and (".." in rel or os.path.isabs(rel)):
-        rel = None
+    rel = doc.get("file")
+    if rel:
+        if ".." in rel or os.path.isabs(rel):
+            rel = None
+    else:
+        rel = find_target(repo, doc.get("url") or "", doc["before"])
     if not rel:
         col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "updated_at": utcnow()}})
-        return {"status": "manual", "reason": f"no file found for {doc.get('url')}"}
+        return {"status": "manual",
+                "reason": f"the 'before' text was not found exactly once in any file for {doc.get('url')}"}
     base = os.getenv("GROWTH_BASE_BRANCH") or "main"
     branch = f"growth/{str(doc['_id'])[-8:]}"
     msg = f"content({doc['type']}): {doc['title'][:60]}"
@@ -554,3 +593,80 @@ def publish(gd: Callable, proposal_id: str, *, runner=subprocess.run) -> Dict[st
     col.update_one({"_id": doc["_id"]}, {"$set": {"status": "committed", "branch": branch, "file": rel,
                                                   "updated_at": utcnow()}})
     return {"status": "committed", "branch": branch}
+
+
+# ---------------------------------------------------------------------------
+# 6. Deploy live (owner approves each one): merge, push, then the site's deploy command
+# ---------------------------------------------------------------------------
+
+DEPLOY_TIMEOUT = 1200                 # seconds for the site's deploy command
+DEPLOY_LOG_KEEP = 8000                # characters of command output kept on the proposal
+
+
+def _stdout(res) -> str:
+    return getattr(res, "stdout", None) or ""
+
+
+def _output(res) -> str:
+    return "".join(str(s) for s in (getattr(res, "stdout", None), getattr(res, "stderr", None)) if s)
+
+
+def _run(runner, cmd: List[str], log: List[str], check: bool = True, **kw):
+    res = runner(cmd, check=check, capture_output=True, text=True, **kw)
+    log.append(f"$ {' '.join(cmd)}\n{_output(res)}".rstrip())
+    return res
+
+
+# a failed deploy can be retried: merge and push are no-ops when already done
+DEPLOYABLE = ("committed", "deploy_failed")
+
+
+def deploy(gd: Callable, proposal_id: str, user: str, *, runner=subprocess.run) -> Dict[str, Any]:
+    """Merge the committed branch into the base branch, push it to GitHub, then run the site's deploy command.
+    The push comes before the deploy command, so what is live always matches GitHub."""
+    from bson import ObjectId
+    col = _db(gd)["growth_proposals"]
+    doc = col.find_one({"_id": ObjectId(proposal_id)})
+    if not doc or doc["status"] not in DEPLOYABLE:
+        raise ValueError("only committed proposals can be deployed")
+    cmd = deploy_cmd(doc["site"])
+    if not cmd:
+        return {"status": "committed", "reason": f"no deploy configured for {doc['site']}"}
+    repo = repo_dir(doc["site"])
+    if not repo:
+        return {"status": "committed", "reason": f"no local clone configured for {doc['site']}"}
+    base = os.getenv("GROWTH_BASE_BRANCH") or "main"
+    branch = doc["branch"]
+    msg = f"Merge {branch}: {doc['title'][:60]}"
+    claimed = col.update_one({"_id": doc["_id"], "status": doc["status"]},   # a second click finds it already deploying
+                             {"$set": {"status": "deploying", "deploy_requested_by": user,
+                                       "deploy_started_at": utcnow(), "updated_at": utcnow()}})
+    if getattr(claimed, "modified_count", 1) == 0:
+        raise ValueError("a deploy of this proposal is already running")
+    log: List[str] = []
+    git: List[str] = []
+    merged = pushed = False
+    try:
+        root = _stdout(_run(runner, ["git", "-C", repo, "rev-parse", "--show-toplevel"], log)).strip() or repo
+        git = ["git", "-C", root]
+        _run(runner, git + ["checkout", base], log)
+        _run(runner, git + ["pull", "--ff-only", "origin", base], log)
+        _run(runner, git + ["merge", "--no-ff", "-m", msg, branch], log)
+        merged = True
+        _run(runner, git + ["push", "origin", base], log)
+        pushed = True
+        _run(runner, ["bash", "-lc", cmd], log, cwd=root, timeout=DEPLOY_TIMEOUT)
+        result: Dict[str, Any] = {"status": "live"}
+        update = {"status": "live", "deployed_at": utcnow()}
+    except Exception as e:                     # CalledProcessError, TimeoutExpired, OSError and anything else
+        log.append(f"ERROR: {e}\n{_output(e)}".rstrip())
+        if git and merged and not pushed:
+            _run(runner, git + ["reset", "--hard", f"origin/{base}"], log, check=False)   # drop the unpushed merge
+        result = {"status": "deploy_failed", "error": str(e)}
+        update = {"status": "deploy_failed"}
+    finally:
+        if git:
+            _run(runner, git + ["checkout", base], log, check=False)   # leave the clone on the base branch
+    col.update_one({"_id": doc["_id"]}, {"$set": {**update, "deploy_log": "\n".join(log)[-DEPLOY_LOG_KEEP:],
+                                                  "updated_at": utcnow()}})
+    return result

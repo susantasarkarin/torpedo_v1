@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { RefreshCw, Check, X, GitBranch } from "lucide-react"
+import { RefreshCw, Check, X, GitBranch, Rocket } from "lucide-react"
 import { notify } from "../../utils/notify"
 import { formatDateTime } from "../../utils/format"
 import { marketingApi } from "./api"
@@ -29,6 +29,19 @@ function Proposal({ p, onChange }) {
       setBusy(false)
     }
   }
+  const deploy = async () => {
+    if (!window.confirm(`Deploy this change to ${p.site} now? It merges the branch, pushes to GitHub and updates the live site.`)) return
+    setBusy(true)
+    try {
+      const r = await api(`/growth/proposals/${p.id}/deploy`, { method: "POST" })
+      notify("Deploying…", "success")
+      onChange(r)
+    } catch (e) {
+      notify(e.message, "error")
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div className="mk-card" style={{ padding: "14px 16px", marginBottom: 12 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start" }}>
@@ -50,9 +63,21 @@ function Proposal({ p, onChange }) {
               <GitBranch size={14} /> Commit to branch
             </button>
           )}
+          {(p.status === "committed" || p.status === "deploy_failed") && (
+            <>
+              {p.branch && <span className="mk-muted" style={{ fontSize: 12 }}>{p.branch}</span>}
+              <button className="btn btn-primary" disabled={busy} onClick={deploy}><Rocket size={14} /> Deploy live</button>
+            </>
+          )}
           {p.status !== "proposed" && p.status !== "approved" && <span className="mk-pill">{p.status}</span>}
         </div>
       </div>
+      {p.status === "deploy_failed" && (
+        <details style={{ marginTop: 10 }}>
+          <summary className="mk-muted" style={{ fontSize: 12, cursor: "pointer" }}>Deploy log</summary>
+          <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: 12, maxHeight: 300, overflow: "auto" }}>{p.deploy_log || "No output"}</pre>
+        </details>
+      )}
 
       {(p.before || p.after) && (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 10 }}>
@@ -88,6 +113,14 @@ export default function MarketingGrowth() {
   }
   useEffect(() => { load(status) }, [status]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A deploy runs in the background on the server: poll the list until nothing is "deploying"
+  const anyDeploying = data.proposals.some((p) => p.status === "deploying")
+  useEffect(() => {
+    if (!anyDeploying) return undefined
+    const timer = setInterval(() => load(status), 10000)
+    return () => clearInterval(timer)
+  }, [anyDeploying, status]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const runNow = async () => {
     setRunning(true)
     try {
@@ -118,6 +151,9 @@ export default function MarketingGrowth() {
             <option value="proposed">Waiting for approval</option>
             <option value="approved">Approved</option>
             <option value="committed">Committed to branch</option>
+            <option value="deploying">Deploying</option>
+            <option value="live">Live</option>
+            <option value="deploy_failed">Deploy failed</option>
             <option value="manual">Needs a developer</option>
             <option value="rejected">Rejected</option>
             <option value="all">All</option>

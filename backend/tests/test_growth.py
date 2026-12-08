@@ -296,7 +296,8 @@ def test_publish_url_without_a_file_is_manual(gd, tmp_path, monkeypatch):
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
     growth.decide(gd, pid, "approve", "owner")
     res = growth.publish(gd, pid, runner=lambda cmd, **kw: pytest.fail("git must not run"))
-    assert res == {"status": "manual", "reason": "no file found for https://cogentixresearch.com/nope"}
+    assert res == {"status": "manual", "reason": "the 'before' text was not found exactly once in any file for "
+                                                 "https://cogentixresearch.com/nope"}
 
 
 def test_publish_commits_on_branch_and_never_pushes(gd, tmp_path, monkeypatch):
@@ -332,6 +333,81 @@ def test_publish_commits_on_branch_and_never_pushes(gd, tmp_path, monkeypatch):
                            capture_output=True, text=True).stdout
     assert shown == "<title>New</title>"
     assert (repo / "index.html").read_text(encoding="utf-8") == "<title>Old</title>"   # back on main
+
+
+REACT_URL = "https://surveyfieldwork.com/en-in/blog/how-to-redeem-survey-points"
+
+
+def _react_site(tmp_path):
+    repo = tmp_path / "web"
+    (repo / "blog-posts").mkdir(parents=True)
+    (repo / "src" / "constants").mkdir(parents=True)
+    (repo / "blog-posts" / "how-to-redeem-survey-points.md").write_text("# Redeem\n\nBody text.", encoding="utf-8")
+    (repo / "src" / "constants" / "seo.js").write_text("title: 'How to redeem survey points | Surveyfieldwork'",
+                                                       encoding="utf-8")
+    return str(repo)
+
+
+def test_candidate_files_static_site_only_lists_html(tmp_path):
+    (tmp_path / "about.html").write_text("about", encoding="utf-8")
+    assert growth.candidate_files(str(tmp_path), "https://s.com/about") == ["about.html"]
+    assert growth.candidate_files(str(tmp_path), "https://s.com/missing") == []
+
+
+def test_candidate_files_react_layout_adds_blog_post_and_seo(tmp_path):
+    repo = _react_site(tmp_path)
+    assert growth.candidate_files(repo, REACT_URL) == ["blog-posts/how-to-redeem-survey-points.md",
+                                                       "src/constants/seo.js"]
+    assert growth.resolve_file(repo, REACT_URL) == "blog-posts/how-to-redeem-survey-points.md"
+
+
+def test_candidate_files_rejects_parent_directory_paths(tmp_path):
+    _react_site(tmp_path)
+    assert growth.candidate_files(str(tmp_path / "web"), "https://s.com/../web/src/constants/seo") == []
+
+
+def test_find_target_picks_seo_when_title_text_only_lives_there(tmp_path):
+    repo = _react_site(tmp_path)
+    before = "How to redeem survey points | Surveyfieldwork"
+    assert growth.find_target(repo, REACT_URL, before) == "src/constants/seo.js"
+    assert growth.find_target(repo, REACT_URL, "text that is nowhere") is None
+    assert growth.find_target(repo, REACT_URL, "") is None
+
+
+def test_find_target_skips_a_file_where_before_is_not_unique(tmp_path):
+    repo = _react_site(tmp_path)
+    (tmp_path / "web" / "blog-posts" / "how-to-redeem-survey-points.md").write_text("dup dup", encoding="utf-8")
+    assert growth.find_target(repo, REACT_URL, "dup") is None
+
+
+def test_publish_finds_target_without_a_file_field(gd, tmp_path, monkeypatch):
+    repo = _react_site(tmp_path)
+    monkeypatch.setenv("GROWTH_REPO_SURVEYFIELDWORK_COM", repo)
+    growth.store(gd, {"domain": "surveyfieldwork.com", "bu": "BUSINESS", "key": "surveyfieldwork.com"},
+                 "run1", [{"type": "title", "url": REACT_URL, "title": "Title fix",
+                           "before": "How to redeem survey points | Surveyfieldwork",
+                           "after": "Redeem survey points | Surveyfieldwork", "evidence": [], "rationale": "r",
+                           "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    growth.decide(gd, pid, "approve", "owner")
+    calls = []
+    res = growth.publish(gd, pid, runner=lambda cmd, **kw: calls.append(cmd))
+    assert res["status"] == "committed"
+    assert gd("x")["growth_proposals"].docs[0]["file"] == "src/constants/seo.js"
+    assert "Redeem survey points" in (tmp_path / "web" / "src" / "constants" / "seo.js").read_text(encoding="utf-8")
+
+
+def test_publish_manual_when_before_matches_nowhere(gd, tmp_path, monkeypatch):
+    repo = _react_site(tmp_path)
+    monkeypatch.setenv("GROWTH_REPO_SURVEYFIELDWORK_COM", repo)
+    growth.store(gd, {"domain": "surveyfieldwork.com", "bu": "BUSINESS", "key": "surveyfieldwork.com"},
+                 "run1", [{"type": "title", "url": REACT_URL, "title": "T", "before": "nowhere to be found",
+                           "after": "b", "evidence": [], "rationale": "r", "metric": "m"}])
+    pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
+    growth.decide(gd, pid, "approve", "owner")
+    res = growth.publish(gd, pid, runner=lambda cmd, **kw: pytest.fail("git must not run"))
+    assert res == {"status": "manual", "reason": "the 'before' text was not found exactly once in any file for "
+                                                 + REACT_URL}
 
 
 def test_publish_refuses_unapproved(gd):
@@ -434,3 +510,99 @@ def test_run_older_than_14_days_expires(gd):
     assert out == [{"run_id": "old", "site": SITE["domain"], "claude": "expired", "stored": 0}]
     run = gd("x")["growth_runs"].docs[0]
     assert run["awaiting_claude"] is False and run["claude"] == "expired"
+
+
+# --- deploy live: merge, push, then the site's deploy command -----------------------
+
+def _committed(gd, tmp_path, monkeypatch, deploy=True):
+    repo = tmp_path / "site"
+    repo.mkdir()
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    monkeypatch.delenv("GROWTH_BASE_BRANCH", raising=False)
+    if deploy:
+        monkeypatch.setenv("GROWTH_DEPLOY_COGENTIXRESEARCH_COM", "npm run deploy")
+    else:
+        monkeypatch.delenv("GROWTH_DEPLOY_COGENTIXRESEARCH_COM", raising=False)
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/", "title": "Home title",
+                                     "before": "a", "after": "b", "file": "index.html", "evidence": [],
+                                     "rationale": "r", "metric": "m"}])
+    col = gd("x")["growth_proposals"]
+    doc = col.docs[0]
+    col.update_one({"_id": doc["_id"]}, {"$set": {"status": "committed", "branch": "growth/abc12345"}})
+    return str(doc["_id"]), repo
+
+
+def _fake_git(repo, fail_on=None):
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        if fail_on and fail_on(cmd):
+            raise subprocess.CalledProcessError(1, cmd, output="", stderr="boom")
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{repo}\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+    return calls, runner
+
+
+def test_deploy_runs_exact_git_sequence_then_deploy_command(gd, tmp_path, monkeypatch):
+    pid, repo = _committed(gd, tmp_path, monkeypatch)
+    calls, runner = _fake_git(repo)
+    res = growth.deploy(gd, pid, "owner", runner=runner)
+    g = ["git", "-C", str(repo)]
+    assert res == {"status": "live"}
+    assert calls == [
+        g + ["rev-parse", "--show-toplevel"],
+        g + ["checkout", "main"],
+        g + ["pull", "--ff-only", "origin", "main"],
+        g + ["merge", "--no-ff", "-m", "Merge growth/abc12345: Home title", "growth/abc12345"],
+        g + ["push", "origin", "main"],
+        ["bash", "-lc", "npm run deploy"],
+        g + ["checkout", "main"],
+    ]
+    doc = gd("x")["growth_proposals"].docs[0]
+    assert doc["status"] == "live" and doc["deploy_requested_by"] == "owner"
+    assert doc["deployed_at"] and "ok" in doc["deploy_log"]
+
+
+def test_deploy_push_failure_resets_and_never_runs_the_command(gd, tmp_path, monkeypatch):
+    pid, repo = _committed(gd, tmp_path, monkeypatch)
+    calls, runner = _fake_git(repo, fail_on=lambda cmd: "push" in cmd)
+    res = growth.deploy(gd, pid, "owner", runner=runner)
+    g = ["git", "-C", str(repo)]
+    assert res["status"] == "deploy_failed" and "exit status 1" in res["error"]
+    assert g + ["reset", "--hard", "origin/main"] in calls
+    assert not any(c[0] == "bash" for c in calls)
+    assert calls[-1] == g + ["checkout", "main"]
+    doc = gd("x")["growth_proposals"].docs[0]
+    assert doc["status"] == "deploy_failed" and "boom" in doc["deploy_log"]
+
+
+def test_deploy_command_failure_after_push_keeps_the_push(gd, tmp_path, monkeypatch):
+    pid, repo = _committed(gd, tmp_path, monkeypatch)
+    calls, runner = _fake_git(repo, fail_on=lambda cmd: cmd[0] == "bash")
+    res = growth.deploy(gd, pid, "owner", runner=runner)
+    g = ["git", "-C", str(repo)]
+    assert res["status"] == "deploy_failed"
+    assert g + ["push", "origin", "main"] in calls
+    assert not any("reset" in c for c in calls)
+    assert gd("x")["growth_proposals"].docs[0]["status"] == "deploy_failed"
+
+
+def test_deploy_refuses_a_proposal_that_is_not_committed(gd, tmp_path, monkeypatch):
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/", "title": "T",
+                                     "before": "a", "after": "b", "file": "index.html", "evidence": [],
+                                     "rationale": "r", "metric": "m"}])
+    pid = str(gd("x")["growth_proposals"].docs[0]["_id"])
+    monkeypatch.setenv("GROWTH_DEPLOY_COGENTIXRESEARCH_COM", "npm run deploy")
+    with pytest.raises(ValueError):
+        growth.deploy(gd, pid, "owner", runner=lambda cmd, **kw: pytest.fail("git must not run"))
+
+
+def test_deploy_without_deploy_command_stays_committed(gd, tmp_path, monkeypatch):
+    pid, repo = _committed(gd, tmp_path, monkeypatch, deploy=False)
+    calls = []
+    res = growth.deploy(gd, pid, "owner", runner=lambda cmd, **kw: calls.append(cmd))
+    assert res == {"status": "committed", "reason": "no deploy configured for cogentixresearch.com"}
+    assert calls == []
+    assert gd("x")["growth_proposals"].docs[0]["status"] == "committed"

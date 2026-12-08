@@ -1,4 +1,5 @@
 """Marketing > Websites: growth proposals (2026-12-07). Approve / reject; publish to a local clone only."""
+import threading
 from typing import Any, Dict
 
 from bson import ObjectId
@@ -20,7 +21,7 @@ def _gd(n):
 def _out(doc: Dict[str, Any]) -> Dict[str, Any]:
     doc = dict(doc)
     doc["id"] = str(doc.pop("_id"))
-    for k in ("created_at", "updated_at", "decided_at"):
+    for k in ("created_at", "updated_at", "decided_at", "deploy_started_at", "deployed_at"):
         if doc.get(k) is not None:
             doc[k] = doc[k].isoformat()
     return doc
@@ -60,6 +61,19 @@ async def publish(pid: str, user: str = Depends(require_approve)):
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+
+@router.post("/proposals/{pid}/deploy")
+async def deploy(pid: str, user: str = Depends(require_approve)):
+    if not ObjectId.is_valid(pid):
+        raise HTTPException(400, "bad id")
+    doc = _gd(schema.DB)["growth_proposals"].find_one({"_id": ObjectId(pid)})
+    if not doc:
+        raise HTTPException(404, "not found")
+    if doc.get("status") not in growth.DEPLOYABLE:
+        raise HTTPException(400, "only committed proposals can be deployed")
+    # a build can take minutes: run it in the background, the client polls the list
+    threading.Thread(target=growth.deploy, args=(_gd, pid, user), daemon=True).start()
+    return {"status": "deploying"}
 
 
 @router.post("/proposals/{pid}/{action}")

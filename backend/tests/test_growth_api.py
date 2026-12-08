@@ -49,3 +49,28 @@ def test_bad_action_and_unknown_id(client):
     c, _ = client
     assert c.post("/api/marketing/growth/proposals/0123456789abcdef01234567/nope").status_code == 400
     assert c.post("/api/marketing/growth/proposals/0123456789abcdef01234567/approve").status_code == 404
+
+
+def test_deploy_refuses_a_proposal_that_is_not_committed(client):
+    c, _ = client
+    pid = c.get("/api/marketing/growth/proposals").json()["proposals"][0]["id"]
+    assert c.post(f"/api/marketing/growth/proposals/{pid}/deploy").status_code == 400
+
+
+def test_deploy_starts_in_background_for_a_committed_proposal(client, monkeypatch):
+    c, db = client
+    import threading
+    from bson import ObjectId
+    pid = c.get("/api/marketing/growth/proposals").json()["proposals"][0]["id"]
+    db["growth_proposals"].update_one({"_id": ObjectId(pid)}, {"$set": {"status": "committed"}})
+    started = threading.Event()
+    seen = []
+
+    def fake_deploy(gd, proposal_id, user):
+        seen.append((proposal_id, user))
+        started.set()
+
+    monkeypatch.setattr(growth, "deploy", fake_deploy)
+    r = c.post(f"/api/marketing/growth/proposals/{pid}/deploy")
+    assert r.status_code == 200 and r.json() == {"status": "deploying"}
+    assert started.wait(5) and seen == [(pid, "owner")]
