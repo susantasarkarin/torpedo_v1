@@ -32,8 +32,9 @@ def test_list_returns_open_proposals_with_ids(client):
 def test_approve_then_publish_refuses_when_no_clone_is_configured(client, monkeypatch):
     c, _ = client
     pid = c.get("/api/marketing/growth/proposals").json()["proposals"][0]["id"]
-    assert c.post(f"/api/marketing/growth/proposals/{pid}/approve").json() == {"status": "approved"}
     monkeypatch.delenv("GROWTH_REPO_COGENTIXRESEARCH_COM", raising=False)
+    approved = c.post(f"/api/marketing/growth/proposals/{pid}/approve").json()
+    assert approved["status"] == "approved" and approved["draft"]["status"] == "approved"   # no clone: no drafting
     r = c.post(f"/api/marketing/growth/proposals/{pid}/publish").json()
     assert r["status"] == "approved" and "no local clone" in r["reason"]
 

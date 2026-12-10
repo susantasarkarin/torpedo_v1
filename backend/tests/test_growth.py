@@ -107,6 +107,8 @@ class Col:
         for d in self.docs:
             if all(d.get(k) == v for k, v in flt.items()):
                 d.update(update.get("$set", {}))
+                for k in update.get("$unset", {}):
+                    d.pop(k, None)
                 for k, v in update.get("$inc", {}).items():
                     d[k] = d.get(k, 0) + v
                 return
@@ -122,6 +124,19 @@ class DB(dict):
 def gd():
     db = DB()
     return lambda name: db
+
+
+def _no_ladder(**kw):
+    pytest.fail("Claude must not be asked here")
+
+
+def _approve_exact(gd, pid):
+    """Approve for the exact-text publish path (no AI drafting step)."""
+    gd("x")["growth_proposals"].update_one({"_id": ObjectId(pid)}, {"$set": {"status": "approved"}})
+
+
+def _doc(gd, i=0):
+    return gd("x")["growth_proposals"].docs[i]
 
 
 def row(page, query, pos, imp, clicks=0):
@@ -268,7 +283,7 @@ def test_approve_then_cannot_decide_twice(gd):
     growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/a", "title": "T",
                                      "after": "A", "evidence": [], "rationale": "r", "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    assert growth.decide(gd, pid, "approve", "owner") == {"status": "approved"}
+    assert growth.decide(gd, pid, "approve", "owner", ladder_run=_no_ladder)["status"] == "approved"
     with pytest.raises(ValueError):
         growth.decide(gd, pid, "reject", "owner")
 
@@ -331,7 +346,7 @@ def test_publish_resolves_file_from_url_and_commits(gd, tmp_path, monkeypatch):
                                      "title": "Post title", "before": "<title>Old</title>",
                                      "after": "<title>New</title>", "evidence": [], "rationale": "r", "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    growth.decide(gd, pid, "approve", "owner")
+    _approve_exact(gd, pid)
 
     calls = []
 
@@ -357,7 +372,7 @@ def test_publish_url_without_a_file_is_manual(gd, tmp_path, monkeypatch):
                                      "title": "T", "before": "a", "after": "b", "evidence": [], "rationale": "r",
                                      "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    growth.decide(gd, pid, "approve", "owner")
+    _approve_exact(gd, pid)
     res = growth.publish(gd, pid, runner=lambda cmd, **kw: pytest.fail("git must not run"))
     assert res == {"status": "manual", "reason": "the 'before' text was not found exactly once in any file for "
                                                  "https://cogentixresearch.com/nope"}
@@ -378,7 +393,7 @@ def test_publish_commits_on_branch_and_never_pushes(gd, tmp_path, monkeypatch):
                                      "before": "<title>Old</title>", "after": "<title>New</title>",
                                      "file": "index.html", "evidence": [], "rationale": "r", "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    growth.decide(gd, pid, "approve", "owner")
+    _approve_exact(gd, pid)
 
     calls = []
 
@@ -452,7 +467,7 @@ def test_publish_finds_target_without_a_file_field(gd, tmp_path, monkeypatch):
                            "after": "Redeem survey points | Surveyfieldwork", "evidence": [], "rationale": "r",
                            "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    growth.decide(gd, pid, "approve", "owner")
+    _approve_exact(gd, pid)
     calls = []
     res = growth.publish(gd, pid, runner=lambda cmd, **kw: calls.append(cmd))
     assert res["status"] == "committed"
@@ -467,7 +482,7 @@ def test_publish_manual_when_before_matches_nowhere(gd, tmp_path, monkeypatch):
                  "run1", [{"type": "title", "url": REACT_URL, "title": "T", "before": "nowhere to be found",
                            "after": "b", "evidence": [], "rationale": "r", "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    growth.decide(gd, pid, "approve", "owner")
+    _approve_exact(gd, pid)
     res = growth.publish(gd, pid, runner=lambda cmd, **kw: pytest.fail("git must not run"))
     assert res == {"status": "manual", "reason": "the 'before' text was not found exactly once in any file for "
                                                  + REACT_URL}
@@ -487,7 +502,7 @@ def test_publish_without_before_is_manual(gd):
                                      "title": "New article", "after": "outline", "evidence": [], "rationale": "r",
                                      "metric": "m"}])
     pid = str(next(iter(gd("x")["growth_proposals"].docs))["_id"])
-    growth.decide(gd, pid, "approve", "owner")
+    _approve_exact(gd, pid)
     assert growth.publish(gd, pid)["status"] == "manual"
 
 
@@ -507,11 +522,12 @@ def test_ai_assistant_referrals_counted_separately():
 WAITING = {"status": "failed", "data": None, "problems": ["waiting for the Claude Code queue"], "tier": None}
 
 
-def _run_site(gd, monkeypatch, ladder):
+def _run_site(gd, monkeypatch, ladder, site_files=None):
     monkeypatch.setattr(growth, "collect", lambda site, gd_, now, http=None: {
         "site": site["domain"], "bu": site.get("bu"), "window": {"start": "a", "end": "b"},
         "gsc": GSC, "tracker": {}, "seo_issues": [], "sources": {}})
-    return growth.run_site(SITE, gd, NOW, ladder_run=ladder, robots_txt="")
+    return growth.run_site(SITE, gd, NOW, ladder_run=ladder, robots_txt="",
+                           site_files=site_files or {"llms.txt": False, "robots.txt": False})
 
 
 def test_run_site_waiting_on_queue_keeps_the_brief(gd, monkeypatch):
@@ -770,3 +786,177 @@ def test_cwv_keeps_latest_per_url_and_strategy(gd):
 def test_cwv_none_yet(gd):
     out = growth.collect(SITE, gd, NOW, http=None)
     assert out["cwv"] == [] and out["sources"]["cwv"] == "none yet"
+
+
+# --- site files: llms.txt, robots.txt, sitemap.xml -----------------------------------------
+
+def test_candidate_files_allows_site_root_text_files(tmp_path):
+    (tmp_path / "sitemap.xml").write_text("<urlset/>", encoding="utf-8")
+    repo = str(tmp_path)
+    assert growth.candidate_files(repo, "https://s.com/sitemap.xml") == ["sitemap.xml"]
+    assert growth.candidate_files(repo, "https://s.com/llms.txt") == ["llms.txt"]        # new file allowed
+    assert growth.candidate_files(repo, "https://s.com/robots.txt") == ["robots.txt"]    # new file allowed
+    assert growth.candidate_files(repo, "https://s.com/../llms.txt") == []
+    assert growth.candidate_files(repo, "https://s.com/%2e%2e/llms.txt") == []
+    assert growth.candidate_files(repo, "https://s.com/logo.png") == []                  # other assets: only if present
+
+
+def test_brief_carries_site_files_and_the_queued_brief_has_them(gd, monkeypatch):
+    b = growth.brief(SITE, {"gsc": [], "sources": {}, "site_files": {"llms.txt": True, "robots.txt": False}},
+                     growth.find_gaps({"gsc": []}))
+    assert b["site_files"] == {"llms.txt": True, "robots.txt": False}
+    _run_site(gd, monkeypatch, lambda **kw: dict(WAITING), site_files={"llms.txt": True, "robots.txt": True})
+    assert json.loads(gd("x")["growth_runs"].docs[0]["brief_json"])["site_files"] == {"llms.txt": True,
+                                                                                    "robots.txt": True}
+
+
+# --- AI drafts the exact edit after approval (second Claude step) ----------------------------
+
+def _stored(gd, tmp_path, monkeypatch, url="https://cogentixresearch.com/about", text="<p>Old line</p>",
+            rel="about.html"):
+    """One Claude proposal for a page; the clone holds `text` in `rel` (text None = no file). Not approved yet."""
+    repo = tmp_path / "site"
+    repo.mkdir(exist_ok=True)
+    if text is not None:
+        (repo / rel).write_text(text, encoding="utf-8")
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": url, "title": "About title", "after": "New copy",
+                                     "evidence": [], "rationale": "r", "metric": "m"}])
+    return str(gd("x")["growth_proposals"].docs[-1]["_id"])
+
+
+def _queue(answers):
+    """A fake Claude queue: each call pops the next answer and records the body it was sent."""
+    bodies = []
+
+    def run(**kw):
+        assert kw["task"] == "growth_edit" and kw["tiers"] == ["sonnet"] and kw["system"] == growth.EDIT_SYSTEM
+        bodies.append(kw["body"])
+        return dict(answers.pop(0))
+    return run, bodies
+
+
+OK_ABOUT = {"status": "ok", "data": {"edits": [{"before": "<p>Old line</p>", "after": "<p>New line</p>"}],
+                                     "note": ""}}
+
+
+def test_draft_edit_waits_then_drafts_with_the_identical_body(gd, tmp_path, monkeypatch):
+    pid = _stored(gd, tmp_path, monkeypatch)
+    _approve_exact(gd, pid)
+    run, bodies = _queue([dict(WAITING), OK_ABOUT])
+    assert growth.draft_edit(gd, pid, ladder_run=run) == {"status": "drafting"}
+    doc = _doc(gd)
+    assert doc["status"] == "drafting" and doc["file"] == "about.html" and doc["edit_body"] == bodies[0]
+    assert json.loads(bodies[0])["file_text"] == "<p>Old line</p>"
+    assert growth.draft_edit(gd, pid, ladder_run=run) == {"status": "drafted", "edits": 1}
+    assert bodies[1] == bodies[0]                                                  # byte-identical request
+    doc = _doc(gd)
+    assert doc["status"] == "drafted" and "edit_body" not in doc
+    assert doc["edits"] == [{"before": "<p>Old line</p>", "after": "<p>New line</p>"}]
+
+
+def test_draft_edit_invalid_before_is_manual(gd, tmp_path, monkeypatch):
+    pid = _stored(gd, tmp_path, monkeypatch)
+    _approve_exact(gd, pid)
+    run, _ = _queue([{"status": "ok", "data": {"edits": [{"before": "<p>Not in file</p>", "after": "x"}]}}])
+    res = growth.draft_edit(gd, pid, ladder_run=run)
+    assert res["status"] == "manual" and "occurs 0 times" in res["reason"]
+    assert _doc(gd)["status"] == "manual" and "edit_body" not in _doc(gd)
+
+
+def test_draft_edit_no_edits_keeps_the_note_as_reason(gd, tmp_path, monkeypatch):
+    pid = _stored(gd, tmp_path, monkeypatch)
+    _approve_exact(gd, pid)
+    run, _ = _queue([{"status": "ok", "data": {"edits": [], "note": "The change needs the blog index too."}}])
+    assert growth.draft_edit(gd, pid, ladder_run=run) == {"status": "manual",
+                                                          "reason": "The change needs the blog index too."}
+    assert _doc(gd)["reason"] == "The change needs the blog index too."
+
+
+def test_draft_edit_new_file_takes_one_whole_file_edit(gd, tmp_path, monkeypatch):
+    pid = _stored(gd, tmp_path, monkeypatch, url="https://cogentixresearch.com/llms.txt", text=None)
+    _approve_exact(gd, pid)
+    run, bodies = _queue([{"status": "ok", "data": {"edits": [{"before": "", "after": "# Cogentix Research\n"}]}},
+                          {"status": "ok", "data": {"edits": [{"before": "", "after": "a"}, {"before": "", "after": "b"}]}}])
+    assert growth.draft_edit(gd, pid, ladder_run=run) == {"status": "drafted", "edits": 1}
+    assert json.loads(bodies[0])["file_text"] == "" and _doc(gd)["file"] == "llms.txt"
+    pid2 = _stored(gd, tmp_path, monkeypatch, url="https://cogentixresearch.com/robots.txt", text=None)
+    _approve_exact(gd, pid2)
+    assert growth.draft_edit(gd, pid2, ladder_run=run)["status"] == "manual"
+
+
+def test_approve_starts_drafting(gd, tmp_path, monkeypatch):
+    pid = _stored(gd, tmp_path, monkeypatch)
+    run, bodies = _queue([dict(WAITING)])
+    res = growth.decide(gd, pid, "approve", "owner", ladder_run=run)
+    assert res["status"] == "approved" and res["draft"] == {"status": "drafting"}
+    assert _doc(gd)["status"] == "drafting" and len(bodies) == 1
+
+
+def test_pickup_finishes_a_drafting_proposal(gd, tmp_path, monkeypatch):
+    pid = _stored(gd, tmp_path, monkeypatch)
+    waiting, _ = _queue([dict(WAITING)])
+    growth.decide(gd, pid, "approve", "owner", ladder_run=waiting)
+    answered, bodies = _queue([OK_ABOUT])
+    out = growth.pickup_queued(gd, NOW + timedelta(hours=1), ladder_run=answered)
+    assert out == [{"proposal": pid, "status": "drafted"}]
+    assert _doc(gd)["status"] == "drafted" and json.loads(bodies[0])["file"] == "about.html"
+
+
+def _set_drafted(gd, pid, rel, edits):
+    gd("x")["growth_proposals"].update_one({"_id": ObjectId(pid)},
+                                          {"$set": {"status": "drafted", "file": rel, "edits": edits}})
+
+
+def test_publish_drafted_applies_every_edit_in_order(gd, tmp_path, monkeypatch):
+    repo = tmp_path / "site"
+    repo.mkdir()
+    (repo / "index.html").write_text("<h1>Old</h1>\n<p>Old line</p>", encoding="utf-8")
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    growth.store(gd, SITE, "run1", [{"type": "title", "url": "https://cogentixresearch.com/", "title": "Home title",
+                                     "after": "x", "evidence": [], "rationale": "r", "metric": "m"}])
+    pid = str(_doc(gd)["_id"])
+    _set_drafted(gd, pid, "index.html", [{"before": "<h1>Old</h1>", "after": "<h1>New</h1>"},
+                                         {"before": "<p>Old line</p>", "after": "<p>New line</p>"}])
+    calls = []
+    res = growth.publish(gd, pid, runner=lambda cmd, **kw: calls.append(cmd))
+    g = ["git", "-C", str(repo)]
+    assert res["status"] == "committed"
+    assert (repo / "index.html").read_text(encoding="utf-8") == "<h1>New</h1>\n<p>New line</p>"
+    assert calls[2:4] == [g + ["add", "--", "index.html"], g + ["commit", "-m", "content(title): Home title"]]
+    assert _doc(gd)["status"] == "committed"
+
+
+def test_publish_drafted_creates_a_new_llms_txt(gd, tmp_path, monkeypatch):
+    repo = tmp_path / "site"
+    repo.mkdir()
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    growth.store(gd, SITE, "run1", [{"type": "llms_txt", "url": "https://cogentixresearch.com/llms.txt",
+                                     "title": "Add llms.txt", "after": "x", "evidence": [], "rationale": "r",
+                                     "metric": "m"}])
+    pid = str(_doc(gd)["_id"])
+    _set_drafted(gd, pid, "llms.txt", [{"before": "", "after": "# Cogentix Research\n\n> Market research partner.\n"}])
+    calls = []
+    res = growth.publish(gd, pid, runner=lambda cmd, **kw: calls.append(cmd))
+    assert res["status"] == "committed"
+    assert (repo / "llms.txt").read_text(encoding="utf-8") == "# Cogentix Research\n\n> Market research partner.\n"
+    assert ["git", "-C", str(repo), "add", "--", "llms.txt"] in calls
+
+
+def test_failed_drafted_publish_removes_the_new_file(gd, tmp_path, monkeypatch):
+    repo = tmp_path / "site"
+    repo.mkdir()
+    monkeypatch.setenv("GROWTH_REPO_COGENTIXRESEARCH_COM", str(repo))
+    growth.store(gd, SITE, "run1", [{"type": "llms_txt", "url": "https://cogentixresearch.com/llms.txt",
+                                     "title": "Add llms.txt", "after": "x", "evidence": [], "rationale": "r",
+                                     "metric": "m"}])
+    pid = str(_doc(gd)["_id"])
+    _set_drafted(gd, pid, "llms.txt", [{"before": "", "after": "# Cogentix\n"}])
+
+    def boom(cmd, **kw):
+        if "commit" in cmd:
+            raise subprocess.CalledProcessError(1, cmd)
+    with pytest.raises(subprocess.CalledProcessError):
+        growth.publish(gd, pid, runner=boom)
+    assert not (repo / "llms.txt").exists()                  # a retry starts clean
+    assert _doc(gd)["status"] == "drafted"

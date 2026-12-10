@@ -15,6 +15,14 @@ const TYPE_LABEL = {
   robots_policy: "AI crawler access", llms_txt: "llms.txt", sitemap: "Sitemap",
 }
 
+const STATUS_TEXT = {
+  drafting: "AI writing the exact edit (within the hour)",
+  drafted: "Edit drafted",
+  manual: "Needs a developer",
+}
+
+const EDIT_PRE = { whiteSpace: "pre-wrap", margin: 0, fontSize: 13, maxHeight: 240, overflow: "auto", padding: 8, borderRadius: 6 }
+
 function Proposal({ p, onChange }) {
   const [busy, setBusy] = useState(false)
   const act = async (path, label) => {
@@ -58,7 +66,7 @@ function Proposal({ p, onChange }) {
               <button className="btn btn-secondary" disabled={busy} onClick={() => act("reject", "Rejected")}><X size={14} /> Reject</button>
             </>
           )}
-          {p.status === "approved" && (
+          {(p.status === "approved" || p.status === "drafted") && (
             <button className="btn btn-primary" disabled={busy} onClick={() => act("publish", "Committed to the local branch")}>
               <GitBranch size={14} /> Commit to branch
             </button>
@@ -69,7 +77,9 @@ function Proposal({ p, onChange }) {
               <button className="btn btn-primary" disabled={busy} onClick={deploy}><Rocket size={14} /> Deploy live</button>
             </>
           )}
-          {p.status !== "proposed" && p.status !== "approved" && <span className="mk-pill">{p.status}</span>}
+          {!["proposed", "approved", "drafted"].includes(p.status) && (
+            <span className="mk-pill">{STATUS_TEXT[p.status] || p.status}</span>
+          )}
         </div>
       </div>
       {p.status === "deploy_failed" && (
@@ -79,7 +89,22 @@ function Proposal({ p, onChange }) {
         </details>
       )}
 
-      {(p.before || p.after) && (
+      {p.status === "drafted" && (
+        <div style={{ marginTop: 10 }}>
+          <div className="mk-muted" style={{ fontSize: 12 }}>File: {p.file}</div>
+          {(p.edits || []).map((e, i) => (
+            <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 8 }}>
+              <div><div className="mk-muted" style={{ fontSize: 12 }}>Before</div><pre style={{ ...EDIT_PRE, background: "#fdecec" }}>{e.before || "(new file)"}</pre></div>
+              <div><div className="mk-muted" style={{ fontSize: 12 }}>After</div><pre style={{ ...EDIT_PRE, background: "#e8f7ec" }}>{e.after}</pre></div>
+            </div>
+          ))}
+          {p.note && <p className="mk-muted" style={{ fontSize: 12, margin: "8px 0 0" }}>{p.note}</p>}
+        </div>
+      )}
+      {p.status === "manual" && p.reason && (
+        <p className="mk-muted" style={{ fontSize: 12, margin: "8px 0 0" }}>{p.reason}</p>
+      )}
+      {p.status !== "drafted" && (p.before || p.after) && (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 10 }}>
           <div><div className="mk-muted" style={{ fontSize: 12 }}>Before</div><pre style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: 13 }}>{p.before || "—"}</pre></div>
           <div><div className="mk-muted" style={{ fontSize: 12 }}>After</div><pre style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: 13 }}>{p.after}</pre></div>
@@ -121,6 +146,14 @@ export default function MarketingGrowth() {
     return () => clearInterval(timer)
   }, [anyDeploying, status]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The exact edit is drafted in the background too: poll every 30s while any proposal is drafting
+  const anyDrafting = data.proposals.some((p) => p.status === "drafting")
+  useEffect(() => {
+    if (!anyDrafting) return undefined
+    const timer = setInterval(() => load(status), 30000)
+    return () => clearInterval(timer)
+  }, [anyDrafting, status]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const runNow = async () => {
     setRunning(true)
     try {
@@ -150,6 +183,8 @@ export default function MarketingGrowth() {
           <select value={status} onChange={(e) => setStatus(e.target.value)} className="form-input" style={{ width: "auto" }}>
             <option value="proposed">Waiting for approval</option>
             <option value="approved">Approved</option>
+            <option value="drafting">AI writing the edit</option>
+            <option value="drafted">Edit drafted</option>
             <option value="committed">Committed to branch</option>
             <option value="deploying">Deploying</option>
             <option value="live">Live</option>

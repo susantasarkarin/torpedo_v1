@@ -51,8 +51,40 @@ SYSTEM = (
     "keep the company's plain, partner-style voice; each change must have a clear 'before' and 'after' "
     "(exact text for title/meta/cta; a short outline for new_article/update_page). "
     "When Search Console data is missing, proposals may be based on the tracker pages (what visitors read and convert on), the referrers and Core Web Vitals. "
+    "Do not propose creating files that site_files says already exist; propose improving them instead. "
     "Return JSON only, matching the schema."
 )
+
+EDIT_SYSTEM = (
+    "You edit one website file for Cogentix Research and its sister sites. "
+    "You get one approved website change and the full current text of the one file to change. "
+    "Return exact replacements: each 'before' must be copied character for character from the file and must "
+    "appear exactly once in it (include enough surrounding text to make it unique). 'after' is the full replacement text. "
+    "For a new (empty) file, return a single edit with before \"\" and after = the whole file. "
+    "Keep the site's existing style, language and markup. "
+    "Never invent facts, numbers, client names or claims that are not already on the site. "
+    "If the change needs more than this one file, or cannot be done safely, return no edits and explain why in 'note'. "
+    "Return JSON only, matching the schema."
+)
+
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "edits": {"type": "array", "maxItems": 8, "items": {
+            "type": "object",
+            "properties": {"before": {"type": "string"}, "after": {"type": "string"}},
+            "required": ["before", "after"],
+        }},
+        "note": {"type": "string"},
+    },
+    "required": ["edits"],
+}
+
+# Site-root text files that may not exist yet: a proposal can create them
+EDIT_NEW_FILES = ("llms.txt", "robots.txt", "sitemap.xml")
+_FILE_EXT = re.compile(r"\.[A-Za-z]{2,5}$")
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/120.0 Safari/537.36")
 
 SCHEMA = {
     "type": "object",
@@ -360,6 +392,7 @@ def brief(site: Dict[str, Any], data: Dict[str, Any], gaps: Dict[str, Any]) -> D
         "ai_assistant_sessions": round(ai_sessions) if data.get("ga4") is not None else None,
         "seo_issues": data.get("seo_issues") or [],
         "ai_crawler_access": gaps["ai_access"],
+        "site_files": data.get("site_files") or {},
         "sources_status": data.get("sources") or {},
     }
 
@@ -461,13 +494,17 @@ def store(gd: Callable, site: Dict[str, Any], run_id: str, items: List[Dict[str,
 
 
 def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_run=None,
-             robots_txt: Optional[str] = None) -> Dict[str, Any]:
+             robots_txt: Optional[str] = None, site_files: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
     now = now or utcnow()
     run_id = now.strftime("%Y%m%d%H%M%S") + "-" + site["domain"]
     data = collect(site, gd, now, http=http)
     if robots_txt is None:
         robots_txt = _fetch_robots(site["domain"])
     data["robots_txt"] = robots_txt
+    if site_files is None:
+        site_files = {"llms.txt": _fetch_status(f"https://{site['domain']}/llms.txt") == 200,
+                      "robots.txt": bool(robots_txt)}
+    data["site_files"] = site_files
     gaps = find_gaps(data)
     b = brief(site, data, gaps)
     rules = rule_proposals(site, gaps)
@@ -508,6 +545,14 @@ def pickup_queued(gd: Callable, now=None, *, ladder_run=None, max_age_days: int 
                                              "$inc": {"stored": n}})
         out.append({"run_id": run["run_id"], "site": run["site"], "claude": "ok", "stored": n,
                     "dropped": len(res["dropped"])})
+    for doc in list(_db(gd)["growth_proposals"].find({"status": "drafting"})):
+        pid = str(doc["_id"])
+        try:
+            res = draft_edit(gd, pid, ladder_run=ladder_run)
+        except Exception:
+            continue
+        if res["status"] != "drafting":
+            out.append({"proposal": pid, "status": res["status"]})
     return out
 
 
@@ -520,7 +565,20 @@ def _fetch_robots(domain: str) -> str:
         return ""
 
 
-def decide(gd: Callable, proposal_id: str, action: str, user: str) -> Dict[str, Any]:
+def _fetch_status(url: str) -> Optional[int]:
+    """HTTP status of a site file (browser-like User-Agent), or None when the request fails."""
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": BROWSER_UA}), timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+def decide(gd: Callable, proposal_id: str, action: str, user: str, *, ladder_run=None) -> Dict[str, Any]:
     from bson import ObjectId
     if action not in ("approve", "reject") or not ObjectId.is_valid(proposal_id):
         raise ValueError("approve | reject")
@@ -533,7 +591,13 @@ def decide(gd: Callable, proposal_id: str, action: str, user: str) -> Dict[str, 
     status = "approved" if action == "approve" else "rejected"
     col.update_one({"_id": doc["_id"]}, {"$set": {"status": status, "decided_by": user, "decided_at": utcnow(),
                                                   "updated_at": utcnow()}})
-    return {"status": status}
+    out: Dict[str, Any] = {"status": status}
+    if action == "approve":
+        try:   # a drafting problem never undoes the approval
+            out["draft"] = draft_edit(gd, proposal_id, ladder_run=ladder_run)
+        except Exception as e:
+            out["draft"] = {"status": "approved", "reason": f"drafting failed: {str(e)[:120]}"}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -562,6 +626,11 @@ def candidate_files(repo: str, url: str) -> List[str]:
     if ".." in path:
         return []
     rel = path.strip("/")
+    if rel and not rel.lower().endswith(".html") and _FILE_EXT.search(rel.rsplit("/", 1)[-1]):
+        # a text or asset file (sitemap.xml, llms.txt, ...): the path as-is; the site-root text files may be new
+        if rel in EDIT_NEW_FILES or os.path.isfile(os.path.join(repo, rel)):
+            return [rel]
+        return []
     if not rel:
         html = ["index.html"]
     elif path.endswith("/"):
@@ -591,6 +660,8 @@ def find_target(repo: str, url: str, before: str) -> Optional[str]:
     if not before:
         return None
     for c in candidate_files(repo, url):
+        if not os.path.isfile(os.path.join(repo, c)):   # a new site-root file has no text to search
+            continue
         with open(os.path.join(repo, c), encoding="utf-8") as f:
             if f.read().count(before) == 1:
                 return c
@@ -607,40 +678,149 @@ def apply_file_change(path: str, before: str, after: str) -> None:
         f.write(text.replace(before, after, 1))
 
 
-def publish(gd: Callable, proposal_id: str, *, runner=subprocess.run) -> Dict[str, Any]:
-    """Apply an approved file change to the local clone and commit it on a branch. No push, no deploy."""
+def edit_body(doc: Dict[str, Any], rel: str, text: str) -> str:
+    """The exact text Claude receives for an edit draft. Deterministic: the queue keys its answers on it."""
+    change = {k: doc.get(k) for k in ("type", "url", "title", "before", "after", "rationale")}
+    return json.dumps({"change": change, "file": rel, "file_text": text[:60000]}, sort_keys=True,
+                      ensure_ascii=False)
+
+
+def _set_manual(col, doc: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "reason": reason, "updated_at": utcnow()},
+                                         "$unset": {"edit_body": ""}})
+    return {"status": "manual", "reason": reason}
+
+
+def _edit_problem(edits: List[Dict[str, Any]], text: str, rel: str) -> str:
+    """'' when the edits apply in order to the current file text, else the reason they do not."""
+    if len(edits) > 8:
+        return "too many edits"
+    for e in edits:
+        if not isinstance(e, dict) or not isinstance(e.get("before"), str) or not isinstance(e.get("after"), str):
+            return "malformed edit"
+    if text == "":
+        if len(edits) == 1 and edits[0]["before"] == "":
+            return ""
+        return "a new file needs exactly one edit with an empty 'before'"
+    current = text
+    for i, e in enumerate(edits, 1):
+        if e["before"] == "":
+            return f"edit {i}: an empty 'before' is only allowed for a new file"
+        n = current.count(e["before"])
+        if n != 1:
+            return f"edit {i}: 'before' occurs {n} times in {rel}, needs exactly 1"
+        current = current.replace(e["before"], e["after"], 1)
+    return ""
+
+
+def draft_edit(gd: Callable, proposal_id: str, *, ladder_run=None) -> Dict[str, Any]:
+    """Second Claude step after approval: Claude sees the real file and returns exact replacements.
+    Queue-only like propose(): a waiting answer leaves the proposal 'drafting' with its exact request stored,
+    and the identical request is asked again by pickup_queued."""
     from bson import ObjectId
     col = _db(gd)["growth_proposals"]
     doc = col.find_one({"_id": ObjectId(proposal_id)})
-    if not doc or doc["status"] != "approved":
-        raise ValueError("only approved proposals can be published")
-    if not doc.get("before"):
+    if not doc or doc["status"] not in ("approved", "drafting"):
+        raise ValueError("only approved proposals can be drafted")
+    repo = repo_dir(doc["site"])
+    if not repo:
+        return {"status": "approved", "reason": f"no local clone configured for {doc['site']}"}
+    cands = candidate_files(repo, doc.get("url") or "")
+    if not cands:
+        return _set_manual(col, doc, f"no file found for {doc.get('url')}")
+    rel = cands[0]
+    text = ""
+    if os.path.isfile(os.path.join(repo, rel)):
+        with open(os.path.join(repo, rel), encoding="utf-8") as f:
+            text = f.read()
+    body = doc.get("edit_body") or edit_body(doc, rel, text)
+    if ladder_run is None:
+        from platform_core import ladder
+        ladder_run = ladder.run
+    res = ladder_run(task="growth_edit", system=EDIT_SYSTEM, body=body, schema=EDIT_SCHEMA, tiers=["sonnet"],
+                     ref={"collection": "marketing.growth_proposals", "id": str(doc["_id"])}, bu=doc.get("bu"),
+                     code_check=lambda data, _clean=None: [] if data is not None else ["empty answer"])
+    if res.get("status") != "ok":
+        col.update_one({"_id": doc["_id"]}, {"$set": {"status": "drafting", "edit_body": body, "file": rel,
+                                                      "updated_at": utcnow()}})
+        return {"status": "drafting"}
+    data = res.get("data") or {}
+    note = str(data.get("note") or "")
+    edits = data.get("edits") or []
+    if not edits:
+        return _set_manual(col, doc, note or "no safe edit found for this file")
+    problem = _edit_problem(edits, text, rel)
+    if problem:
+        return _set_manual(col, doc, problem)
+    edits = [{"before": e["before"], "after": e["after"]} for e in edits]
+    col.update_one({"_id": doc["_id"]}, {"$set": {"status": "drafted", "edits": edits, "file": rel, "note": note,
+                                                  "updated_at": utcnow()}, "$unset": {"edit_body": ""}})
+    return {"status": "drafted", "edits": len(edits)}
+
+
+def apply_edits(path: str, edits: List[Dict[str, Any]]) -> None:
+    """Apply the edits in order. An empty 'before' writes the whole file (a new file, or an empty one)."""
+    for e in edits:
+        if e["before"] == "":
+            current = ""
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    current = f.read()
+            if current:
+                raise ValueError(f"an empty 'before' needs an empty or missing file ({os.path.basename(path)})")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(e["after"])
+        else:
+            apply_file_change(path, e["before"], e["after"])
+
+
+def publish(gd: Callable, proposal_id: str, *, runner=subprocess.run) -> Dict[str, Any]:
+    """Apply an approved (exact text) or drafted (AI edits) change to the local clone and commit it on a branch.
+    No push, no deploy."""
+    from bson import ObjectId
+    col = _db(gd)["growth_proposals"]
+    doc = col.find_one({"_id": ObjectId(proposal_id)})
+    if not doc or doc["status"] not in ("approved", "drafted"):
+        raise ValueError("only approved or drafted proposals can be published")
+    drafted = doc["status"] == "drafted"
+    if not drafted and not doc.get("before"):
         col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "updated_at": utcnow()}})
         return {"status": "manual", "reason": "no file mapped: a developer applies this change"}
     repo = repo_dir(doc["site"])
     if not repo:
-        return {"status": "approved", "reason": f"no local clone configured for {doc['site']}"}
+        return {"status": doc["status"], "reason": f"no local clone configured for {doc['site']}"}
     rel = doc.get("file")
     if rel:
         if ".." in rel or os.path.isabs(rel):
             rel = None
-    else:
+    elif not drafted:
         rel = find_target(repo, doc.get("url") or "", doc["before"])
     if not rel:
         col.update_one({"_id": doc["_id"]}, {"$set": {"status": "manual", "updated_at": utcnow()}})
         return {"status": "manual",
-                "reason": f"the 'before' text was not found exactly once in any file for {doc.get('url')}"}
+                "reason": f"no safe file for {doc.get('url')}" if drafted else
+                          f"the 'before' text was not found exactly once in any file for {doc.get('url')}"}
     base = os.getenv("GROWTH_BASE_BRANCH") or "main"
     branch = f"growth/{str(doc['_id'])[-8:]}"
     msg = f"content({doc['type']}): {doc['title'][:60]}"
     git = ["git", "-C", repo]
+    path = os.path.join(repo, rel)
+    existed = os.path.exists(path)
     runner(git + ["checkout", base], check=True, capture_output=True)
     runner(git + ["checkout", "-B", branch], check=True, capture_output=True)
     try:
-        apply_file_change(os.path.join(repo, rel), doc["before"], doc["after"])
-        runner(git + ["commit", "-am", msg], check=True, capture_output=True)
+        if drafted:
+            apply_edits(path, doc["edits"])
+            runner(git + ["add", "--", rel], check=True, capture_output=True)   # a new file is not picked up by -am
+            runner(git + ["commit", "-m", msg], check=True, capture_output=True)
+        else:
+            apply_file_change(path, doc["before"], doc["after"])
+            runner(git + ["commit", "-am", msg], check=True, capture_output=True)
     except Exception:
         runner(git + ["reset", "--hard"], check=False, capture_output=True)   # drop a half-applied change
+        if drafted and not existed and os.path.exists(path):
+            os.remove(path)                                                  # reset does not remove an untracked new file
         raise
     finally:
         runner(git + ["checkout", base], check=True, capture_output=True)   # next publish starts clean

@@ -42,6 +42,8 @@ DEFAULTS: Dict[str, Any] = {
     "mask_pii": True,
     "max_input_chars": 6000,
     "task_cfg": {                         # per task: input cap, and whether a person reviews every answer
+        # growth_edit sends a whole site file: quoting must survive byte for byte (raw_input skips mail cleaning)
+        "growth_edit": {"max_input_chars": 64000, "raw_input": True},
         "reply_classification": {"max_input_chars": 2500},
         "mail_summary": {"max_input_chars": 2500},
         "contact_classification": {"max_input_chars": 2000},
@@ -390,8 +392,8 @@ def run(*, task: str, system: str, subject: str = "", body: str = "", body_is_ht
     cloud_transport = cloud_transport or anthropic_transport
     tcfg = (c.get("task_cfg") or {}).get(task) or {}
     ladder = list(tiers or (c.get("task_tiers") or {}).get(task) or c.get("default_tiers") or ["haiku", "sonnet"])
-    clean = clean_input(subject, body, body_is_html, attachments_text,
-                        int(tcfg.get("max_input_chars") or c.get("max_input_chars") or 6000))
+    cap = int(tcfg.get("max_input_chars") or c.get("max_input_chars") or 6000)
+    clean = (body or "")[:cap] if tcfg.get("raw_input") else clean_input(subject, body, body_is_html, attachments_text, cap)
     attempts: List[Dict[str, Any]] = []
     best = None
     if rules_result is not None:
