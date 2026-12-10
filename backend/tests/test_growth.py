@@ -14,16 +14,79 @@ NOW = datetime(2026, 12, 7, 4, 0)
 
 
 class Cursor(list):
-    def sort(self, *a, **k):
-        return self
+    def sort(self, key=None, direction=1, *a, **k):
+        if key is None:
+            return self
+        return Cursor(sorted(self, key=lambda d: d.get(key) or "", reverse=direction < 0))
 
     def limit(self, n):
         return Cursor(self[:n])
 
 
+def _val(d, expr):
+    return d.get(expr[1:]) if isinstance(expr, str) and expr.startswith("$") else expr
+
+
+def _matches(d, flt):
+    ops = {"$gte": lambda v, x: v is not None and v >= x, "$ne": lambda v, x: v != x,
+           "$in": lambda v, x: v in x, "$nin": lambda v, x: v not in x}
+    for k, cond in flt.items():
+        v = d.get(k)
+        if isinstance(cond, dict):
+            if not all(ops[op](v, x) for op, x in cond.items()):
+                return False
+        elif v != cond:
+            return False
+    return True
+
+
+def _group(docs, spec):
+    spec = dict(spec)
+    id_expr = spec.pop("_id")
+    groups = {}
+    for d in docs:
+        g = groups.setdefault(_val(d, id_expr), {})
+        for name, acc in spec.items():
+            (op, arg), = acc.items()
+            if op == "$sum":
+                g[name] = g.get(name, 0) + _val(d, arg)
+            elif op == "$addToSet":
+                g.setdefault(name, [])
+                if _val(d, arg) not in g[name]:
+                    g[name].append(_val(d, arg))
+    return [{"_id": k, **g} for k, g in groups.items()]
+
+
+def _project(d, spec):
+    out = {"_id": d.get("_id")}
+    for k, v in spec.items():
+        if v == 1:
+            out[k] = d.get(k)
+        elif isinstance(v, dict) and "$size" in v:
+            out[k] = len(_val(d, v["$size"]))
+    return out
+
+
 class Col:
     def __init__(self):
         self.docs = []
+
+    def aggregate(self, pipeline):
+        docs = list(self.docs)
+        for stage in pipeline:
+            (op, arg), = stage.items()
+            if op == "$match":
+                docs = [d for d in docs if _matches(d, arg)]
+            elif op == "$group":
+                docs = _group(docs, arg)
+            elif op == "$project":
+                docs = [_project(d, arg) for d in docs]
+            elif op == "$sort":
+                (k, direction), = arg.items()
+                docs = sorted(docs, key=lambda d: d.get(k), reverse=direction < 0)
+            elif op == "$limit":
+                docs = docs[:arg]
+        return Cursor(docs)
 
     def find(self, flt=None, projection=None):
         return Cursor(dict(d) for d in self.docs if all(d.get(k) == v for k, v in (flt or {}).items()))
@@ -606,3 +669,104 @@ def test_deploy_without_deploy_command_stays_committed(gd, tmp_path, monkeypatch
     assert res == {"status": "committed", "reason": "no deploy configured for cogentixresearch.com"}
     assert calls == []
     assert gd("x")["growth_proposals"].docs[0]["status"] == "committed"
+
+
+# --- first-party tracker and Core Web Vitals (no Google data) ----------------------
+
+def _ev(db, type_, path, visitor, at=NOW - timedelta(days=3), referrer="", host=SITE["domain"]):
+    db["web_events"].insert_one({"type": type_, "path": path, "visitor_id": visitor, "at": at,
+                                 "referrer": referrer, "host": host})
+
+
+def _tracker_db(gd):
+    db = gd("x")
+    for v in ("v1", "v2", "v1"):
+        _ev(db, "page_view", "/pricing", v)
+    _ev(db, "page_view", "/pricing", "v2", referrer="https://www.google.com/search?q=panel")
+    _ev(db, "page_view", "/pricing", "v3", referrer="https://cogentixresearch.com/about")       # same site
+    _ev(db, "page_view", "/pricing", "v3", referrer="https://chatgpt.com/c/abc")
+    _ev(db, "page_view", "/blog/x", "v4")
+    _ev(db, "form_submit", "/pricing", "v1")
+    _ev(db, "conversion", "/blog/x", "v4")
+    _ev(db, "form_submit", "/pricing", "v9", at=NOW - timedelta(days=40))                     # outside window
+    _ev(db, "page_view", "/other", "v9", host="other.example")                                 # other site
+    return db
+
+
+def test_collect_builds_tracker_pages_and_referrers(gd):
+    _tracker_db(gd)
+    out = growth.collect(SITE, gd, NOW, http=None)
+    pages = {p["path"]: p for p in out["tracker_pages"]}
+    assert out["tracker_pages"][0]["path"] == "/pricing"                       # top by views
+    assert pages["/pricing"] == {"path": "/pricing", "views": 6, "visitors": 3, "conversions": 1}
+    assert pages["/blog/x"] == {"path": "/blog/x", "views": 1, "visitors": 1, "conversions": 1}
+    assert "/other" not in pages
+    refs = {r["host"]: r["views"] for r in out["tracker_referrers"]}
+    assert refs == {"google.com": 1, "chatgpt.com": 1}                        # same-site skipped
+    assert out["sources"]["tracker"].startswith("ok:")
+
+
+def test_brief_includes_tracker_and_counts_ai_referrer_views(gd):
+    _tracker_db(gd)
+    data = growth.collect(SITE, gd, NOW, http=None)
+    data["tracker_referrers"] = [{"host": "google.com", "views": 40}, {"host": "chatgpt.com", "views": 12},
+                                 {"host": "perplexity.ai", "views": 3}]
+    b = growth.brief(SITE, data, growth.find_gaps({"gsc": [], "robots_txt": ""}))
+    assert b["tracker_top_pages"][0]["path"] == "/pricing"
+    assert b["tracker_referrers"][1] == {"host": "chatgpt.com", "views": 12}
+    assert b["ai_referrer_views"] == 15
+    assert b["core_web_vitals"] == []
+
+
+def test_tracker_errors_leave_empty_lists(gd):
+    class Broken(Col):
+        def aggregate(self, pipeline):
+            raise RuntimeError("db down")
+    db = gd("x")
+    db["web_events"] = Broken()
+    out = growth.collect(SITE, gd, NOW, http=None)
+    assert out["tracker_pages"] == [] and out["tracker_referrers"] == []
+
+
+def _work_brief(views):
+    gaps = growth.find_gaps({"gsc": [], "robots_txt": ""})
+    data = {"window": {"start": "a", "end": "b"}, "gsc": [], "tracker": {"page_view": views},
+            "tracker_pages": [{"path": "/", "views": views, "visitors": 1, "conversions": 0}],
+            "seo_issues": [], "sources": {}}
+    return growth.brief(SITE, data, gaps)
+
+
+def test_has_work_on_tracker_views_without_google_or_seo():
+    assert growth._has_work(_work_brief(60))
+    assert not growth._has_work(_work_brief(10))
+
+
+def test_has_work_on_core_web_vitals():
+    b = _work_brief(0)
+    assert not growth._has_work(b)
+    assert growth._has_work({**b, "core_web_vitals": [{"url": "https://cogentixresearch.com/", "strategy": "mobile"}]})
+
+
+def test_cwv_keeps_latest_per_url_and_strategy(gd):
+    db = gd("x")
+    db["cwv_results"].insert_one({"url": "https://cogentixresearch.com/", "strategy": "mobile", "site": SITE["domain"],
+                                  "date": "2026-12-01", "lcp": 3100, "source": "pagespeed", "bu": "COGENTIX"})
+    db["cwv_results"].insert_one({"url": "https://cogentixresearch.com/", "strategy": "mobile", "site": SITE["domain"],
+                                  "date": "2026-12-05", "lcp": 2400, "source": "pagespeed", "bu": "COGENTIX"})
+    db["cwv_results"].insert_one({"url": "https://cogentixresearch.com/", "strategy": "desktop", "site": SITE["domain"],
+                                  "date": "2026-12-02", "lcp": 1200, "source": "pagespeed", "bu": "COGENTIX"})
+    db["cwv_results"].insert_one({"url": "https://other.example/", "strategy": "mobile", "site": "other.example",
+                                  "date": "2026-12-06", "lcp": 900, "source": "pagespeed"})
+    out = growth.collect(SITE, gd, NOW, http=None)
+    rows = {(r["url"], r["strategy"]): r for r in out["cwv"]}
+    assert len(out["cwv"]) == 2
+    assert rows[("https://cogentixresearch.com/", "mobile")] == {
+        "url": "https://cogentixresearch.com/", "strategy": "mobile", "site": SITE["domain"],
+        "date": "2026-12-05", "lcp": 2400}
+    assert rows[("https://cogentixresearch.com/", "desktop")]["lcp"] == 1200
+    assert out["sources"]["cwv"] == "ok: 2"
+
+
+def test_cwv_none_yet(gd):
+    out = growth.collect(SITE, gd, NOW, http=None)
+    assert out["cwv"] == [] and out["sources"]["cwv"] == "none yet"

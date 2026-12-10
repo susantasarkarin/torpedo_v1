@@ -50,6 +50,7 @@ SYSTEM = (
     "Rules: cite only numbers that appear in the brief; never invent statistics, client names or results; "
     "keep the company's plain, partner-style voice; each change must have a clear 'before' and 'after' "
     "(exact text for title/meta/cta; a short outline for new_article/update_page). "
+    "When Search Console data is missing, proposals may be based on the tracker pages (what visitors read and convert on), the referrers and Core Web Vitals. "
     "Return JSON only, matching the schema."
 )
 
@@ -163,6 +164,37 @@ def collect(site: Dict[str, Any], gd: Callable, now, http=None, settings: Option
         out["tracker"] = {}
         out["sources"]["tracker"] = f"error: {str(e)[:120]}"
 
+    # First-party tracker: which pages visitors read and convert on, and where they came from
+    try:
+        ev = _db(gd)["web_events"]
+        since = now - timedelta(days=WINDOW_DAYS)
+        pages = list(ev.aggregate([
+            {"$match": {"host": site["domain"], "type": "page_view", "at": {"$gte": since}}},
+            {"$group": {"_id": "$path", "views": {"$sum": 1}, "visitors": {"$addToSet": "$visitor_id"}}},
+            {"$project": {"views": 1, "visitors": {"$size": "$visitors"}}},
+            {"$sort": {"views": -1}}, {"$limit": 25}]))
+        conv = {r["_id"]: r["n"] for r in ev.aggregate([
+            {"$match": {"host": site["domain"], "type": {"$in": ["form_submit", "conversion"]},
+                        "at": {"$gte": since}}},
+            {"$group": {"_id": "$path", "n": {"$sum": 1}}}])}
+        out["tracker_pages"] = [{"path": r["_id"], "views": r["views"], "visitors": r["visitors"],
+                                 "conversions": conv.get(r["_id"], 0)} for r in pages]
+        refs = ev.aggregate([
+            {"$match": {"host": site["domain"], "type": "page_view", "at": {"$gte": since},
+                        "referrer": {"$nin": ["", None]}}},
+            {"$group": {"_id": "$referrer", "views": {"$sum": 1}}}])
+        by_host: Dict[str, int] = {}
+        for r in refs:
+            h = _host(r["_id"])
+            if not h or h == site["domain"] or h.endswith("." + registered_domain(site["domain"])):
+                continue
+            by_host[h] = by_host.get(h, 0) + r["views"]
+        out["tracker_referrers"] = [{"host": h, "views": n} for h, n in
+                                    sorted(by_host.items(), key=lambda x: -x[1])[:15]]
+    except Exception as e:
+        out["tracker_pages"] = []
+        out["tracker_referrers"] = []
+
     # Open SEO audit issues for this site
     try:
         pipeline = [{"$match": {"site": site["domain"], "status": {"$ne": "resolved"}}},
@@ -174,6 +206,21 @@ def collect(site: Dict[str, Any], gd: Callable, now, http=None, settings: Option
     except Exception as e:
         out["seo_issues"] = []
         out["sources"]["seo_audit"] = f"error: {str(e)[:120]}"
+
+    # Core Web Vitals: the latest PageSpeed run per page and strategy
+    try:
+        latest, seen = [], set()
+        for d in _db(gd)["cwv_results"].find({"site": site["domain"]}).sort("date", -1):
+            key = (d.get("url"), d.get("strategy"))
+            if key in seen:
+                continue
+            seen.add(key)
+            latest.append({k: v for k, v in d.items() if k not in ("_id", "bu", "source", "created_at", "updated_at")})
+        out["cwv"] = latest
+        out["sources"]["cwv"] = f"ok: {len(latest)}" if latest else "none yet"
+    except Exception as e:
+        out["cwv"] = []
+        out["sources"]["cwv"] = f"error: {str(e)[:120]}"
     return out
 
 
@@ -300,10 +347,15 @@ def brief(site: Dict[str, Any], data: Dict[str, Any], gaps: Dict[str, Any]) -> D
         ga[key] = ga.get(key, 0) + r.get("sessions", 0)
         if any(d in (r.get("sessionSource") or "").lower() for d in AI_REFERRERS):
             ai_sessions += r.get("sessions", 0)
+    referrers = data.get("tracker_referrers") or []
+    ai_views = sum(r.get("views", 0) for r in referrers if any(d in r.get("host", "") for d in AI_REFERRERS))
     return {
         "site": site["domain"], "bu": site.get("bu"), "window": data.get("window"),
         "search": gaps["totals"], "page2": gaps["page2"], "low_ctr": gaps["low_ctr"],
         "query_gaps": gaps["query_gaps"], "tracker_events_28d": data.get("tracker") or {},
+        "tracker_top_pages": data.get("tracker_pages") or [], "tracker_referrers": referrers,
+        "ai_referrer_views": ai_views,
+        "core_web_vitals": data.get("cwv") or [],
         "ga4_sessions_by_channel": {k: round(v) for k, v in ga.items()} or None,
         "ai_assistant_sessions": round(ai_sessions) if data.get("ga4") is not None else None,
         "seo_issues": data.get("seo_issues") or [],
@@ -358,7 +410,9 @@ def brief_json(b: Dict[str, Any]) -> str:
 
 
 def _has_work(b: Dict[str, Any]) -> bool:
-    return bool(b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues"))
+    tracker_views = sum(p.get("views", 0) for p in b.get("tracker_top_pages") or [])
+    return bool(b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues")
+                or tracker_views >= 50 or b.get("core_web_vitals"))
 
 
 def propose(site: Dict[str, Any], b: Optional[Dict[str, Any]], *, brief_text: Optional[str] = None,
