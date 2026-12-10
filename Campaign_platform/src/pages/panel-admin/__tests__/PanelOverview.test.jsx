@@ -5,6 +5,8 @@ import { authFetch } from "../../../utils/api"
 import PanelOverview from "../PanelOverview"
 
 vi.mock("../../../utils/api", () => ({ authFetch: vi.fn() }))
+// The journey chart fetches on its own; keep it out of these overview tests (they count requests).
+vi.mock("../../../components/panel-admin/JourneyChart", () => ({ default: () => null }))
 
 const members = (completed, skipped = 0) => ({
   kind: "members",
@@ -77,8 +79,9 @@ describe("PanelOverview", { timeout: 20000 }, () => {
     await renderPage()
     expect(screen.queryByText("Summary")).not.toBeInTheDocument()
     expect(screen.queryByRole("tab")).not.toBeInTheDocument()
-    expect(authFetch).toHaveBeenCalledTimes(1)
-    expect(authFetch.mock.calls[0][0]).toContain("/api/panel-admin/member-funnel")
+    // StartFunnel fetches its own report too; the overview itself is one member-funnel request.
+    const overview = authFetch.mock.calls.filter((c) => c[0].includes("/api/panel-admin/member-funnel"))
+    expect(overview).toHaveLength(1)
   })
 
   it("shows the footer that adds up to the total", async () => {

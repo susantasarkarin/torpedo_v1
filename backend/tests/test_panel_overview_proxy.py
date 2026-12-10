@@ -54,6 +54,31 @@ def test_member_funnel_sends_attempts_and_adds_alerts(monkeypatch, calls):
     assert data["alerts"] == {"securityTermsToday": 1, "securityTermsWeek": 2, "flaggedProfiles": 3}
 
 
+def test_journey_sends_the_same_attempts_to_the_journey_route(monkeypatch, calls):
+    monkeypatch.setattr(pa, "traffic_collection", FakeTraffic([{"_id": {"p": "SFW1", "s": "COMPLETE"}, "n": 1, "last": None}]))
+    pa.get_member_journey(request=None, country="IN", days=30)
+    method, path, payload = calls[-1]
+    assert (method, path) == ("POST", "/member-funnel/journey")
+    assert payload == {"attempts": {"SFW1": {"attempts": 1, "statuses": {"COMPLETE": 1}, "lastAt": None,
+                                             "last30": {"attempts": 0, "statuses": {}}}}, "country": "IN", "days": 30}
+
+
+def test_journey_clamps_days(monkeypatch, calls):
+    monkeypatch.setattr(pa, "traffic_collection", FakeTraffic([]))
+    pa.get_member_journey(request=None, country="", days=99999)
+    pa.get_member_journey(request=None, country="", days=-5)
+    assert [c[2]["days"] for c in calls] == [3650, 0]
+
+
+def test_journey_failure_is_a_502(monkeypatch, calls):
+    from fastapi import HTTPException
+    monkeypatch.setattr(pa, "traffic_collection", FakeTraffic([]))
+    monkeypatch.setattr(pa, "_sfw_write", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("panel down")))
+    with pytest.raises(HTTPException) as e:
+        pa.get_member_journey(request=None, country="", days=0)
+    assert e.value.status_code == 502
+
+
 def test_alerts_follow_the_country_filter(monkeypatch, calls):
     fake = FakeTraffic([], counts=[0, 1])
     monkeypatch.setattr(pa, "traffic_collection", fake)

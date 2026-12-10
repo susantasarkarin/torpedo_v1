@@ -1497,6 +1497,22 @@ def get_member_funnel(request: Request, country: str = "", days: int = 0, fresh:
     return _overview_cached((country, days), lambda: _build_member_funnel(country, days))
 
 
+@router.get("/journey")
+def get_member_journey(request: Request, country: str = "", days: int = 0):
+    """Journey chart: people at each stage, in total and per signup channel (Quora,
+    Reddit, ...). Same survey attempts as /member-funnel; the Panel buckets them."""
+    verify_admin_session(request)
+    country, days = str(country or "")[:8], max(0, min(int(days or 0), 3650))
+    attempts = _panel_attempts()
+    try:
+        return _sfw_write("POST", "/member-funnel/journey", {"attempts": attempts, "country": country, "days": days})
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"member journey error: {e}")
+        raise HTTPException(status_code=502, detail=f"Could not load the member journey from the panel: {e}")
+
+
 _LANDING_INDEXED = False
 
 

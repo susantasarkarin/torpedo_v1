@@ -4,6 +4,7 @@ import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
 import { StatTile, TileRow } from "../../components/panel-admin/ui"
 import StartFunnel from "../../components/panel-admin/StartFunnel"
+import JourneyChart from "../../components/panel-admin/JourneyChart"
 import { card, th, td, colors, countryName } from "../../components/panel-admin/tokens"
 
 const API = "/api/panel-admin"
@@ -74,6 +75,7 @@ export default function PanelOverview() {
       {data && (
         <div style={{ opacity: loading ? 0.6 : 1, transition: "opacity 0.15s" }}>
           <Kpis data={data} navigate={navigate} />
+          <JourneyChart />
           <div style={{ display: "grid", gridTemplateColumns: wide ? "minmax(0,2fr) minmax(260px,1fr)" : "minmax(0,1fr)", gap: "1rem", alignItems: "start" }}>
             <Journey data={data} stages={stages} />
             <Countries countries={data.countries || []} total={data.total} />
