@@ -6,10 +6,12 @@ import { StatTile, TileRow } from "../../components/panel-admin/ui"
 import StartFunnel from "../../components/panel-admin/StartFunnel"
 import JourneyChart from "../../components/panel-admin/JourneyChart"
 import StaleNote from "../../components/panel-admin/StaleNote"
-import { card, th, td, colors, countryName } from "../../components/panel-admin/tokens"
+import { card, tableQuiet, thQuiet as th, td, colors, countryName } from "../../components/panel-admin/tokens"
 
 const API = "/api/panel-admin"
 const UNKNOWN_BG = "#fdf4e7"
+const tabular = { fontVariantNumeric: "tabular-nums" }
+const COUNTRIES_SHOWN = 8
 
 // Colour a stage-to-stage conversion: green healthy, amber weak, red roadblock.
 const tone = (pct) => (pct >= 70 ? colors.good : pct >= 40 ? colors.warn : colors.bad)
@@ -126,7 +128,7 @@ function Journey({ data, stages }) {
         Each member counts once, at the furthest step they reached. Drop off is the share of members at a stage who went no further.
       </p>
       <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 420 }}>
+        <table style={{ ...tableQuiet, minWidth: 420 }}>
           <thead>
             <tr>
               <th scope="col" style={th}>Stage</th>
@@ -138,19 +140,23 @@ function Journey({ data, stages }) {
           <tbody>
             {stages.map((s, i) => (
               <tr key={s.key} data-stage={s.key}>
-                <td style={{ ...td, fontWeight: 600, whiteSpace: "nowrap" }}>{s.label}</td>
-                <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>
-                  <strong>{fmt(s.reached)}</strong> <span style={{ color: colors.muted, fontSize: "0.75rem" }}>{s.pctOfSignups}%</span>
+                <td style={{ ...td, whiteSpace: "nowrap" }}>{s.label}</td>
+                <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", ...tabular }}>
+                  <strong style={{ fontWeight: 600 }}>{fmt(s.reached)}</strong>
+                  <span style={{ display: "inline-block", minWidth: "3.4rem", color: colors.muted, fontSize: "0.8rem" }}>{s.pctOfSignups}%</span>
                 </td>
-                <td data-col="conversion" style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontWeight: 600, color: i === 0 ? colors.muted : tone(s.pctOfPrevious) }}>
+                <td data-col="conversion" style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontWeight: 600, color: i === 0 ? colors.muted : tone(s.pctOfPrevious), ...tabular }}>
                   {i === 0 ? "—" : `${s.pctOfPrevious}%`}
                 </td>
-                <td data-col="dropoff" style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontWeight: 600 }}>{dropOff(s)}</td>
+                <td data-col="dropoff" style={{ ...td, textAlign: "right", whiteSpace: "nowrap", color: colors.muted, ...tabular }}>{dropOff(s)}</td>
               </tr>
             ))}
             <tr data-stage="redeemed">
-              <td style={{ ...td, fontWeight: 600 }}>Redeemed points</td>
-              <td style={{ ...td, textAlign: "right" }}><strong>{fmt(redeemed)}</strong></td>
+              <td style={td}>Redeemed points</td>
+              <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", ...tabular }}>
+                <strong style={{ fontWeight: 600 }}>{fmt(redeemed)}</strong>
+                <span style={{ display: "inline-block", minWidth: "3.4rem" }} />
+              </td>
               <td data-col="conversion" style={{ ...td, textAlign: "right", color: colors.muted }}>—</td>
               <td data-col="dropoff" style={{ ...td, textAlign: "right", color: colors.muted }}>—</td>
             </tr>
@@ -177,12 +183,15 @@ function Countries({ countries, total }) {
     ...(unknown.length ? [{ key: "unknown", name: "Unknown", members: unknown.reduce((n, c) => n + (c.members || 0), 0), tint: true }] : []),
   ]
   const sum = rows.reduce((n, r) => n + r.members, 0)
+  const [all, setAll] = useState(false)
+  const folds = rows.length > COUNTRIES_SHOWN + 1
+  const shown = folds && !all ? rows.slice(0, COUNTRIES_SHOWN) : rows
 
   return (
     <div style={card}>
       <h2 style={{ margin: "0 0 0.75rem", fontSize: "1rem", color: colors.text }}>By country</h2>
       <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <table style={{ ...tableQuiet }}>
           <thead>
             <tr>
               <th scope="col" style={th}>Country</th>
@@ -190,24 +199,30 @@ function Countries({ countries, total }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {shown.map((r) => (
               <tr key={r.key} data-country={r.key} style={{ background: r.tint ? UNKNOWN_BG : undefined }}>
                 <td style={td}>{r.name}</td>
-                <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{fmt(r.members)}</td>
+                <td style={{ ...td, textAlign: "right", fontWeight: 600, ...tabular }}>{fmt(r.members)}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr data-country="total">
-              <th scope="row" style={{ ...td, textAlign: "left", fontWeight: 700, borderBottom: "none" }}>
+              <th scope="row" style={{ ...td, textAlign: "left", fontWeight: 700, borderBottom: "none", textTransform: "none", letterSpacing: 0, background: "none" }}>
                 Total
                 {total != null && sum !== total && <div style={{ fontSize: "0.72rem", color: colors.bad, fontWeight: 400 }}>{`rows add up to ${fmt(sum)}, expected ${fmt(total)}`}</div>}
               </th>
-              <td style={{ ...td, textAlign: "right", fontWeight: 700, borderBottom: "none" }}>{fmt(sum)}</td>
+              <td style={{ ...td, textAlign: "right", fontWeight: 700, borderBottom: "none", ...tabular }}>{fmt(sum)}</td>
             </tr>
           </tfoot>
         </table>
       </div>
+      {folds && (
+        <button type="button" aria-expanded={all} onClick={() => setAll((v) => !v)}
+          style={{ marginTop: "0.5rem", padding: "0.4rem 0.6rem", border: "none", background: "none", color: colors.accent, fontFamily: "inherit", fontSize: "0.85rem", fontWeight: 600, cursor: "pointer" }}>
+          {all ? "Show fewer" : `Show all ${rows.length} countries`}
+        </button>
+      )}
     </div>
   )
 }

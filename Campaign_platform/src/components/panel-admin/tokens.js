@@ -22,10 +22,14 @@ export const tones = {
 }
 
 // Inputs and selects share one look.
-export const control = { padding: "0.55rem 0.75rem", border: "1px solid #d4cec3", borderRadius: "6px", fontSize: "0.875rem", backgroundColor: "#fff", color: colors.text, boxSizing: "border-box" }
+export const control = { padding: "0.55rem 0.75rem", border: "1px solid #d4cec3", borderRadius: "6px", fontFamily: "inherit", fontSize: "0.875rem", backgroundColor: "#fff", color: colors.text, boxSizing: "border-box" }
 
 export const card = { background: "#fff", border: `1px solid ${colors.border}`, borderRadius: "10px", padding: "1.25rem", marginBottom: "1.25rem" }
 export const th = { textAlign: "left", padding: "0.5rem 0.6rem", fontSize: "0.8rem", color: "#5c5c5c", borderBottom: `1px solid ${colors.border}`, whiteSpace: "nowrap" }
+// Table inside a card: no frame of its own.
+export const tableQuiet = { width: "100%", borderCollapse: "collapse", border: "none", borderRadius: 0, boxShadow: "none", background: "none" }
+// Quiet header for tables inside a card that already has a title (the shared style is capitals on grey).
+export const thQuiet = { ...th, textTransform: "none", letterSpacing: 0, fontWeight: 500, color: colors.muted, background: "#fff" }
 export const td = { padding: "0.5rem 0.6rem", fontSize: "0.875rem", color: colors.text, borderBottom: "1px solid #f5f3ef" }
 
 export const COUNTRY_NAMES = {
