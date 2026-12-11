@@ -3,22 +3,24 @@ import { useNavigate } from "react-router-dom"
 import { Segmented, StatTile, TileRow } from "../../components/panel-admin/ui"
 import { colors } from "../../components/panel-admin/tokens"
 import StaleNote from "../../components/panel-admin/StaleNote"
-import Acquisition from "../../components/panel-admin/overview/Acquisition"
-import Onboarding from "../../components/panel-admin/overview/Onboarding"
-import Engagement from "../../components/panel-admin/overview/Engagement"
-import Composition from "../../components/panel-admin/overview/Composition"
+import JourneyGraph from "../../components/panel-admin/overview/JourneyGraph"
+import AdResults from "../../components/panel-admin/overview/AdResults"
+import Countries from "../../components/panel-admin/overview/Countries"
+import Outcomes from "../../components/panel-admin/overview/Outcomes"
+import Rewards from "../../components/panel-admin/overview/Rewards"
 import { fmt, inr, useReport } from "../../components/panel-admin/overview/report"
 import { activeMembers, adRows, adTotals, stageCount } from "../../components/panel-admin/overview/overviewMath"
 
 const API = "/api/panel-admin"
 const TIME_FRAMES = [{ key: 7, label: "7 days" }, { key: 30, label: "30 days" }, { key: 90, label: "90 days" }, { key: 0, label: "All time" }]
 // Cards side by side share one height.
+const row = { display: "flex", flexWrap: "wrap", gap: "1.25rem", marginTop: "1.25rem" }
 const stretch = { display: "grid", minWidth: 0 }
 
 /**
- * Overview - one section per question (owner, 2026-12-11): acquisition, onboarding,
- * survey engagement, members and rewards. One time frame drives all of them, and
- * "completed" means the same thing everywhere: members with a completed survey in it.
+ * Overview (owner, 2026-12-11): one journey graph from ad click to completed survey with
+ * the cost of each step, then ad results, panelists by country, survey outcomes and rewards.
+ * One time frame drives all of them.
  */
 export default function PanelOverview() {
   const navigate = useNavigate()
@@ -38,7 +40,7 @@ export default function PanelOverview() {
     <div style={{ width: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.5rem 1rem", marginBottom: "1rem" }}>
         <p style={{ margin: 0, fontSize: "0.875rem", color: colors.muted }}>
-          {`${days ? `Covers the last ${days} days, except where it says total or all members.` : "Covers all time."} "Kept" is the share who came on from the step before.`}
+          {days ? `Covers the last ${days} days, except where it says total or all members.` : "Covers all time."}
         </p>
         <Segmented label="Time frame" options={TIME_FRAMES} value={days} onChange={setDays} />
       </div>
@@ -52,11 +54,14 @@ export default function PanelOverview() {
         <div style={dim(journey)}><StatTile label="Cost per sign-up" value={inr(ads.perSignup)} sub={ads.spendInr == null ? null : `${inr(ads.spendInr)} spent on ads`} /></div>
       </TileRow>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem", marginBottom: "1.25rem" }}>
-        <div style={{ flex: "1 1 100%", minWidth: 0 }}><Acquisition journey={journey} /></div>
-        <div style={{ ...stretch, flex: "1 1 min(100%, 360px)" }}><Onboarding journey={journey} days={days} /></div>
-        <div style={{ ...stretch, flex: "3 1 min(100%, 640px)" }}><Engagement starts={starts} /></div>
-        <div style={{ flex: "1 1 100%", minWidth: 0 }}><Composition everyone={everyone} joined={joined} starts={starts} days={days} /></div>
+      <JourneyGraph journey={journey} days={days} />
+      <div style={row}>
+        <div style={{ ...stretch, flex: "2 1 min(100%, 640px)" }}><AdResults journey={journey} /></div>
+        <div style={{ ...stretch, flex: "1 1 min(100%, 340px)" }}><Countries everyone={everyone} joined={joined} days={days} /></div>
+      </div>
+      <div style={{ ...row, marginBottom: "1.25rem" }}>
+        <div style={{ ...stretch, flex: "1 1 min(100%, 440px)" }}><Outcomes starts={starts} /></div>
+        <div style={{ ...stretch, flex: "1 1 min(100%, 440px)" }}><Rewards everyone={everyone} joined={joined} starts={starts} days={days} /></div>
       </div>
     </div>
   )

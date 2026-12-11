@@ -53,6 +53,37 @@ export function adTotals(rows) {
   }
 }
 
+export const ADS = "__ads__"
+export const EVERYONE = "__all__"
+const GRAPH_STEPS = [
+  ["landed", "Landed on the Panel"], ["formStarted", "Started signup"], ["signup", "Signed up"],
+  ["verified", "Email verified"], ["membership", "Membership confirmed"], ["quickDone", "Quick start done"],
+  ["clicked", "Clicked a survey"], ["completed", "Completed a survey"], ["repeat", "2+ completes"],
+]
+
+// Whose journey the graph can show: all ad platforms, each of them, or everyone.
+export function sources(journey) {
+  const ads = (journey?.ads?.channels || []).map((a) => ({ key: a.name, label: a.name }))
+  return [...(ads.length > 1 ? [{ key: ADS, label: "All ad platforms" }] : []), ...ads, { key: EVERYONE, label: "All sources (no cost)" }]
+}
+
+// Steps of the graph: count, cost per person and the share to draw.
+// view "step": share of the step before; "start": share of the first step.
+export function graphSteps(journey, source, view) {
+  const ads = (journey?.ads?.channels || []).filter((a) => source === ADS || a.name === source)
+  const paid = source !== EVERYONE
+  const spend = paid && ads.length && ads.every((a) => a.spendInr != null) ? ads.reduce((n, a) => n + a.spendInr, 0) : null
+  const count = (key) => (paid ? ads.reduce((n, a) => n + stageCount(journey, key, a.name), 0) : stageCount(journey, key))
+  const steps = [
+    ...(paid ? [{ key: "adClicks", label: "Ad clicks", count: ads.reduce((n, a) => n + (a.clicks || 0), 0) }] : []),
+    ...GRAPH_STEPS.map(([key, label]) => ({ key, label, count: count(key) })),
+  ]
+  return keptRows(steps).map((s, i) => {
+    const base = !i ? s.count : view === "start" ? steps[0].count : steps[i - 1].count
+    return { key: s.key, label: s.label, count: s.count, strong: s.strong, cost: per(spend, s.count), share: base > 0 ? (s.count / base) * 100 : null }
+  })
+}
+
 // Members active in the time frame: { count, pct } (count undefined when the Panel does not report it).
 export function activeMembers(kpis, days) {
   const count = kpis?.[{ 7: "activeLast7d", 30: "activeLast30d", 90: "activeLast90d", 0: "activeEver" }[days]]
