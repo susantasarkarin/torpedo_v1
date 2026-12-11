@@ -24,8 +24,11 @@ class FakeTraffic:
 @pytest.fixture
 def calls(monkeypatch):
     sent = []
+    pa._OVERVIEW_CACHE.clear()
+    pa._LAST_GOOD.clear()
+    monkeypatch.setattr(pa, "_panel_ads", lambda days: {"channels": []})
     monkeypatch.setattr(pa, "verify_admin_session", lambda request: "admin")
-    monkeypatch.setattr(pa, "_sfw_write", lambda method, path, payload=None: sent.append((method, path, payload)) or {"ok": True, "path": path})
+    monkeypatch.setattr(pa, "_sfw_write", lambda method, path, payload=None, timeout=15: sent.append((method, path, payload)) or {"ok": True, "path": path})
     monkeypatch.setattr(pa, "_sfw_get", lambda path, params=None: (
         {"members": [{"country": "India"}, {"country": "IN"}, {"country": "United States"}]} if path == "/profiling-flags"
         else {"path": path, "params": params}))
@@ -158,3 +161,23 @@ def test_suspend_requires_a_reason(calls):
             pa.suspend_member(request=None, user_id="u1", payload=bad)
         assert e.value.status_code == 400
     assert calls == []
+
+
+def test_panel_timeout_shows_the_last_good_numbers(monkeypatch, calls):
+    """2026-12-11: one slow answer from the Panel blanked the whole Overview."""
+    from fastapi import HTTPException
+    monkeypatch.setattr(pa, "traffic_collection", FakeTraffic([]))
+    assert "stale" not in pa.get_member_journey(request=None, country="", days=30)
+    assert "stale" not in pa.get_member_funnel(request=None, country="", days=0)
+    pa._OVERVIEW_CACHE.clear()
+    monkeypatch.setattr(pa, "_sfw_write", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Read timed out")))
+    for out in (pa.get_member_journey(request=None, country="", days=30), pa.get_member_funnel(request=None, country="", days=0)):
+        assert out["stale"] is True and out["asOf"].endswith("Z") and out["ok"] is True
+    with pytest.raises(HTTPException):                       # never loaded: an error, not someone else's numbers
+        pa.get_member_journey(request=None, country="", days=7)
+
+
+def test_journey_carries_ads_only_without_a_country(monkeypatch, calls):
+    monkeypatch.setattr(pa, "traffic_collection", FakeTraffic([]))
+    assert pa.get_member_journey(request=None, country="", days=30)["ads"] == {"channels": []}
+    assert pa.get_member_journey(request=None, country="IN", days=30)["ads"] is None

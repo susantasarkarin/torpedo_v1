@@ -1237,7 +1237,7 @@ def _sfw_get(path, params=None):
     return r.json()
 
 
-def _sfw_write(method, path, payload=None):
+def _sfw_write(method, path, payload=None, timeout=15):
     """POST/PATCH through to the SFW admin API.
 
     Errors are surfaced with the SFW status and body rather than collapsed into
@@ -1249,7 +1249,7 @@ def _sfw_write(method, path, payload=None):
         f"{_SFW_API}{path}",
         headers={"X-Internal-Key": _SFW_KEY, "Content-Type": "application/json"},
         json=payload or {},
-        timeout=15,
+        timeout=timeout,
     )
     if not r.ok:
         try:
@@ -1462,6 +1462,31 @@ def _overview_cached(key, build):
     return value
 
 
+# Whole-panel calculations (funnel, journey) can take the Panel well over the usual 15 s
+# when it is busy; on 2026-12-11 that timeout blanked the Overview.
+_SFW_REPORT_TIMEOUT = 45
+_LAST_GOOD: Dict[Any, Any] = {}
+
+
+def _or_last_good(key, build):
+    """build(), or -- when the Panel cannot answer -- its last good result marked
+    stale with the time it was loaded. Raises only when there is nothing to show."""
+    try:
+        value = build()
+    except HTTPException as e:
+        with _OVERVIEW_LOCK:
+            hit = _LAST_GOOD.get(key)
+        if e.status_code < 500 or not hit:
+            raise
+        logger.warning(f"panel {key[0]}: showing the last good result from {hit[0]} ({e.detail})")
+        return {**hit[1], "stale": True, "asOf": hit[0]}
+    with _OVERVIEW_LOCK:
+        if len(_LAST_GOOD) > 64:
+            _LAST_GOOD.clear()
+        _LAST_GOOD[key] = (datetime.utcnow().isoformat() + "Z", value)
+    return value
+
+
 def _build_member_funnel(country: str, days: int) -> Dict[str, Any]:
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1469,7 +1494,8 @@ def _build_member_funnel(country: str, days: int) -> Dict[str, Any]:
         alerts_f = pool.submit(_overview_alerts, country)
         attempts = _panel_attempts()
         try:
-            data = _sfw_write("POST", "/member-funnel", {"attempts": attempts, "country": country, "days": days})
+            data = _sfw_write("POST", "/member-funnel", {"attempts": attempts, "country": country, "days": days},
+                              timeout=_SFW_REPORT_TIMEOUT)
         except HTTPException:
             raise
         except Exception as e:
@@ -1494,23 +1520,45 @@ def get_member_funnel(request: Request, country: str = "", days: int = 0, fresh:
     if fresh:
         with _OVERVIEW_LOCK:
             _OVERVIEW_CACHE.pop((country, days), None)
-    return _overview_cached((country, days), lambda: _build_member_funnel(country, days))
+    return _overview_cached((country, days), lambda: _or_last_good(
+        ("funnel", country, days), lambda: _build_member_funnel(country, days)))
 
 
-@router.get("/journey")
-def get_member_journey(request: Request, country: str = "", days: int = 0):
-    """Journey chart: people at each stage, in total and per signup channel (Quora,
-    Reddit, ...). Same survey attempts as /member-funnel; the Panel buckets them."""
-    verify_admin_session(request)
-    country, days = str(country or "")[:8], max(0, min(int(days or 0), 3650))
+def _panel_ads(days: int) -> Optional[Dict[str, Any]]:
+    """Ad platform impressions, clicks and spend per channel; None when unavailable."""
+    from services import panel_ads
+    try:
+        from database import get_database
+        from kpi.compute import _fx
+        return panel_ads.load(get_database("email_automation"), days, _fx(get_database))
+    except Exception as e:
+        logger.warning(f"panel ads unavailable: {e}")
+        return None
+
+
+def _build_journey(country: str, days: int) -> Dict[str, Any]:
     attempts = _panel_attempts()
     try:
-        return _sfw_write("POST", "/member-funnel/journey", {"attempts": attempts, "country": country, "days": days})
+        return _sfw_write("POST", "/member-funnel/journey", {"attempts": attempts, "country": country, "days": days},
+                          timeout=_SFW_REPORT_TIMEOUT)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"member journey error: {e}")
         raise HTTPException(status_code=502, detail=f"Could not load the member journey from the panel: {e}")
+
+
+@router.get("/journey")
+def get_member_journey(request: Request, country: str = "", days: int = 0):
+    """Journey chart: people at each stage, in total and per signup channel (Quora,
+    Reddit, ...). Same survey attempts as /member-funnel; the Panel buckets them.
+    `ads` adds what the ad platforms report per channel (services/panel_ads.py);
+    they are not split by country, so a country view has none."""
+    verify_admin_session(request)
+    country, days = str(country or "")[:8], max(0, min(int(days or 0), 3650))
+    key = ("journey", country, days)
+    data = _overview_cached(key, lambda: _or_last_good(key, lambda: _build_journey(country, days)))
+    return {**data, "ads": None if country else _panel_ads(days)}
 
 
 _LANDING_INDEXED = False

@@ -54,3 +54,50 @@ export function compareRows(stages, channels) {
 export function hasAnyCount(rows, keys) {
   return rows.some((r) => keys.some((k) => r[k] > 0))
 }
+
+// --- Ad platform results (response `ads`) ---
+
+export const AD_STAGE = { key: "adClicks", label: "Ad clicks" }
+
+// Journey data with "Ad clicks" as its first stage and ad channels that have no visits added.
+// Unchanged when there are no ad results, so the chart never shows an empty first bar.
+export function withAdClicks(data) {
+  const ads = data?.ads?.channels || []
+  if (!data?.stages?.length || !ads.some((a) => a.clicks > 0)) return data
+  const clicks = new Map(ads.map((a) => [a.name, a.clicks || 0]))
+  const none = data.stages.map(() => 0)
+  const known = data.channels || []
+  const extra = ads.filter((a) => !known.some((c) => c.name === a.name)).map((a) => ({ name: a.name, counts: none }))
+  return {
+    ...data,
+    stages: [AD_STAGE, ...data.stages],
+    total: { ...data.total, counts: [ads.reduce((n, a) => n + (a.clicks || 0), 0), ...(data.total?.counts || none)] },
+    channels: [...known, ...extra].map((c) => ({ ...c, counts: [clicks.get(c.name) || 0, ...c.counts] })),
+  }
+}
+
+// One row per ad platform: what it reports, the Panel sign-ups of that channel, and cost per sign-up.
+export function adRows(data) {
+  const at = (data?.stages || []).findIndex((s) => s.key === "signup")
+  return (data?.ads?.channels || []).map((a) => {
+    const signups = (data.channels || []).find((c) => c.name === a.name)?.counts?.[at] || 0
+    return {
+      ...a,
+      signups,
+      ctr: a.impressions > 0 ? (a.clicks / a.impressions) * 100 : null,
+      costPerSignup: a.spendInr != null && signups > 0 ? a.spendInr / signups : null,
+    }
+  })
+}
+
+// Totals row. Spend (and cost per sign-up) is null when any platform's spend could not be converted.
+export function adTotals(rows) {
+  const sum = (k) => rows.reduce((n, r) => n + (r[k] || 0), 0)
+  const spendInr = rows.some((r) => r.spendInr == null) ? null : sum("spendInr")
+  const [impressions, clicks, signups] = [sum("impressions"), sum("clicks"), sum("signups")]
+  return {
+    name: "All ad platforms", impressions, clicks, signups, spendInr,
+    ctr: impressions > 0 ? (clicks / impressions) * 100 : null,
+    costPerSignup: spendInr != null && signups > 0 ? spendInr / signups : null,
+  }
+}

@@ -5,6 +5,7 @@ import { authFetch } from "../../utils/api"
 import { StatTile, TileRow } from "../../components/panel-admin/ui"
 import StartFunnel from "../../components/panel-admin/StartFunnel"
 import JourneyChart from "../../components/panel-admin/JourneyChart"
+import StaleNote from "../../components/panel-admin/StaleNote"
 import { card, th, td, colors, countryName } from "../../components/panel-admin/tokens"
 
 const API = "/api/panel-admin"
@@ -40,6 +41,7 @@ export default function PanelOverview() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -58,7 +60,7 @@ export default function PanelOverview() {
       .catch((e) => { if (!cancelled) setError(e.message || "Could not load the overview") })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [])
+  }, [attempt])
 
   const wide = useWide(1000)
   const stages = useMemo(() => data?.stages || [], [data])
@@ -67,22 +69,32 @@ export default function PanelOverview() {
     <div style={{ width: "100%", minWidth: 0, boxSizing: "border-box" }}>
       {error && (
         <div role="alert" style={{ ...card, color: colors.bad, fontSize: "0.875rem", borderColor: "#f3c4c4", background: "#fff7f7" }}>
-          {error}
+          {error}{" "}
+          <button type="button" onClick={() => setAttempt((n) => n + 1)} disabled={loading}
+            style={{ marginLeft: "0.5rem", padding: "0.3rem 0.7rem", borderRadius: 6, border: `1px solid ${colors.border}`, background: "#fff", cursor: "pointer", fontWeight: 600 }}>
+            Try again
+          </button>
         </div>
       )}
       {!data && loading && !error && <div style={{ ...card, color: colors.muted, fontSize: "0.875rem" }}>Loading the panel overview…</div>}
 
       {data && (
         <div style={{ opacity: loading ? 0.6 : 1, transition: "opacity 0.15s" }}>
+          <StaleNote data={data} />
           <Kpis data={data} navigate={navigate} />
-          <JourneyChart />
+        </div>
+      )}
+      {/* Each section loads on its own, so one slow answer never blanks the page. */}
+      <JourneyChart />
+      {data && (
+        <div style={{ opacity: loading ? 0.6 : 1, transition: "opacity 0.15s" }}>
           <div style={{ display: "grid", gridTemplateColumns: wide ? "minmax(0,2fr) minmax(260px,1fr)" : "minmax(0,1fr)", gap: "1rem", alignItems: "start" }}>
             <Journey data={data} stages={stages} />
             <Countries countries={data.countries || []} total={data.total} />
           </div>
-          <StartFunnel />
         </div>
       )}
+      <StartFunnel />
     </div>
   )
 }

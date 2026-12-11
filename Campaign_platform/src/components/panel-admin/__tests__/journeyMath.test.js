@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { ALL, COMPARE, seriesFor, pctOfPrevious, biggestDrop, topChannels, stageRows, compareRows, hasAnyCount } from "../journeyMath"
+import { ALL, COMPARE, seriesFor, pctOfPrevious, biggestDrop, topChannels, stageRows, compareRows, hasAnyCount, withAdClicks, adRows, adTotals } from "../journeyMath"
 
 const stages = [
   { key: "landed", label: "Landed on the Panel" },
@@ -79,5 +79,37 @@ describe("topChannels and rows", () => {
     expect(rows[0]).toEqual({ label: "Landed on the Panel", ch0: 120, ch1: 50 })
     expect(hasAnyCount(rows, ["ch0", "ch1"])).toBe(true)
     expect(hasAnyCount([{ count: 0 }], ["count"])).toBe(false)
+  })
+})
+
+describe("ad platform results", () => {
+  const withAds = {
+    ...data, stages,
+    ads: { channels: [
+      { name: "Quora", impressions: 10000, clicks: 300, spendInr: 600 },
+      { name: "ChatGPT", impressions: 500, clicks: 10, spendInr: 50 },
+    ] },
+  }
+
+  it("adds Ad clicks as the first stage, also for a platform nobody landed from", () => {
+    const out = withAdClicks(withAds)
+    expect(out.stages.map((s) => s.key)).toEqual(["adClicks", "landed", "formStarted", "signup", "verified"])
+    expect(out.total.counts).toEqual([310, 200, 100, 5, 4])
+    expect(out.channels.find((c) => c.name === "Quora").counts).toEqual([300, 120, 70, 3, 3])
+    expect(out.channels.find((c) => c.name === "Direct").counts[0]).toBe(0)
+    expect(out.channels.find((c) => c.name === "ChatGPT").counts).toEqual([10, 0, 0, 0, 0])
+  })
+
+  it("leaves the journey alone without ad results", () => {
+    expect(withAdClicks(data)).toBe(data)
+    expect(withAdClicks({ ...withAds, ads: null }).stages).toHaveLength(4)
+  })
+
+  it("works out cost per sign-up, and never from a missing or zero base", () => {
+    const [quora, chatgpt] = adRows(withAds)
+    expect(quora).toMatchObject({ signups: 3, ctr: 3, costPerSignup: 200 })
+    expect(chatgpt.costPerSignup).toBeNull()
+    expect(adTotals([quora, chatgpt])).toMatchObject({ clicks: 310, spendInr: 650, signups: 3 })
+    expect(adTotals([quora, { ...chatgpt, spendInr: null }])).toMatchObject({ spendInr: null, costPerSignup: null })
   })
 })
