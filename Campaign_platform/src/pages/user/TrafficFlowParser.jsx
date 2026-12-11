@@ -573,6 +573,7 @@ export default function TrafficFlowParser() {
   // Ad clicks can't carry a per-person rid in the ad URL: minted once per visit,
   // so a pre-screen terminate and the survey entry share it.
   const adRidRef = useRef(null);
+  const adClickRef = useRef(false); // /api/adpixel/landing: an ad visit, so no supplier rid is expected
 
   // Pre-fetched IP data (captured on page load for zero-delay allocation)
   const prefetchedIpRef = useRef(null);
@@ -618,7 +619,10 @@ export default function TrafficFlowParser() {
     // on the server). Loaded before /api/store so Meta's _fbp cookie is set in time.
     publicFetch(`/api/adpixel/landing${window.location.search}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => (data?.pixels || (data?.pixel ? [data.pixel] : [])).forEach((p) => fireLandingPixel(p)))
+      .then((data) => {
+        adClickRef.current = Boolean(data?.adClick);
+        (data?.pixels || (data?.pixel ? [data.pixel] : [])).forEach((p) => fireLandingPixel(p));
+      })
       .catch(() => {}); // never block the survey on a tracking failure
 
     // ZERO-DELAY OPTIMIZATION: Prefetch IP + fingerprint IN PARALLEL on page load
@@ -691,7 +695,9 @@ export default function TrafficFlowParser() {
 
   const respondentId = () => {
     if (urlParams.rid) return urlParams.rid;
-    const isAdClick = Boolean(urlParams.fbclid || urlParams.gclid || urlParams.ttclid || urlParams.utm_source);
+    // The server knows every registered ad source; the built-in click ids cover a failed lookup.
+    const isAdClick = adClickRef.current
+      || ["utm_source", "fbclid", "gclid", "ttclid", "qclid", "rdt_cid", "oppref"].some((key) => urlParams[key]);
     if (!isAdClick) return "";
     adRidRef.current = adRidRef.current || `ad-${generateTransId()}`;
     return adRidRef.current;

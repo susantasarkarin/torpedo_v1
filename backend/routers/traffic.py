@@ -38,6 +38,7 @@ from services.ad_tracking import (
     derive_traffic_source,
     extract_ad_tracking,
     get_platform_config,
+    is_ad_click,
     is_ad_platform,
 )
 from services import respondent_quality as sfw_quality
@@ -2741,6 +2742,7 @@ async def ad_pixel_landing(request: Request):
               so it can be retargeted. TAKESURVEY_PIXELS_ALL_TRAFFIC=false turns that off;
               TAKESURVEY_PIXELS_SKIP_COUNTRIES (e.g. "UK,GB") skips countries. Panel
               members are never added (they are ours already).
+      adClick an ad visit without a supplier rid is allowed: the page mints one.
     Fires nothing itself and writes nothing.
     """
     await _refresh_ad_sources()
@@ -2757,7 +2759,7 @@ async def ad_pixel_landing(request: Request):
             extra = get_platform_config(platform)
             if extra and all((p["platform"], p["pixel_id"]) != (extra["platform"], extra["pixel_id"]) for p in pixels):
                 pixels.append(extra)
-    return JSONResponse(content={"pixel": config, "pixels": pixels}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(content={"pixel": config, "pixels": pixels, "adClick": is_ad_click(qp)}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/adpixel")
@@ -5573,8 +5575,9 @@ async def vendor_takesurvey(
             # cc can be inferred later from geo IP on /api/store when omitted by vendor.
             # Ad clicks carry no per-person rid; the parser page mints one.
             qp = request.query_params
-            is_ad_click = any(qp.get(k) for k in ("fbclid", "gclid", "ttclid", "utm_source"))
-            if not vid or (not rid and not is_ad_click):
+            if not rid:
+                await _refresh_ad_sources()
+            if not vid or (not rid and not is_ad_click(qp)):
                 print("âŒ /takesurvey: Missing required params (vid, rid)")
                 return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=missing_params")
 

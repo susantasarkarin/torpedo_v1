@@ -97,6 +97,11 @@ def derive_traffic_source(params: Dict[str, Any]) -> str:
     return utm_source[:50] if utm_source else "direct"
 
 
+def is_ad_click(params: Dict[str, Any]) -> bool:
+    """A visit that needs no supplier rid: any utm_source, or a registered source's click id."""
+    return bool(params.get("utm_source")) or any(params.get(key) for key, _ in ad_sources.click_id_sources())
+
+
 def _clean(value: Any) -> str:
     return str(value or "").strip()[:_MAX_PARAM_LEN]
 
