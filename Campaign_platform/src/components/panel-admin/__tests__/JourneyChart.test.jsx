@@ -62,4 +62,27 @@ describe("JourneyChart", () => {
     render(<JourneyChart />)
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 502")
   })
+
+  const ads = { importedAt: "2026-12-11T06:00:00Z", channels: [
+    { name: "Quora", impressions: 10000, clicks: 300, spendInr: 600, dataTo: "2026-12-10" },
+    { name: "Reddit", impressions: 5000, clicks: 100, spendInr: 100, dataTo: "2026-12-04" },
+  ] }
+
+  it("shows ad platform results with the sign-ups they brought", async () => {
+    respond({ ...body, ads })
+    render(<JourneyChart />)
+    const table = await screen.findByTestId("ad-results")
+    expect(table.querySelector('[data-ad="Quora"]')).toHaveTextContent("Quora10,0003003.00%₹6003₹200")
+    expect(table.querySelector('[data-ad="All ad platforms"]')).toHaveTextContent("₹700")
+    // Ad clicks -> Landed is not called a drop for all platforms together.
+    expect(screen.getByTestId("journey-drop")).toHaveTextContent("Started signup → Signed up")
+    fireEvent.change(screen.getByLabelText("Platform"), { target: { value: "Reddit" } })
+    expect(screen.getByTestId("ad-results").querySelectorAll("tbody tr")).toHaveLength(1)
+  })
+
+  it("says when the numbers are the last good ones", async () => {
+    respond({ ...body, stale: true, asOf: "2026-12-11T05:00:00Z" })
+    render(<JourneyChart />)
+    expect(await screen.findByRole("status")).toHaveTextContent("The Panel is slow to answer right now")
+  })
 })

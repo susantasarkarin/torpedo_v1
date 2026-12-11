@@ -158,12 +158,20 @@ describe("PanelOverview", { timeout: 20000 }, () => {
     expect(screen.queryByText(/^Updated /)).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Country")).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Members")).not.toBeInTheDocument()
-    expect(authFetch.mock.calls[0][0]).toMatch(/\/member-funnel$/)
+    const overview = authFetch.mock.calls.map((c) => c[0]).filter((u) => u.includes("/member-funnel"))
+    expect(overview[0]).toMatch(/\/member-funnel$/) // no filters on the request
   })
 
   it("shows one error box when the fetch fails", async () => {
     authFetch.mockResolvedValue({ ok: false, status: 502, json: async () => ({}) })
     render(<MemoryRouter><PanelOverview /></MemoryRouter>)
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 502")
+  })
+
+  it("keeps the other sections and offers a retry when the overview fails", async () => {
+    authFetch.mockResolvedValue({ ok: false, status: 502, json: async () => ({}) })
+    render(<MemoryRouter><PanelOverview /></MemoryRouter>)
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument()
+    expect(screen.getByTestId("start-funnel")).toBeInTheDocument()
   })
 })

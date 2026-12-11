@@ -4,7 +4,9 @@ import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
 import { card, colors, control } from "./tokens"
 import { Segmented } from "./ui"
-import { ALL, COMPARE, seriesFor, stageRows, compareRows, topChannels, biggestDrop, hasAnyCount } from "./journeyMath"
+import { ALL, COMPARE, seriesFor, stageRows, compareRows, topChannels, biggestDrop, hasAnyCount, withAdClicks, adRows } from "./journeyMath"
+import AdResults from "./AdResults"
+import StaleNote from "./StaleNote"
 
 const TIME_FRAMES = [
   { key: 7, label: "7 days" },
@@ -25,7 +27,7 @@ const fmtPct = (v) => (v == null ? "—" : `${Math.round(v * 10) / 10}%`)
 export default function JourneyChart() {
   const [days, setDays] = useState(30)
   const [platform, setPlatform] = useState(ALL)
-  const [data, setData] = useState(null)
+  const [raw, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
@@ -44,19 +46,27 @@ export default function JourneyChart() {
     return () => { cancelled = true }
   }, [days])
 
+  const data = useMemo(() => withAdClicks(raw), [raw])
   const stages = useMemo(() => data?.stages || [], [data])
   const channels = useMemo(() => data?.channels || [], [data])
   // Fall back to all platforms if the chosen channel disappears after a refetch.
   const platformKey = platform === ALL || platform === COMPARE || channels.some((c) => c.name === platform) ? platform : ALL
   const compare = platformKey === COMPARE
-  const top = useMemo(() => topChannels(channels), [channels])
+  // Compare view: the platforms with the most people landed (not the most ad clicks).
+  const top = useMemo(() => {
+    const names = topChannels(raw?.channels).map((c) => c.name)
+    return names.map((name) => channels.find((c) => c.name === name)).filter(Boolean)
+  }, [raw, channels])
+  const ads = useMemo(() => adRows(raw).filter((r) => platformKey === ALL || platformKey === COMPARE || r.name === platformKey), [raw, platformKey])
   const counts = useMemo(() => seriesFor(data, platformKey), [data, platformKey])
   const rows = useMemo(
     () => (compare ? compareRows(stages, top) : stageRows(stages, counts)),
     [compare, stages, top, counts],
   )
   const hasData = stages.length > 0 && hasAnyCount(rows, compare ? top.map((_, j) => `ch${j}`) : ["count"])
-  const drop = compare ? null : biggestDrop(stages, counts)
+  // All platforms together: ad clicks cover paid visits only, landings cover everyone, so that step is not a drop.
+  const skip = platformKey === ALL && stages[0]?.key === "adClicks" ? 1 : 0
+  const drop = compare ? null : biggestDrop(stages.slice(skip), counts.slice(skip))
 
   return (
     <div style={card} data-testid="journey-chart">
@@ -64,7 +74,7 @@ export default function JourneyChart() {
         <div style={{ minWidth: 0, flex: "1 1 260px" }}>
           <h2 style={{ margin: "0 0 0.25rem", fontSize: "1rem", color: colors.text }}>Panel journey</h2>
           <p style={{ margin: 0, fontSize: "0.8rem", color: colors.muted }}>
-            People at each step. Landed and Started signup count unique visitors; later steps count members who joined in this time frame.
+            Ad clicks are what the ad platforms report. Landed and Started signup count unique visitors; later steps count members who joined in this time frame.
           </p>
         </div>
         <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
@@ -77,6 +87,7 @@ export default function JourneyChart() {
         </div>
       </div>
 
+      <StaleNote data={raw} />
       {error && (
         <div role="alert" style={{ color: colors.bad, fontSize: "0.875rem", border: "1px solid #f3c4c4", background: "#fff7f7", borderRadius: "8px", padding: "0.75rem 1rem" }}>
           {error}
@@ -112,6 +123,7 @@ export default function JourneyChart() {
           )}
         </div>
       )}
+      {raw?.ads && !error && <AdResults rows={ads} importedAt={raw.ads.importedAt} />}
     </div>
   )
 }
@@ -131,8 +143,8 @@ function JourneyTooltip({ active, payload, label, compare }) {
   return (
     <div style={box}>
       <div style={{ fontWeight: 600, marginBottom: "0.25rem" }}>{label}</div>
-      <div>{`${fmt(row.count)} people`}</div>
-      <div style={{ color: colors.muted }}>{`${fmtPct(row.prevPct)} of previous stage`}</div>
+      <div>{`${fmt(row.count)} ${label === "Ad clicks" ? "clicks" : "people"}`}</div>
+      {row.prevPct != null && <div style={{ color: colors.muted }}>{`${fmtPct(row.prevPct)} of previous stage`}</div>}
     </div>
   )
 }
