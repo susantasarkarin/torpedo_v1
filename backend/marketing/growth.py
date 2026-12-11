@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -853,6 +854,8 @@ def _run(runner, cmd: List[str], log: List[str], check: bool = True, **kw):
 
 # a failed deploy can be retried: merge and push are no-ops when already done
 DEPLOYABLE = ("committed", "deploy_failed")
+# one at a time: three parallel builds exhausted the Panel VM (2026-12-11), and deploys share the git clones
+_DEPLOY_LOCK = threading.Lock()
 
 
 def deploy(gd: Callable, proposal_id: str, user: str, *, runner=subprocess.run) -> Dict[str, Any]:
@@ -880,6 +883,7 @@ def deploy(gd: Callable, proposal_id: str, user: str, *, runner=subprocess.run) 
     log: List[str] = []
     git: List[str] = []
     merged = pushed = False
+    _DEPLOY_LOCK.acquire()
     try:
         root = _stdout(_run(runner, ["git", "-C", repo, "rev-parse", "--show-toplevel"], log)).strip() or repo
         git = ["git", "-C", root]
@@ -899,8 +903,11 @@ def deploy(gd: Callable, proposal_id: str, user: str, *, runner=subprocess.run) 
         result = {"status": "deploy_failed", "error": str(e)}
         update = {"status": "deploy_failed"}
     finally:
-        if git:
-            _run(runner, git + ["checkout", base], log, check=False)   # leave the clone on the base branch
+        try:
+            if git:
+                _run(runner, git + ["checkout", base], log, check=False)   # leave the clone on the base branch
+        finally:
+            _DEPLOY_LOCK.release()
     col.update_one({"_id": doc["_id"]}, {"$set": {**update, "deploy_log": "\n".join(log)[-DEPLOY_LOG_KEEP:],
                                                   "updated_at": utcnow()}})
     return result
