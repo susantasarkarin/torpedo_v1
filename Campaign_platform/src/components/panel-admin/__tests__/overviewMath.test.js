@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest"
-import { activeMembers, adRows, adTotals, countryRows, graphSteps, keptRows, sources, stageCount, ADS, EVERYONE } from "../overview/overviewMath"
+import { activeMembers, adRows, adTotals, countryRows, completedBridge, graphSteps, paidCount, sources, stageCount, ADS, EVERYONE } from "../overview/overviewMath"
 
 const journey = {
-  stages: [{ key: "landed" }, { key: "signup" }, { key: "verified" }],
+  stages: [{ key: "landed" }, { key: "signup" }, { key: "membership" }],
   total: { counts: [200, 5, 4] },
-  channels: [{ name: "Quora", counts: [120, 3, 2] }, { name: "Direct", counts: [80, 2, 2] }],
+  channels: [{ name: "Quora", counts: [120, 3, 2], paid: [118, 3, 2] }, { name: "Direct", counts: [80, 2, 2] }],
   ads: { channels: [
     { name: "Quora", impressions: 10000, clicks: 300, spendInr: 600 },
     { name: "Facebook", impressions: 500, clicks: 10, spendInr: 50 },
@@ -12,10 +12,8 @@ const journey = {
 }
 
 describe("overviewMath", () => {
-  it("reads a stage in total and per channel, 0 when missing", () => {
+  it("reads a stage in total, 0 when missing", () => {
     expect(stageCount(journey, "signup")).toBe(5)
-    expect(stageCount(journey, "signup", "Quora")).toBe(3)
-    expect(stageCount(journey, "signup", "Facebook")).toBe(0)
     expect(stageCount(null, "signup")).toBe(0)
   })
 
@@ -28,27 +26,43 @@ describe("overviewMath", () => {
     expect(adTotals([]).spendInr).toBeNull()
   })
 
-  it("marks only the weakest step, and ignores tiny or incomparable steps", () => {
-    const rows = keptRows([{ key: "a", count: 100 }, { key: "b", count: 300, fresh: true }, { key: "c", count: 30 }, { key: "d", count: 6 }, { key: "e", count: 0 }])
-    expect(rows.map((r) => r.note)).toEqual(["—", "—", "10%", "20%", "0%"])
-    expect(rows.filter((r) => r.strong).map((r) => r.key)).toEqual(["c"])
-    expect(keptRows([{ key: "a", count: 20 }, { key: "b", count: 20 }]).some((r) => r.strong)).toBe(false)
-  })
-
-  it("builds the graph: people, share and cost of each step for the chosen source", () => {
+  it("builds the graph: ad clicks without a share, then people, share and cost per step", () => {
     expect(sources(journey).map((s) => s.label)).toEqual(["All ad platforms", "Quora", "Facebook", "All sources (no cost)"])
     const pick = (source, view) => Object.fromEntries(graphSteps(journey, source, view).map((s) => [s.key, s]))
     const ads = pick(ADS, "step")
-    expect(ads.adClicks).toMatchObject({ count: 310, share: 100 })
+    expect(ads.adClicks).toMatchObject({ count: 310, share: null, lowSample: false })
     expect(ads.adClicks.cost).toBeCloseTo(650 / 310)
-    expect(ads.signup).toMatchObject({ count: 3, cost: 650 / 3 })
-    expect(ads.verified.share).toBeCloseTo(66.7, 1)
-    expect(ads.completed).toMatchObject({ count: 0, cost: null })
-    expect(pick(ADS, "start").verified.share).toBeCloseTo((2 / 310) * 100)
+    expect(ads.landed).toMatchObject({ count: 118, share: 100, worst: false })
+    expect(ads.signup).toMatchObject({ count: 3, cost: 650 / 3, lowSample: true })
+    expect(ads.completed).toMatchObject({ count: 0, cost: null, lowSample: false })
+    expect(pick(ADS, "start").membership.share).toBeCloseTo((2 / 118) * 100)
     expect(pick("Quora", "step").signup.cost).toBe(200)
     const all = pick(EVERYONE, "step")
     expect(all.adClicks).toBeUndefined()
     expect(all.signup).toMatchObject({ count: 5, cost: null })
+  })
+
+  it("marks the biggest drop only against the step before, never from a low sample", () => {
+    const counts = [1000, 300, 200, 100, 80, 70, 4, 0]
+    const keys = ["landed", "formStarted", "signup", "membership", "quickDone", "clicked", "completed", "repeat"]
+    const j = { stages: keys.map((key) => ({ key })), total: { counts }, channels: [], ads: { channels: [] } }
+    const worst = (view) => graphSteps(j, EVERYONE, view).filter((s) => s.worst).map((s) => s.key)
+    expect(worst("step")).toEqual(["completed"])
+    expect(worst("start")).toEqual([])
+    expect(graphSteps(j, EVERYONE, "step").at(-1)).toMatchObject({ key: "repeat", share: 0, lowBase: true })
+  })
+
+  it("counts everyone of a platform when the Panel does not tell paid visits apart", () => {
+    expect(paidCount(journey, "landed", "Quora")).toBe(118)
+    expect(paidCount({ ...journey, channels: [{ name: "Quora", counts: [120, 3, 2] }] }, "landed", "Quora")).toBe(120)
+    expect(paidCount(journey, "landed", "Facebook")).toBe(0)
+  })
+
+  it("ties the graph to the completed card, and says nothing when the numbers do not nest", () => {
+    const j = { stages: [{ key: "completed" }], total: { counts: [10] }, channels: [{ name: "Quora", counts: [5], paid: [4] }], ads: { channels: [{ name: "Quora" }] } }
+    expect(completedBridge(j, { members: 23 })).toBe("Of the 23 members who completed a survey, 13 joined earlier and 10 joined in this period, 4 of them from ads.")
+    expect(completedBridge(j, { members: 9 })).toBeNull()
+    expect(completedBridge(j, undefined)).toBeNull()
   })
 
   it("picks the active count of the time frame and stays empty when the Panel has none", () => {

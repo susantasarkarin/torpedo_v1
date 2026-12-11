@@ -1,7 +1,7 @@
 import { tableQuiet, thQuiet, td, colors } from "../tokens"
 import { Section, Note } from "./parts"
 import { fmt, inr, day } from "./report"
-import { adRows, adTotals, stageCount } from "./overviewMath"
+import { adRows, adTotals, stageCount, VERIFIED } from "./overviewMath"
 
 const right = { ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }
 const HEADS = ["Clicks", "Spend", "Sign-ups", "Per sign-up", "Verified", "Per verified"]
@@ -33,14 +33,14 @@ export default function AdResults({ journey }) {
                       {ads.length > 1 && <AdLine r={total} bold />}
                       <tr data-ad="other">
                         <td style={{ ...td, color: colors.muted, borderBottom: "none" }}>Other sources</td>
-                        {[null, null, signedUp - total.signups, null, stageCount(j, "verified") - total.verified, null].map((n, i) => (
+                        {[null, null, signedUp - total.signups, null, stageCount(j, VERIFIED) - total.verified, null].map((n, i) => (
                           <td key={HEADS[i]} style={{ ...right, color: colors.muted, borderBottom: "none" }}>{n == null ? "" : fmt(n)}</td>
                         ))}
                       </tr>
                     </tbody>
                   </table>
                 </div>
-                <Note>{`Clicks and spend come from the ad platforms${j.ads.importedAt ? `, loaded ${day(j.ads.importedAt)}` : ""}. Sign-ups include unpaid visits from the same platform. Verified means the email is confirmed.`}</Note>
+                <Note>{`Clicks and spend come from the ad platforms${j.ads.importedAt ? `, loaded ${day(j.ads.importedAt)}` : ""}. Sign-ups count only people who came from an ad; everyone else is in Other sources. Verified means email and membership are confirmed.`}</Note>
               </>
             )}
           </div>

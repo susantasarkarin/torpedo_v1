@@ -1,36 +1,33 @@
 // Pure helpers for Panel > Overview (pages/panel-admin/PanelOverview.jsx).
 
-// A step is only called the weakest when at least this many people reached the one before it.
-export const MIN_BASE = 10
+// Below this many people a percentage or a cost says little: it is shown as low sample,
+// and a drop from fewer people is never called the biggest one.
+export const MIN_SAMPLE = 10
 
-// Count of one journey stage (response of /api/panel-admin/journey), in total or for one channel.
-export function stageCount(journey, key, channel) {
+// People who reached one journey stage (response of /api/panel-admin/journey), from every source.
+export function stageCount(journey, key) {
   const at = (journey?.stages || []).findIndex((s) => s.key === key)
-  const counts = channel === undefined ? journey?.total?.counts : (journey?.channels || []).find((c) => c.name === channel)?.counts
-  return at < 0 ? 0 : counts?.[at] || 0
+  return at < 0 ? 0 : journey?.total?.counts?.[at] || 0
 }
 
-// Funnel rows with the share kept from the step before; the weakest step is marked strong.
-// steps: { key, label, count, fresh } - fresh: not comparable with the step before it, so no share.
-export function keptRows(steps) {
-  const kept = steps.map((s, i) => {
-    const prev = i ? steps[i - 1].count : 0
-    return !i || s.fresh || !prev || s.count > prev ? null : s.count / prev
-  })
-  let weakest = -1
-  kept.forEach((k, i) => {
-    if (k != null && k < 1 && steps[i - 1].count >= MIN_BASE && (weakest < 0 || k < kept[weakest])) weakest = i
-  })
-  return steps.map((s, i) => ({ ...s, note: kept[i] == null ? "—" : `${Math.round(kept[i] * 100)}%`, strong: i === weakest }))
+// The same for one ad platform, counting only people who came from an ad.
+// A Panel that does not tell paid visits apart yet sends no `paid`: use all of the channel.
+export function paidCount(journey, key, channel) {
+  const at = (journey?.stages || []).findIndex((s) => s.key === key)
+  const row = (journey?.channels || []).find((c) => c.name === channel)
+  return at < 0 ? 0 : (row?.paid || row?.counts)?.[at] || 0
 }
 
 const per = (spend, n) => (spend != null && n > 0 ? spend / n : null)
 
+// "Verified member": email and membership confirmed. One link does both for new members.
+export const VERIFIED = "membership"
+
 // One row per ad platform: what it reports, plus the sign-ups and verified members of that channel.
 export function adRows(journey) {
   return (journey?.ads?.channels || []).map((a) => {
-    const signups = stageCount(journey, "signup", a.name)
-    const verified = stageCount(journey, "verified", a.name)
+    const signups = paidCount(journey, "signup", a.name)
+    const verified = paidCount(journey, VERIFIED, a.name)
     return {
       ...a, signups, verified,
       ctr: a.impressions > 0 ? (a.clicks / a.impressions) * 100 : null,
@@ -57,7 +54,7 @@ export const ADS = "__ads__"
 export const EVERYONE = "__all__"
 const GRAPH_STEPS = [
   ["landed", "Landed on the Panel"], ["formStarted", "Started signup"], ["signup", "Signed up"],
-  ["verified", "Email verified"], ["membership", "Membership confirmed"], ["quickDone", "Quick start done"],
+  [VERIFIED, "Verified member"], ["quickDone", "Quick start done"],
   ["clicked", "Clicked a survey"], ["completed", "Completed a survey"], ["repeat", "2+ completes"],
 ]
 
@@ -68,20 +65,34 @@ export function sources(journey) {
 }
 
 // Steps of the graph: count, cost per person and the share to draw.
-// view "step": share of the step before; "start": share of the first step.
+// view "step": share of the step before; "start": share of the people who landed.
+// Ad clicks are the platform's own count, of clicks and not people, so no share is worked out from them.
+// worst: the biggest drop; only in the "step" view, where the bars show that drop.
 export function graphSteps(journey, source, view) {
   const ads = (journey?.ads?.channels || []).filter((a) => source === ADS || a.name === source)
   const paid = source !== EVERYONE
   const spend = paid && ads.length && ads.every((a) => a.spendInr != null) ? ads.reduce((n, a) => n + a.spendInr, 0) : null
-  const count = (key) => (paid ? ads.reduce((n, a) => n + stageCount(journey, key, a.name), 0) : stageCount(journey, key))
-  const steps = [
-    ...(paid ? [{ key: "adClicks", label: "Ad clicks", count: ads.reduce((n, a) => n + (a.clicks || 0), 0) }] : []),
-    ...GRAPH_STEPS.map(([key, label]) => ({ key, label, count: count(key) })),
-  ]
-  return keptRows(steps).map((s, i) => {
-    const base = !i ? s.count : view === "start" ? steps[0].count : steps[i - 1].count
-    return { key: s.key, label: s.label, count: s.count, strong: s.strong, cost: per(spend, s.count), share: base > 0 ? (s.count / base) * 100 : null }
+  const count = (key) => (paid ? ads.reduce((n, a) => n + paidCount(journey, key, a.name), 0) : stageCount(journey, key))
+  const people = GRAPH_STEPS.map(([key, label]) => ({ key, label, count: count(key) }))
+  const steps = people.map((s, i) => {
+    const base = !i ? s.count : view === "start" ? people[0].count : people[i - 1].count
+    return { ...s, share: base > 0 ? (s.count / base) * 100 : null, lowBase: base < MIN_SAMPLE, worst: false }
   })
+  if (view === "step") {
+    const drops = steps.filter((s) => !s.lowBase && s.share != null && s.share < 100)
+    if (drops.length) drops.reduce((w, s) => (s.share < w.share ? s : w)).worst = true
+  }
+  const clicks = { key: "adClicks", label: "Ad clicks", count: ads.reduce((n, a) => n + (a.clicks || 0), 0), share: null, lowBase: false, worst: false }
+  return (paid ? [clicks, ...steps] : steps).map((s) => ({ ...s, cost: per(spend, s.count), lowSample: s.count > 0 && s.count < MIN_SAMPLE }))
+}
+
+// Ties the graph to the "Completed a survey" card: who the card's members are.
+export function completedBridge(journey, completed) {
+  const all = completed?.members
+  const joined = stageCount(journey, "completed")
+  if (!all || joined > all) return null
+  const ads = (journey?.ads?.channels || []).reduce((n, a) => n + paidCount(journey, "completed", a.name), 0)
+  return `Of the ${all} members who completed a survey, ${all - joined} joined earlier and ${joined} joined in this period, ${ads} of them from ads.`
 }
 
 // Members active in the time frame: { count, pct } (count undefined when the Panel does not report it).
