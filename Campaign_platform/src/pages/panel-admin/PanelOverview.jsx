@@ -50,11 +50,11 @@ export default function PanelOverview() {
         <StatTile label="Total members" value={fmt(everyone.data?.total)} onClick={() => navigate("/admin/panel-admin/members")} />
         <div style={dim(journey)}><StatTile label="New members" value={journey.data ? fmt(stageCount(journey.data, "signup")) : "—"} /></div>
         <div style={dim(everyone)}><StatTile label="Active members" value={fmt(active.count)} sub={active.pct == null ? null : `${active.pct}% of all members`} /></div>
-        <div style={dim(starts)}><StatTile label="Completed a survey" value={fmt(done?.members)} color={colors.good} sub={done ? `${fmt(done.surveys)} surveys completed` : null} /></div>
+        <div style={dim(starts)}><StatTile label="Completed a survey" value={fmt(done?.members)} color={colors.good} sub={done ? `all members, ${fmt(done.surveys)} surveys` : null} /></div>
         <div style={dim(journey)}><StatTile label="Cost per sign-up" value={inr(ads.perSignup)} sub={ads.spendInr == null ? null : `${inr(ads.spendInr)} spent on ads`} /></div>
       </TileRow>
 
-      <JourneyGraph journey={journey} days={days} />
+      <JourneyGraph journey={journey} starts={starts} days={days} />
       <div style={row}>
         <div style={{ ...stretch, flex: "2 1 min(100%, 640px)" }}><AdResults journey={journey} /></div>
         <div style={{ ...stretch, flex: "1 1 min(100%, 340px)" }}><Countries everyone={everyone} joined={joined} days={days} /></div>

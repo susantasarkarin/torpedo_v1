@@ -10,7 +10,7 @@ const KEYS = ["landed", "formStarted", "signup", "verified", "membership", "quic
 const journey = {
   stages: KEYS.map((key) => ({ key, label: key })),
   total: { counts: [3973, 585, 238, 143, 143, 115, 108, 10, 3] },
-  channels: [{ name: "Quora", counts: [964, 170, 124, 72, 72, 58, 53, 4, 2] }, { name: "Direct", counts: [900, 90, 114, 71, 71, 57, 55, 6, 1] }],
+  channels: [{ name: "Quora", counts: [964, 170, 124, 72, 72, 58, 53, 4, 2], paid: [962, 170, 124, 72, 72, 58, 53, 4, 2] }, { name: "Direct", counts: [900, 90, 114, 71, 71, 57, 55, 6, 1], paid: [0, 0, 0, 0, 0, 0, 0, 0, 0] }],
   ads: { importedAt: "2026-12-11T06:00:00Z", channels: [
     { name: "Quora", impressions: 207099, clicks: 2025, spendInr: 20464, dataTo: "2026-12-11" },
     { name: "Facebook", impressions: 11073, clicks: 143, spendInr: 365, dataTo: "2026-11-22" },
@@ -54,21 +54,29 @@ describe("PanelOverview", { timeout: 20000 }, () => {
     await open()
     expect([...document.querySelectorAll("[data-section]")].map((s) => s.getAttribute("data-section"))).toEqual(["journey", "ads", "countries", "outcomes", "rewards"])
     for (const label of ["Total members", "New members", "Active members", "Completed a survey", "Cost per sign-up"]) expect(screen.getAllByText(label).length).toBeGreaterThan(0)
-    expect(screen.getByText("41 surveys completed")).toBeInTheDocument()
+    expect(screen.getByText("all members, 41 surveys")).toBeInTheDocument()
   })
 
   it("shows percentage, people and cost under every step, matching the ad table", async () => {
     await open()
     const at = (kind, key) => section("journey").querySelector(`[data-${kind}="${key}"]`).textContent
-    expect(section("journey").querySelectorAll("[data-count]")).toHaveLength(10)
-    expect([at("share", "adClicks"), at("count", "adClicks"), at("cost", "adClicks")]).toEqual(["100%", "2,168", "₹9.6"])
-    expect([at("share", "verified"), at("count", "verified"), at("cost", "verified")]).toEqual(["58%", "72", "₹289"])
+    expect(section("journey").querySelectorAll("[data-count]")).toHaveLength(9)
+    expect([at("share", "adClicks"), at("count", "adClicks"), at("cost", "adClicks")]).toEqual(["counted by the platform", "2,168", "₹9.6"])
+    expect([at("share", "landed"), at("count", "landed")]).toEqual(["100%", "962"])
+    expect([at("share", "membership"), at("count", "membership"), at("cost", "membership")]).toEqual(["58%", "72", "₹289"])
     expect(screen.getByTestId("ad-results").querySelector('[data-ad="All ad platforms"]')).toHaveTextContent("₹289")
-    fireEvent.click(screen.getByRole("button", { name: "% of first step" }))
-    expect(at("share", "verified")).toBe("3.3%")
+    fireEvent.click(screen.getByRole("button", { name: "% of landed" }))
+    expect(at("share", "membership")).toBe("7.5%")
     fireEvent.change(screen.getByLabelText("Source"), { target: { value: "__all__" } })
     expect(at("count", "signup")).toBe("238")
     expect(section("journey").querySelector("[data-cost]")).toBeNull()
+  })
+
+  it("marks low samples and explains the completed card", async () => {
+    await open()
+    expect(section("journey").querySelector('[data-cost="completed"]')).toHaveTextContent("₹5,207low sample")
+    expect(section("journey").querySelector('[data-cost="membership"]')).not.toHaveTextContent("low sample")
+    expect(section("journey")).toHaveTextContent("Of the 23 members who completed a survey, 13 joined earlier and 10 joined in this period, 4 of them from ads.")
   })
 
   it("counts panelists per country, new and in all, adding up to the totals", async () => {
@@ -88,7 +96,7 @@ describe("PanelOverview", { timeout: 20000 }, () => {
   it("applies one time frame to every report", async () => {
     await open()
     fireEvent.click(screen.getByRole("button", { name: "7 days" }))
-    await screen.findByText("24 surveys completed")
+    await screen.findByText("all members, 24 surveys")
     const asked = authFetch.mock.calls.map((c) => c[0]).filter((u) => u.includes("days=7"))
     expect(["journey", "start-funnel", "member-funnel"].every((r) => asked.some((u) => u.includes(r)))).toBe(true)
     expect(row("outcomes", "leftBeforeQuestionPage")).toHaveTextContent("54")
