@@ -1565,15 +1565,21 @@ _LANDING_INDEXED = False
 
 
 @router.get("/start-funnel")
-def get_start_funnel(request: Request, days: int = 7, country: str = ""):
-    """Drop-off per screen for Panel members' "Start survey" clicks (services/start_funnel.py):
-    Panel start clicks and before-survey profile questions, Torpedo's question page,
-    survey entry and result, joined on the respondent ID."""
+def get_start_funnel(request: Request, days: int = 7):
+    """Survey engagement of Panel members (services/start_funnel.py): click, question
+    page, survey and outcome, joined on the respondent ID. days=0 is all time."""
     verify_admin_session(request)
+    days = max(0, min(int(days or 0), 3650))
+    return _overview_cached(("starts", days), lambda: _build_start_funnel(days))
+
+
+def _build_start_funnel(days: int) -> Dict[str, Any]:
+    from datetime import timedelta as _td
     from services import start_funnel
-    days = max(1, min(int(days or 7), 90))
+    since = datetime.utcnow() - _td(days=days) if days else None
     try:
-        panel = _sfw_get("/survey-starts", {"days": days, "country": str(country or "")[:2]})
+        # The Panel keeps at most 90 days of clicks in this list; they start on 29 Nov 2026 anyway.
+        panel = _sfw_get("/survey-starts", {"days": min(days or 90, 90)})
     except Exception as e:
         logger.error(f"start funnel: panel starts error: {e}")
         raise HTTPException(status_code=502, detail=f"Could not load start clicks from the panel: {e}")
@@ -1588,15 +1594,16 @@ def get_start_funnel(request: Request, days: int = 7, country: str = ""):
             _LANDING_INDEXED = True
         except Exception as e:
             logger.warning(f"landing_views index: {e}")
-    landed, statuses = set(), {}
+    landed = set()
     for i in range(0, len(rids), 2000):
-        chunk = rids[i:i + 2000]
-        for row in traffic_collection.database["landing_views"].find({"rid": {"$in": chunk}}, {"rid": 1}):
+        for row in traffic_collection.database["landing_views"].find({"rid": {"$in": rids[i:i + 2000]}}, {"rid": 1}):
             landed.add(row["rid"])
-        for row in traffic_collection.find({"respondentId": {"$in": chunk}, "panelId": {"$type": "string"}},
-                                           {"respondentId": 1, "status": 1}):
-            statuses.setdefault(row["respondentId"], []).append(row.get("status"))
-    return {"days": days, "country": country, **start_funnel.compute(starts, landed, statuses)}
+    query: Dict[str, Any] = {"panelId": {"$type": "string", "$ne": ""}}
+    if since:
+        query["createdAt"] = {"$gte": since}
+    attempts = [r for r in traffic_collection.find(query, {"_id": 0, "respondentId": 1, "panelId": 1, "status": 1})
+                if r.get("respondentId")]
+    return {"days": days, **start_funnel.compute(attempts, starts, landed, since)}
 
 
 @router.get("/profiling/quality")
