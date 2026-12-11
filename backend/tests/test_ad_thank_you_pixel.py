@@ -444,3 +444,29 @@ def test_non_ad_complete_has_no_next_page(env):
     rid = _add_record(url_params, traffic_source="meta")
     _complete(client, rid)
     assert "next" not in client.get("/api/adpixel", params={"rid": rid}).json()
+
+
+def test_takesurvey_accepts_any_registered_click_id_without_rid(env, monkeypatch):
+    """2026-12-11: ChatGPT (oppref), Quora and Reddit clicks without utm_source got missing_params."""
+    client, _, _ = env
+    ad_sources = traffic.ad_sources
+
+    async def no_refresh():
+        return None
+    monkeypatch.setattr(traffic, "_refresh_ad_sources", no_refresh)
+    ad_sources.set_overrides_for_tests({"newads": {"key": "newads", "clickIdParams": ["nacid"]}})
+    base = {"api": "false", "route": "1", "vid": "6499"}
+
+    def rejected(**extra):
+        resp = client.get("/takesurvey", params={**base, **extra}, follow_redirects=False)
+        return "missing_params" in resp.headers.get("location", "")
+    try:
+        for key in ("utm_source", "fbclid", "gclid", "ttclid", "qclid", "rdt_cid", "oppref", "nacid"):
+            assert not rejected(**{key: "x"}), key
+            assert client.get("/api/adpixel/landing", params={**base, key: "x"}).json()["adClick"] is True
+        assert rejected() and rejected(foo="x") and rejected(oppref="")
+        assert not rejected(rid="r1")
+        assert client.get("/takesurvey", params={"oppref": "x"}, follow_redirects=False).headers["location"].endswith("missing_params")
+        assert client.get("/api/adpixel/landing", params={**base, "rid": "r1"}).json()["adClick"] is False
+    finally:
+        ad_sources.set_overrides_for_tests({})
