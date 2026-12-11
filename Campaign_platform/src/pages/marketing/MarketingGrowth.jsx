@@ -123,7 +123,7 @@ function Proposal({ p, onChange }) {
 
 export default function MarketingGrowth() {
   const [data, setData] = useState({ proposals: [], runs: [] })
-  const [status, setStatus] = useState("proposed")
+  const [status, setStatus] = useState("action")
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
 
@@ -181,6 +181,7 @@ export default function MarketingGrowth() {
         </div>
         <div className="mk-actions">
           <select value={status} onChange={(e) => setStatus(e.target.value)} className="form-input" style={{ width: "auto" }}>
+            <option value="action">Needs your action</option>
             <option value="proposed">Waiting for approval</option>
             <option value="approved">Approved</option>
             <option value="drafting">AI writing the edit</option>

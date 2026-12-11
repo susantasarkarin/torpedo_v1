@@ -32,7 +32,9 @@ async def proposals(site: str = "", status: str = "proposed", user: str = Depend
     q: Dict[str, Any] = {}
     if site:
         q["site"] = site
-    if status and status != "all":
+    if status == "action":      # everything waiting on the owner, plus work in progress so its status stays in view
+        q["status"] = {"$in": ["proposed", "drafting", "drafted", "committed", "deploying", "deploy_failed"]}
+    elif status and status != "all":
         q["status"] = status
     rows = list(_gd(schema.DB)["growth_proposals"].find(q).sort("created_at", -1).limit(200))
     runs = list(_gd(schema.DB)["growth_runs"].find({}, {"site": 1, "at": 1, "sources": 1, "totals": 1, "claude": 1,
