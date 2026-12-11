@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react"
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, LabelList, CartesianGrid } from "recharts"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
 import { card, colors, control } from "./tokens"
 import { Segmented } from "./ui"
-import { ALL, COMPARE, seriesFor, stageRows, compareRows, topChannels, biggestDrop, hasAnyCount, withAdClicks, adRows } from "./journeyMath"
+import { ALL, COMPARE, seriesFor, pctOfPrevious, topChannels, biggestDrop, withAdClicks, adRows } from "./journeyMath"
 import AdResults from "./AdResults"
+import FunnelBars from "./FunnelBars"
+import JourneyCompare from "./JourneyCompare"
 import StaleNote from "./StaleNote"
 
 const TIME_FRAMES = [
@@ -14,10 +15,10 @@ const TIME_FRAMES = [
   { key: 90, label: "90 days" },
   { key: 0, label: "All time" },
 ]
-// Brand orange first; the rest are distinct for the compare view.
-const PALETTE = ["#e8910a", "#1a1a1a", "#2563eb", "#15803d", "#9333ea", "#dc2626"]
-const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-IN") : n ?? "—")
-const fmtPct = (v) => (v == null ? "—" : `${Math.round(v * 10) / 10}%`)
+// Steps that open a new part of the journey: visiting, joining, taking surveys.
+const GROUP_STARTS = new Set(["signup", "clicked"])
+// Above 100% the two steps count different things (e.g. unpaid visits), so there is no share to show.
+const fmtPct = (v) => (v == null || v > 100 ? "—" : `${Math.round(v)}%`)
 
 /**
  * Panel journey: people at each stage of the member journey, in total or per
@@ -59,22 +60,27 @@ export default function JourneyChart() {
   }, [raw, channels])
   const ads = useMemo(() => adRows(raw).filter((r) => platformKey === ALL || platformKey === COMPARE || r.name === platformKey), [raw, platformKey])
   const counts = useMemo(() => seriesFor(data, platformKey), [data, platformKey])
-  const rows = useMemo(
-    () => (compare ? compareRows(stages, top) : stageRows(stages, counts)),
-    [compare, stages, top, counts],
-  )
-  const hasData = stages.length > 0 && hasAnyCount(rows, compare ? top.map((_, j) => `ch${j}`) : ["count"])
+  const hasData = stages.length > 0 && (compare ? top.some((c) => c.counts.some((n) => n > 0)) : counts.some((n) => n > 0))
   // All platforms together: ad clicks cover paid visits only, landings cover everyone, so that step is not a drop.
   const skip = platformKey === ALL && stages[0]?.key === "adClicks" ? 1 : 0
   const drop = compare ? null : biggestDrop(stages.slice(skip), counts.slice(skip))
+  const rows = stages.map((s, i) => ({
+    key: s.key,
+    label: s.label,
+    count: counts[i] || 0,
+    note: i <= skip ? "—" : fmtPct(pctOfPrevious(counts, i)),
+    strong: drop?.to === s.label,
+    gap: GROUP_STARTS.has(s.key),
+  }))
+  const showAds = Boolean(raw?.ads) && !error
 
   return (
     <div style={card} data-testid="journey-chart">
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem 1rem", marginBottom: "0.9rem" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem 1rem", marginBottom: "1.5rem" }}>
         <div style={{ minWidth: 0, flex: "1 1 260px" }}>
           <h2 style={{ margin: "0 0 0.25rem", fontSize: "1rem", color: colors.text }}>Panel journey</h2>
           <p style={{ margin: 0, fontSize: "0.8rem", color: colors.muted }}>
-            Ad clicks are what the ad platforms report. Landed and Started signup count unique visitors; later steps count members who joined in this time frame.
+            From the first click to a completed survey. Landed and Started signup count visitors; steps from Signed up on count members who joined in this time frame.
           </p>
         </div>
         <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
@@ -96,55 +102,22 @@ export default function JourneyChart() {
       {!data && loading && !error && <p style={{ margin: 0, color: colors.muted, fontSize: "0.875rem" }}>Loading the journey…</p>}
       {data && !error && !hasData && <p style={{ margin: 0, color: colors.muted, fontSize: "0.875rem" }}>No data for this time frame</p>}
 
-      {data && !error && hasData && (
-        <div style={{ opacity: loading ? 0.6 : 1, transition: "opacity 0.15s" }}>
-          <div style={{ width: "100%", height: 340 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={rows} margin={{ top: 24, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke={colors.border} />
-                <XAxis dataKey="label" interval={0} angle={-25} textAnchor="end" height={70} tick={{ fontSize: 11, fill: colors.muted }} />
-                <YAxis allowDecimals={false} width={48} tick={{ fontSize: 11, fill: colors.muted }} />
-                <Tooltip content={<JourneyTooltip compare={compare} />} cursor={{ fill: "#faf9f7" }} />
-                {compare && <Legend verticalAlign="top" />}
-                {compare
-                  ? top.map((c, j) => <Bar key={c.name} dataKey={`ch${j}`} name={c.name} fill={PALETTE[j % PALETTE.length]} />)
-                  : (
-                    <Bar dataKey="count" name="People" fill={PALETTE[0]}>
-                      <LabelList position="top" formatter={fmt} style={{ fontSize: 12, fill: colors.text }} />
-                    </Bar>
-                  )}
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-          {drop && (
-            <p data-testid="journey-drop" style={{ margin: "0.75rem 0 0", fontSize: "0.875rem", color: colors.text }}>
-              {`Biggest drop: ${drop.from} → ${drop.to} (${drop.pct}% kept)`}
-            </p>
+      {data && !error && (hasData || showAds) && (
+        <div style={{ display: "grid", gridTemplateColumns: compare ? "minmax(0, 1fr)" : "repeat(auto-fit, minmax(min(100%, 440px), 1fr))", gap: "2rem 3.5rem", alignItems: "start", opacity: loading ? 0.6 : 1, transition: "opacity 0.15s" }}>
+          {hasData && compare && <JourneyCompare stages={stages} channels={top} />}
+          {hasData && !compare && (
+            <div>
+              <FunnelBars rows={rows} label="Panel journey" valueHead="Count" noteHead="Kept from step before" rowAttr="data-stage" />
+              {drop && (
+                <p data-testid="journey-drop" style={{ margin: "1rem 0 0", fontSize: "0.85rem", color: colors.muted }}>
+                  Biggest drop: <strong style={{ color: colors.text, fontWeight: 600 }}>{`${drop.from} → ${drop.to}`}</strong>{` (${drop.pct}% kept)`}
+                </p>
+              )}
+            </div>
           )}
+          {showAds && <AdResults rows={ads} importedAt={raw.ads.importedAt} />}
         </div>
       )}
-      {raw?.ads && !error && <AdResults rows={ads} importedAt={raw.ads.importedAt} />}
-    </div>
-  )
-}
-
-function JourneyTooltip({ active, payload, label, compare }) {
-  if (!active || !payload || !payload.length) return null
-  const box = { background: "#fff", border: `1px solid ${colors.border}`, borderRadius: "8px", padding: "0.5rem 0.7rem", fontSize: "0.8rem", color: colors.text, boxShadow: "0 4px 12px rgba(0,0,0,0.08)" }
-  if (compare) {
-    return (
-      <div style={box}>
-        <div style={{ fontWeight: 600, marginBottom: "0.25rem" }}>{label}</div>
-        {payload.map((p) => <div key={p.dataKey} style={{ color: p.color }}>{`${p.name}: ${fmt(p.value)}`}</div>)}
-      </div>
-    )
-  }
-  const row = payload[0].payload
-  return (
-    <div style={box}>
-      <div style={{ fontWeight: 600, marginBottom: "0.25rem" }}>{label}</div>
-      <div>{`${fmt(row.count)} ${label === "Ad clicks" ? "clicks" : "people"}`}</div>
-      {row.prevPct != null && <div style={{ color: colors.muted }}>{`${fmtPct(row.prevPct)} of previous stage`}</div>}
     </div>
   )
 }

@@ -36,25 +36,6 @@ export function topChannels(channels, n = TOP_N) {
   return [...(channels || [])].sort((a, b) => (b.counts?.[0] || 0) - (a.counts?.[0] || 0)).slice(0, n)
 }
 
-// One row per stage for the single-series bar chart.
-export function stageRows(stages, counts) {
-  return stages.map((s, i) => ({ label: s.label, count: counts[i] || 0, prevPct: pctOfPrevious(counts, i) }))
-}
-
-// One row per stage for the compare chart; platform j is stored under key ch<j>.
-export function compareRows(stages, channels) {
-  return stages.map((s, i) => {
-    const row = { label: s.label }
-    channels.forEach((c, j) => { row[`ch${j}`] = c.counts?.[i] || 0 })
-    return row
-  })
-}
-
-// True when any of the given keys holds a positive number in any row.
-export function hasAnyCount(rows, keys) {
-  return rows.some((r) => keys.some((k) => r[k] > 0))
-}
-
 // --- Ad platform results (response `ads`) ---
 
 export const AD_STAGE = { key: "adClicks", label: "Ad clicks" }

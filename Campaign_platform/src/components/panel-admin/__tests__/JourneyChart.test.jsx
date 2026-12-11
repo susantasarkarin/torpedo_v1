@@ -4,8 +4,6 @@ import { authFetch } from "../../../utils/api"
 import JourneyChart from "../JourneyChart"
 
 vi.mock("../../../utils/api", () => ({ authFetch: vi.fn() }))
-// recharts' ResponsiveContainer observes its box; jsdom has no ResizeObserver.
-globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
 
 const body = {
   days: 30,
@@ -49,6 +47,18 @@ describe("JourneyChart", () => {
     await screen.findByTestId("journey-drop")
     fireEvent.change(screen.getByLabelText("Platform"), { target: { value: "__compare__" } })
     expect(screen.queryByTestId("journey-drop")).not.toBeInTheDocument()
+    const table = screen.getByTestId("journey-compare")
+    expect([...table.querySelectorAll("thead th")].map((h) => h.textContent)).toEqual(["Step", "Quora", "Reddit"])
+    expect(table.querySelector('[data-stage="landed"]')).toHaveTextContent("Landed on the Panel12080")
+  })
+
+  it("draws every step with its count and the share kept, on one scale", async () => {
+    respond(body)
+    const { container } = render(<JourneyChart />)
+    await screen.findByTestId("journey-drop")
+    expect(container.querySelector('[data-stage="landed"]')).toHaveTextContent("Landed on the Panel200—")
+    expect(container.querySelector('[data-stage="formStarted"]')).toHaveTextContent("Started signup10050%")
+    expect([...container.querySelectorAll("[data-bar]")].map((b) => b.style.width)).toEqual(["100%", "50%", "2.5%"])
   })
 
   it("shows the empty state when nothing landed in the time frame", async () => {
@@ -72,12 +82,15 @@ describe("JourneyChart", () => {
     respond({ ...body, ads })
     render(<JourneyChart />)
     const table = await screen.findByTestId("ad-results")
-    expect(table.querySelector('[data-ad="Quora"]')).toHaveTextContent("Quora10,0003003.00%₹6003₹200")
+    expect(table.querySelector('[data-ad="Quora"]')).toHaveTextContent("Quora10,000 impressions · 3.00% clicked · last ad 10 Dec300₹6003₹200")
     expect(table.querySelector('[data-ad="All ad platforms"]')).toHaveTextContent("₹700")
     // Ad clicks -> Landed is not called a drop for all platforms together.
     expect(screen.getByTestId("journey-drop")).toHaveTextContent("Started signup → Signed up")
     fireEvent.change(screen.getByLabelText("Platform"), { target: { value: "Reddit" } })
-    expect(screen.getByTestId("ad-results").querySelectorAll("tbody tr")).toHaveLength(1)
+    const one = screen.getByTestId("ad-results")
+    expect(one.querySelectorAll("[data-ad]")).toHaveLength(1)
+    expect(one).toHaveTextContent("Cost per sign-up₹50")
+    expect(one).toHaveTextContent("Last ad day4 Dec")
   })
 
   it("says when the numbers are the last good ones", async () => {

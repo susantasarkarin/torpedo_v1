@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { ALL, COMPARE, seriesFor, pctOfPrevious, biggestDrop, topChannels, stageRows, compareRows, hasAnyCount, withAdClicks, adRows, adTotals } from "../journeyMath"
+import { ALL, COMPARE, seriesFor, pctOfPrevious, biggestDrop, topChannels, withAdClicks, adRows, adTotals } from "../journeyMath"
 
 const stages = [
   { key: "landed", label: "Landed on the Panel" },
@@ -62,23 +62,10 @@ describe("biggestDrop", () => {
   })
 })
 
-describe("topChannels and rows", () => {
+describe("topChannels", () => {
   it("sorts channels by landed and caps the count", () => {
     expect(topChannels(data.channels).map((c) => c.name)).toEqual(["Quora", "Reddit", "Direct"])
     expect(topChannels(data.channels, 2).map((c) => c.name)).toEqual(["Quora", "Reddit"])
-  })
-
-  it("builds single-series rows with the share of the previous stage", () => {
-    const rows = stageRows(stages, [200, 100, 5, 4])
-    expect(rows[0]).toEqual({ label: "Landed on the Panel", count: 200, prevPct: null })
-    expect(rows[1].prevPct).toBe(50)
-  })
-
-  it("builds compare rows keyed by channel position", () => {
-    const rows = compareRows(stages, topChannels(data.channels, 2))
-    expect(rows[0]).toEqual({ label: "Landed on the Panel", ch0: 120, ch1: 50 })
-    expect(hasAnyCount(rows, ["ch0", "ch1"])).toBe(true)
-    expect(hasAnyCount([{ count: 0 }], ["count"])).toBe(false)
   })
 })
 

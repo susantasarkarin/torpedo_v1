@@ -37,6 +37,7 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
     "whatsapp": {"label": "WhatsApp Business Platform (Cloud API)", "secrets": ["access_token", "webhook_verify_token"],
                  "settings": ["waba_id", "phone_number_ids"], "plan": "3.5.3"},
     "quora": {"label": "Quora Ads (CSV import)", "secrets": [], "settings": ["pixel_ids", "csv_folder"], "plan": "3.4.2"},
+    "supermetrics": {"label": "Supermetrics (ad results for the Panel journey chart)", "secrets": ["api_key"], "settings": [], "plan": "Panel"},
 }
 
 
@@ -49,6 +50,7 @@ UNLOCKS: Dict[str, list] = {
     "meta": ["Facebook + Instagram ad insights and account status", "Conversions API upload", "Lead Ads sync (1 h SLA)", "Page and Instagram posts, comment and DM replies"],
     "whatsapp": ["Replies inside the 24-hour window", "Template messages (after owner approval)"],
     "quora": ["Quora lead and ad data from CSV exports (no API)"],
+    "supermetrics": ["Daily Quora, Facebook, Reddit and ChatGPT ad clicks and spend on Panel > Overview"],
 }
 
 # settings field -> how to fill it in (shown as the input's hint)

@@ -644,6 +644,20 @@ def test_deploy_runs_exact_git_sequence_then_deploy_command(gd, tmp_path, monkey
     assert doc["deployed_at"] and "ok" in doc["deploy_log"]
 
 
+def test_deploys_run_one_at_a_time_and_release_the_lock_on_failure(gd, tmp_path, monkeypatch):
+    pid, repo = _committed(gd, tmp_path, monkeypatch)
+    held = []
+    _, runner = _fake_git(repo, fail_on=lambda cmd: cmd[0] == "bash")
+
+    def watching(cmd, **kw):
+        held.append(growth._DEPLOY_LOCK.locked())
+        return runner(cmd, **kw)
+
+    assert growth.deploy(gd, pid, "owner", runner=watching)["status"] == "deploy_failed"
+    assert held and all(held)                      # every git and deploy step ran under the lock
+    assert not growth._DEPLOY_LOCK.locked()        # and a failure does not block the next deploy
+
+
 def test_deploy_push_failure_resets_and_never_runs_the_command(gd, tmp_path, monkeypatch):
     pid, repo = _committed(gd, tmp_path, monkeypatch)
     calls, runner = _fake_git(repo, fail_on=lambda cmd: "push" in cmd)

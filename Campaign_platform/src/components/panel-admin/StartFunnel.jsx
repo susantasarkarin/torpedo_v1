@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
-import { card, th, td, colors } from "./tokens"
+import { card, colors } from "./tokens"
+import { Segmented } from "./ui"
+import FunnelBars from "./FunnelBars"
 
 // Drop-off per screen for Panel members' "Start survey" clicks (backend
 // services/start_funnel.py): Panel profile questions -> Torpedo question page ->
 // survey -> result. Recorded from 29 Nov 2026; earlier clicks are not in it.
+const PERIODS = [{ key: 7, label: "7 days" }, { key: 30, label: "30 days" }]
 const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-IN") : "—")
 const pct = (n, d) => (d ? `${(Math.round((n / d) * 1000) / 10).toFixed(1)}%` : "—")
 
@@ -27,25 +30,18 @@ export default function StartFunnel() {
   const pq = data?.profileQuestions || {}
   const res = data?.results || {}
   const entered = data?.steps?.find((s) => s.key === "entered")?.count || 0
+  const worst = Math.max(0, ...(data?.steps || []).slice(1).map((s) => s.lostFromPrevious || 0))
 
   return (
     <div style={card} data-testid="start-funnel">
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: "0.5rem", marginBottom: "0.75rem" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: "0.5rem", marginBottom: "1.5rem" }}>
         <div>
           <h2 style={{ margin: 0, fontSize: "1rem", color: colors.text }}>Where survey starts drop off</h2>
           <p style={{ margin: "0.25rem 0 0", fontSize: "0.8rem", color: colors.muted }}>
             Every "Start survey" click by a Panel member, screen by screen. Tracked from 29 Nov 2026.
           </p>
         </div>
-        <div role="group" aria-label="Period" style={{ display: "flex", gap: "0.25rem" }}>
-          {[7, 30].map((d) => (
-            <button key={d} type="button" onClick={() => setDays(d)} aria-pressed={days === d}
-              style={{ padding: "0.3rem 0.7rem", borderRadius: 6, border: `1px solid ${colors.border}`, cursor: "pointer",
-                background: days === d ? "#1a1a1a" : "#fff", color: days === d ? "#fff" : colors.text, fontSize: "0.8rem", fontWeight: 600 }}>
-              {d} days
-            </button>
-          ))}
-        </div>
+        <Segmented label="Period" options={PERIODS} value={days} onChange={setDays} />
       </div>
 
       {error && <p style={{ color: colors.bad, fontSize: "0.875rem" }}>{error}</p>}
@@ -53,52 +49,50 @@ export default function StartFunnel() {
       {data && data.starts === 0 && <p style={{ color: colors.muted, fontSize: "0.875rem" }}>No start clicks recorded in this period yet.</p>}
 
       {data && data.starts > 0 && (
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr>
-                <th scope="col" style={th}>Screen</th>
-                <th scope="col" style={{ ...th, textAlign: "right" }}>Starts</th>
-                <th scope="col" style={{ ...th, textAlign: "right" }}>Of clicks</th>
-                <th scope="col" style={{ ...th, textAlign: "right" }}>Lost here</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.steps.map((s, i) => (
-                <tr key={s.key} data-step={s.key}>
-                  <td style={{ ...td, fontWeight: 600 }}>{s.label}</td>
-                  <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{fmt(s.count)}</td>
-                  <td style={{ ...td, textAlign: "right", color: colors.muted }}>{s.pctOfClicks}%</td>
-                  <td style={{ ...td, textAlign: "right", color: i && s.lostFromPrevious ? colors.bad : colors.muted }}>
-                    {i ? fmt(s.lostFromPrevious) : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "1rem", marginTop: "1rem", fontSize: "0.875rem" }}>
-            <div>
-              <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.875rem" }}>Profile questions before the survey</h3>
-              <div>Asked: <strong>{fmt(pq.sectionAsked)}</strong> starts</div>
-              <div>Answered {fmt(pq.answered)} · skipped {fmt(pq.skipped)} · <span style={{ color: pq.left ? colors.bad : undefined }}>left {fmt(pq.left)} ({pct(pq.left, pq.sectionAsked)})</span></div>
-              <div style={{ color: colors.muted }}>Quick start asked first: {fmt(pq.quickStartAsked)}</div>
-            </div>
-            <div>
-              <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.875rem" }}>Survey results</h3>
-              <div>Completed {fmt(res.complete)} ({pct(res.complete, entered)})</div>
-              <div>Screened out {fmt(res.screened_out)} ({pct(res.screened_out, entered)})</div>
-              <div>Quota full {fmt(res.quota_full)} ({pct(res.quota_full, entered)})</div>
-              <div style={{ color: colors.muted }}>No result yet / left the survey {fmt(res.no_result)}</div>
-            </div>
-            <div>
-              <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.875rem" }}>Where the rest went</h3>
-              <div>Left before the question page: <strong>{fmt(data.lostBeforeQuestionPage)}</strong></div>
-              <div>Reached it, never sent into a survey: <strong>{fmt(data.lostAtQuestionPage)}</strong></div>
-            </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 440px), 1fr))", gap: "2rem 3.5rem", alignItems: "start" }}>
+          <FunnelBars
+            label="Survey starts by screen" valueHead="Starts" noteHead="Lost here"
+            rows={data.steps.map((s, i) => ({ key: s.key, label: s.label, count: s.count, note: i ? fmt(s.lostFromPrevious) : "—", strong: i > 0 && s.lostFromPrevious > 0 && s.lostFromPrevious === worst }))}
+          />
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 210px), 1fr))", gap: "1.5rem 2rem" }}>
+            <Facts title="Survey results" rows={[
+              ["Completed", res.complete, pct(res.complete, entered)],
+              ["Screened out", res.screened_out, pct(res.screened_out, entered)],
+              ["Quota full", res.quota_full, pct(res.quota_full, entered)],
+              ["No result yet or left", res.no_result],
+            ]} />
+            <Facts title="Profile questions first" rows={[
+              ["Asked", pq.sectionAsked],
+              ["Answered", pq.answered],
+              ["Skipped", pq.skipped],
+              ["Left", pq.left, pct(pq.left, pq.sectionAsked)],
+              ["Quick start asked first", pq.quickStartAsked],
+            ]} />
+            <Facts title="Never reached a survey" rows={[
+              ["Left before the question page", data.lostBeforeQuestionPage],
+              ["Left at the question page", data.lostAtQuestionPage],
+            ]} />
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+function Facts({ title, rows }) {
+  return (
+    <div>
+      <h3 style={{ margin: "0 0 0.35rem", fontSize: "0.875rem", fontWeight: 600, color: colors.text }}>{title}</h3>
+      <dl style={{ margin: 0 }}>
+        {rows.map(([label, n, share]) => (
+          <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: "0.75rem", padding: "0.35rem 0", fontSize: "0.85rem" }}>
+            <dt style={{ color: colors.muted }}>{label}</dt>
+            <dd style={{ margin: 0, whiteSpace: "nowrap", fontWeight: 600, color: colors.text, fontVariantNumeric: "tabular-nums" }}>
+              {fmt(n)}{share && <span style={{ fontWeight: 400, color: colors.muted }}>{` (${share})`}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
     </div>
   )
 }

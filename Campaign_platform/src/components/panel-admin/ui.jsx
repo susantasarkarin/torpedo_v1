@@ -116,7 +116,7 @@ export function Segmented({ options, value, onChange, label }) {
         const on = o.key === value
         return (
           <button key={o.key} type="button" aria-pressed={on} onClick={() => onChange(o.key)}
-            style={{ border: "none", borderRadius: "999px", padding: "0.3rem 0.85rem", fontSize: "0.8rem", fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap", background: on ? "#fff" : "transparent", color: on ? colors.accent : colors.muted, boxShadow: on ? "0 1px 2px rgba(0,0,0,0.08)" : "none" }}>
+            style={{ border: "none", borderRadius: "999px", padding: "0.3rem 0.85rem", fontFamily: "inherit", fontSize: "0.8rem", fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap", background: on ? "#fff" : "transparent", color: on ? colors.accent : colors.muted, boxShadow: on ? "0 1px 2px rgba(0,0,0,0.08)" : "none" }}>
             {o.label}
           </button>
         )
