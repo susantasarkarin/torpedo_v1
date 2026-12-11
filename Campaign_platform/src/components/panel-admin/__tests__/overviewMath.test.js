@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { activeMembers, adRows, adTotals, countryRows, keptRows, stageCount } from "../overview/overviewMath"
+import { activeMembers, adRows, adTotals, countryRows, graphSteps, keptRows, sources, stageCount, ADS, EVERYONE } from "../overview/overviewMath"
 
 const journey = {
   stages: [{ key: "landed" }, { key: "signup" }, { key: "verified" }],
@@ -33,6 +33,22 @@ describe("overviewMath", () => {
     expect(rows.map((r) => r.note)).toEqual(["—", "—", "10%", "20%", "0%"])
     expect(rows.filter((r) => r.strong).map((r) => r.key)).toEqual(["c"])
     expect(keptRows([{ key: "a", count: 20 }, { key: "b", count: 20 }]).some((r) => r.strong)).toBe(false)
+  })
+
+  it("builds the graph: people, share and cost of each step for the chosen source", () => {
+    expect(sources(journey).map((s) => s.label)).toEqual(["All ad platforms", "Quora", "Facebook", "All sources (no cost)"])
+    const pick = (source, view) => Object.fromEntries(graphSteps(journey, source, view).map((s) => [s.key, s]))
+    const ads = pick(ADS, "step")
+    expect(ads.adClicks).toMatchObject({ count: 310, share: 100 })
+    expect(ads.adClicks.cost).toBeCloseTo(650 / 310)
+    expect(ads.signup).toMatchObject({ count: 3, cost: 650 / 3 })
+    expect(ads.verified.share).toBeCloseTo(66.7, 1)
+    expect(ads.completed).toMatchObject({ count: 0, cost: null })
+    expect(pick(ADS, "start").verified.share).toBeCloseTo((2 / 310) * 100)
+    expect(pick("Quora", "step").signup.cost).toBe(200)
+    const all = pick(EVERYONE, "step")
+    expect(all.adClicks).toBeUndefined()
+    expect(all.signup).toMatchObject({ count: 5, cost: null })
   })
 
   it("picks the active count of the time frame and stays empty when the Panel has none", () => {
