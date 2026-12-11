@@ -2567,6 +2567,19 @@ async def startup_event():
             scheduler.add_job(_paid_import(True), CronTrigger(hour=0, minute=30), id="marketing_paid_daily",  # 06:00 IST
                               name="Marketing: ad platforms full daily import + Quora CSV", max_instances=1, coalesce=True, replace_existing=True)
 
+            def _panel_ads_job():      # Panel journey chart: ad results via Supermetrics, once a day
+                try:
+                    from services import panel_ads_sync
+                    r = panel_ads_sync.run()
+                    if not r.get("skipped"):
+                        print(f"[PanelAds] {r}")
+                except Exception as e:
+                    print(f"[PanelAds] Error: {e}")
+
+            # Hourly check, one refresh per ~day: a new key or a failed run is picked up within the hour.
+            scheduler.add_job(_panel_ads_job, CronTrigger(minute=20), id="panel_ads_daily",
+                              name="Panel: daily ad results (Supermetrics)", max_instances=1, coalesce=True, replace_existing=True)
+
             def _audience_job():
                 try:
                     from marketing import audiences as maud
