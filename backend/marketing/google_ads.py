@@ -1,8 +1,11 @@
 """Google Ads (MARKETING_PLAN 3.4): daily import, offline conversions, Decision Engine write actions.
 
-REST + GAQL (googleAds:searchStream). Credentials on Integrations > Google Ads: developer_token,
-client_secret, refresh_token (secrets); client_id, login_customer_id (MCC), customer_ids
-{"SFW": "1234567890", ...}, conversion_ids {"SFW": {"lead": "customers/123/conversionActions/456", ...}}.
+REST + GAQL (googleAds:searchStream). Login is a Google Cloud service account (Google ended developer
+tokens on 2026-09-09): its project has the Google Ads API enabled with Explorer access or higher, and its
+email is a user of the Google Ads account (Admin > Access and security). Integrations > Google Ads:
+service_account_json (secret); customer_ids ("1234567890" or {"SFW": "1234567890", ...}), login_customer_id
+(only when access goes through a manager account), conversion_ids
+{"SFW": {"lead": "customers/123/conversionActions/456", ...}}.
 API version: GOOGLE_ADS_API_VERSION (default below) -- Google sunsets versions yearly (v25: August 2027).
 
 Recommended tracking template on every account: {lpurl}?utm_source=google&utm_medium=cpc&utm_id={campaignid}
@@ -10,6 +13,7 @@ Recommended tracking template on every account: {lpurl}?utm_source=google&utm_me
 Write actions (pause / resume / budget / target CPA / negatives) are registered as engine executors;
 they run only when the engine allows (live mode + action live + autonomy + guardrails) and return an undo payload.
 """
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
@@ -19,7 +23,7 @@ from marketing import ads_common, credentials, schema
 
 API_VERSION = os.getenv("GOOGLE_ADS_API_VERSION", "v25")
 BASE = f"https://googleads.googleapis.com/{API_VERSION}"
-TOKEN_URL = "https://oauth2.googleapis.com/token"
+SCOPE = "https://www.googleapis.com/auth/adwords"
 
 
 class NotConfigured(RuntimeError):
@@ -31,24 +35,35 @@ def _requests():
     return requests
 
 
+def service_token(info: Dict[str, Any]) -> tuple:
+    """(access token, expiry in UTC) for a service account key file."""
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
+    sa = service_account.Credentials.from_service_account_info(info, scopes=[SCOPE])
+    sa.refresh(Request())
+    return sa.token, sa.expiry
+
+
 class Client:
     def __init__(self, cred: Dict[str, Any], http=None):
-        self.c, self.s = cred, cred.get("settings") or {}
-        self.http = http or _requests()
-        if not (cred.get("developer_token") and cred.get("refresh_token") and self.s.get("client_id") and cred.get("client_secret")):
-            raise NotConfigured("Google Ads: developer token, OAuth client and refresh token needed (Integrations)")
+        self.s, self.http = cred.get("settings") or {}, http or _requests()
+        if not cred.get("service_account_json"):
+            raise NotConfigured("Google Ads: service account key file needed (Integrations)")
+        try:
+            self.info = json.loads(cred["service_account_json"])
+        except ValueError:
+            self.info = None
+        if not isinstance(self.info, dict) or self.info.get("type") != "service_account":
+            raise RuntimeError("Google Ads: the saved key is not a service account key file; paste the whole JSON file")
         self._tok, self._exp = None, datetime.min
 
     def token(self) -> str:
-        if not self._tok or utcnow() >= self._exp:
-            r = self.http.post(TOKEN_URL, data={"grant_type": "refresh_token", "refresh_token": self.c["refresh_token"],
-                                                "client_id": self.s["client_id"], "client_secret": self.c["client_secret"]}, timeout=30)
-            d = _ok(r)
-            self._tok, self._exp = d["access_token"], utcnow() + timedelta(seconds=int(d.get("expires_in", 3600)) - 120)
+        if not self._tok or utcnow() >= self._exp - timedelta(minutes=2):
+            self._tok, self._exp = service_token(self.info)
         return self._tok
 
     def headers(self) -> Dict[str, str]:
-        h = {"Authorization": f"Bearer {self.token()}", "developer-token": self.c["developer_token"], "Content-Type": "application/json"}
+        h = {"Authorization": f"Bearer {self.token()}", "Content-Type": "application/json"}
         if self.s.get("login_customer_id"):
             h["login-customer-id"] = str(self.s["login_customer_id"]).replace("-", "")
         return h
@@ -70,8 +85,10 @@ class Client:
 def _ok(r):
     if getattr(r, "status_code", 200) >= 400:
         try:
-            err = r.json().get("error", {})
-            msg = err.get("message") or str(err)
+            body = r.json()
+            err = (body[0] if isinstance(body, list) else body).get("error", {})      # searchStream answers with a list
+            why = [e.get("message") for d in err.get("details") or [] for e in d.get("errors") or []]
+            msg = "; ".join(w for w in why if w) or err.get("message") or str(err)
         except Exception:
             msg = getattr(r, "text", "")
         raise RuntimeError(f"Google Ads HTTP {r.status_code}: {str(msg)[:250]}")
@@ -79,11 +96,14 @@ def _ok(r):
 
 
 def customers(settings: Dict[str, Any]) -> List[tuple]:
+    """[(business unit, customer ID)]. A plain ID (or several, with commas) is SurveyFieldwork's."""
+    ids = settings.get("customer_ids") or {}
     out = []
-    for bu, v in (settings.get("customer_ids") or {}).items():
-        for cid in (v if isinstance(v, list) else [v]):
-            if cid:
-                out.append((bu, str(cid).replace("-", "")))
+    for bu, v in (ids if isinstance(ids, dict) else {"SFW": ids}).items():
+        for cid in (v if isinstance(v, list) else str(v or "").split(",")):
+            digits = "".join(ch for ch in str(cid) if ch.isdigit())
+            if digits:
+                out.append((bu, digits))
     return out
 
 

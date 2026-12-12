@@ -8,17 +8,10 @@ from typing import Any, Dict, List
 from services import panel_ads
 
 
-def accounts(setting: Any) -> List[str]:
-    """The customer_ids setting: text, a list, or a map per business unit. Digits only."""
-    found = list(setting.values()) if isinstance(setting, dict) else [setting]
-    flat = [x for v in found for x in (v if isinstance(v, list) else str(v or "").split(","))]
-    return [i for i in ("".join(ch for ch in str(x) if ch.isdigit()) for x in flat) if i]
-
-
 def fetch(cred: Dict[str, Any], now: datetime, http, gd) -> List[Dict[str, Any]]:
     from marketing import google_ads
     cl = google_ads.Client(cred, http)
-    ids = accounts(cred["settings"].get("customer_ids"))
+    ids = [cid for _, cid in google_ads.customers(cl.s)]
     if not ids:
         raise RuntimeError("enter the Google Ads customer ID")
     window = f"segments.date BETWEEN '{panel_ads.since_date(panel_ads.WINDOW_DAYS, now)}' AND '{panel_ads.since_date(1, now)}'"

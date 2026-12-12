@@ -19,7 +19,7 @@ SOURCES: Dict[str, Dict[str, Any]] = {
     "chatgpt_ads": {"needs": ("api_key",), "fetch": chatgpt_ads.fetch},
     "reddit_ads": {"needs": ("refresh_token", "client_secret"), "fetch": reddit_ads.fetch},
     "meta": {"needs": ("system_user_token",), "fetch": meta_panel_ads.fetch},
-    "google_ads": {"needs": ("developer_token", "client_secret", "refresh_token"), "fetch": google_panel_ads.fetch},
+    "google_ads": {"needs": ("service_account_json",), "fetch": google_panel_ads.fetch},
 }
 
 

@@ -67,8 +67,6 @@ class Http:
 
     def post(self, url, json=None, data=None, headers=None, timeout=None):
         self.calls.append((url, json or data, headers))
-        if url == G.TOKEN_URL:
-            return R({"access_token": "ya29.x", "expires_in": 3600})
         q = (json or {}).get("query", "")
         if "FROM customer" in q:
             return R([{"results": [{"customer": {"currencyCode": "INR", "descriptiveName": "SFW Ads"}}]}])
@@ -94,8 +92,8 @@ class Http:
         raise AssertionError((url, q))
 
 
-CRED = {"developer_token": "dev", "refresh_token": "rt", "client_secret": "cs",
-        "settings": {"client_id": "cid", "login_customer_id": "999-000-1111", "customer_ids": {"SFW": "123-456-7890"},
+CRED = {"service_account_json": '{"type": "service_account", "client_email": "ads@x.iam.gserviceaccount.com"}',
+        "settings": {"login_customer_id": "999-000-1111", "customer_ids": {"SFW": "123-456-7890"},
                      "conversion_ids": {"SFW": {"lead": "customers/1234567890/conversionActions/1", "rfq": "customers/1234567890/conversionActions/2"}}}}
 
 
@@ -105,6 +103,21 @@ def test_not_configured_skips(monkeypatch):
     assert "Google Ads" in G.import_daily(gd, now=NOW)["skipped"]
     with pytest.raises(G.NotConfigured):
         G.Client({"settings": {}})
+
+
+@pytest.fixture(autouse=True)
+def google_login(monkeypatch):
+    monkeypatch.setattr(G, "service_token", lambda info: ("ya29.x", datetime(2099, 1, 1)))
+
+
+def test_google_key_file_ids_and_errors():
+    with pytest.raises(RuntimeError, match="not a service account key file"):
+        G.Client({"service_account_json": '{"installed": {}}', "settings": {}})
+    assert G.customers({"customer_ids": "123-456-7890, 222"}) == [("SFW", "1234567890"), ("SFW", "222")]
+    assert G.customers({"customer_ids": {"BIM": ["1-2"]}}) == [("BIM", "12")] and G.customers({}) == []
+    refused = [{"error": {"message": "The caller does not have permission", "details": [{"errors": [{"message": "User doesn't have permission to access customer."}]}]}}]
+    with pytest.raises(RuntimeError, match="HTTP 403: User doesn't have permission"):
+        G._ok(R(refused, 403))
 
 
 def test_import_daily_stores_inr_entities_and_terms(monkeypatch):
@@ -118,7 +131,7 @@ def test_import_daily_stores_inr_entities_and_terms(monkeypatch):
     assert m["spend_inr"] == 1500.0 and m["clicks"] == 40 and m["bu"] == "SFW"
     assert ea["ads"].find_one({"ad_id": "77"})["review_status"] == "DISAPPROVED"
     assert ea["search_terms"].find_one({})["spend_inr"] == 600.0
-    hdr = next(h for u, b, h in http.calls if h and "developer-token" in h)
+    hdr = next(h for u, b, h in http.calls if h and "Authorization" in h)
     assert hdr["login-customer-id"] == "9990001111" and hdr["Authorization"] == "Bearer ya29.x"
 
 

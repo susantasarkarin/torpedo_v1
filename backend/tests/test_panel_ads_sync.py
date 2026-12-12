@@ -14,8 +14,7 @@ CRED = {
     "chatgpt_ads": {"api_key": "KEYgpt", "settings": {}},
     "reddit_ads": {"refresh_token": "KEYold", "client_secret": "KEYsecret", "settings": {"client_id": "app1"}},
     "meta": {"system_user_token": "KEYmeta", "settings": {"ad_account_ids": {"SFW": "77"}}},
-    "google_ads": {"developer_token": "KEYdev", "client_secret": "KEYcs", "refresh_token": "KEYrt",
-                   "settings": {"client_id": "c", "customer_ids": "123-456-7890"}},
+    "google_ads": {"service_account_json": '{"type": "service_account"}', "settings": {"customer_ids": "123-456-7890"}},
 }
 
 
@@ -129,7 +128,9 @@ def test_facebook_keeps_only_campaigns_that_open_the_panel(db):
     assert "act_77/insights" in http.asked[0][0]
 
 
-def test_google_keeps_only_campaigns_that_open_the_panel(db):
+def test_google_keeps_only_campaigns_that_open_the_panel(db, monkeypatch):
+    from marketing import google_ads
+    monkeypatch.setattr(google_ads, "service_token", lambda info: ("AT", datetime(2099, 1, 1)))
     gd, cred, ads, use = db
     use("google_ads")
 
@@ -141,7 +142,7 @@ def test_google_keeps_only_campaigns_that_open_the_panel(db):
             return Res([{"results": [{"campaign": {"id": "2"}, "assetGroup": {"finalUrls": ["https://cogentixresearch.com/"]}}]}])
         return Res([{"results": [{"campaign": {"id": c, "name": c}, "customer": {"currencyCode": "INR"}, "segments": {"date": "2026-12-11"},
                                   "metrics": {"impressions": "100", "clicks": "4", "costMicros": "12500000"}} for c in ("1", "2")]}])
-    http = Http([("oauth2", {"access_token": "AT"}), ("customers/1234567890/", search)])
+    http = Http([("customers/1234567890/", search)])
     assert sync.run(gd, http=http, now=NOW) == {"google_ads": 1}
     assert ads.rows[("google", "1", "2026-12-11")]["spend"] == 12.5
 
