@@ -2567,6 +2567,18 @@ async def startup_event():
             scheduler.add_job(_paid_import(True), CronTrigger(hour=0, minute=30), id="marketing_paid_daily",  # 06:00 IST
                               name="Marketing: ad platforms full daily import + Quora CSV", max_instances=1, coalesce=True, replace_existing=True)
 
+            def _chatgpt_ads_job():    # Panel journey chart: ChatGPT ad results from OpenAI's Ads API
+                try:
+                    from services import chatgpt_ads
+                    r = chatgpt_ads.run()
+                    if not r.get("skipped"):
+                        print(f"[ChatGPTAds] {r}")
+                except Exception as e:
+                    print(f"[ChatGPTAds] Error: {type(e).__name__}")
+
+            scheduler.add_job(_chatgpt_ads_job, CronTrigger(minute="10,40"), id="chatgpt_ads",
+                              name="Panel: ChatGPT ad results", max_instances=1, coalesce=True, replace_existing=True)
+
             def _panel_ads_job():      # Panel journey chart: ad results via Supermetrics, once a day
                 try:
                     from services import panel_ads_sync

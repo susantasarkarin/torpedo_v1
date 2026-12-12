@@ -14,6 +14,7 @@ export default function AdResults({ journey }) {
         const j = journey.data
         const ads = adRows(j)
         const total = adTotals(ads)
+        const loaded = ads.filter((a) => a.importedAt).map((a) => `${a.name} ${day(a.importedAt)}`).join(", ")
         const signedUp = stageCount(j, "signup")
         return (
           <div data-testid="ad-results">
@@ -40,7 +41,7 @@ export default function AdResults({ journey }) {
                     </tbody>
                   </table>
                 </div>
-                <Note>{`Clicks and spend come from the ad platforms${j.ads.importedAt ? `, loaded ${day(j.ads.importedAt)}` : ""}. Sign-ups count only people who came from an ad; everyone else is in Other sources. Verified means email and membership are confirmed.`}</Note>
+                <Note>{`Clicks and spend come from the ad platforms${loaded ? ` (last loaded: ${loaded})` : ""}. Sign-ups count only people who came from an ad; everyone else is in Other sources. Verified means email and membership are confirmed.`}</Note>
               </>
             )}
           </div>
