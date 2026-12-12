@@ -10,7 +10,7 @@ instagram_ids, ad_account_ids, pixel_ids (settings, per BU as {"SFW": "<id>"}).
   publishers          Facebook page post, Instagram image post (content calendar, approved items only)
   senders             replies to FB / IG comments, Messenger and Instagram DMs (approved in the Review Queue)
   executors           pause / resume campaign, daily budget shift, with undo
-Version: META_GRAPH_VERSION.
+Version: META_GRAPH_VERSION (the ads part of a version ends about a year after its release).
 """
 import json
 import os
@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from marketing.schema import utcnow
 from marketing import ads_common, credentials, schema
 
-VERSION = os.getenv("META_GRAPH_VERSION", "v21.0")
+VERSION = os.getenv("META_GRAPH_VERSION", "v25.0")
 GRAPH = f"https://graph.facebook.com/{VERSION}"
 EVENT_NAMES = {"lead": "Lead", "qualified_lead": "QualifiedLead", "rfq": "RFQ", "won": "Purchase"}
 BILLING_BAD = {2: "DISABLED", 3: "UNSETTLED", 7: "PENDING_RISK_REVIEW", 8: "PENDING_SETTLEMENT", 9: "IN_GRACE_PERIOD", 101: "CLOSED"}

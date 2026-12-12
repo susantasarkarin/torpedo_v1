@@ -18,7 +18,8 @@ export function paidCount(journey, key, channel) {
   return at < 0 ? 0 : (row?.paid || row?.counts)?.[at] || 0
 }
 
-const per = (spend, n) => (spend != null && n > 0 ? spend / n : null)
+// No spend means no cost to show: people can still arrive from an ad that has stopped.
+const per = (spend, n) => (spend > 0 && n > 0 ? spend / n : null)
 
 // "Verified member": email and membership confirmed. One link does both for new members.
 export const VERIFIED = "membership"
@@ -94,27 +95,27 @@ export function costDiffers(x, spend, y, otherSpend) {
 
 const spendOf = (ads) => (ads.length && ads.every((a) => a.spendInr != null) ? ads.reduce((n, a) => n + a.spendInr, 0) : null)
 
-// Who the picked source is compared with: a platform with the other ad platforms,
-// all ad platforms with everyone who did not come from an ad, all sources with nobody.
-export function comparedWith(journey, source) {
+// Who the picked source is compared with: a platform with the other ad platforms, all ad
+// platforms with everyone who did not come from an ad (nobody else has impressions, so not
+// in the "start" view), all sources with nobody.
+export function comparedWith(journey, source, view) {
   const ads = journey?.ads?.channels || []
   if (source === EVERYONE || !ads.length) return null
-  if (source === ADS) return "people who did not come from ads"
+  if (source === ADS) return view === "step" ? "people who did not come from ads" : null
   return ads.length > 1 ? "the other ad platforms together" : null
 }
 
 // Steps of the graph: count, cost and the share to draw.
-// view "step": share of the step before; "start": share of the people who landed.
-// Impressions and ad clicks are the platform's own counts, not people: clicks are a share of
-// impressions, and landings start again at 100%.
-// worst: the biggest drop; only in the "step" view, where the bars show that drop.
+// view "start": share of the first step (impressions; landings for all sources); "step": share of the step before.
+// worst: the biggest drop between two steps of our own people, only in the "step" view.
+// Impressions and ad clicks are the platform's own counts, so the steps from them are never called the biggest drop.
 // shareSig, costSig: "higher" or "lower" than the comparison with over 90% confidence, else null.
 export function graphSteps(journey, source, view) {
   const channels = journey?.ads?.channels || []
   const paid = source !== EVERYONE
   const ads = source === ADS ? channels : channels.filter((a) => a.name === source)
   const others = paid && source !== ADS ? channels.filter((a) => a.name !== source) : []
-  const compared = comparedWith(journey, source) != null
+  const compared = comparedWith(journey, source, view) != null
   const spend = paid ? spendOf(ads) : null
   const otherSpend = spendOf(others)
   const platform = (list, k) => list.reduce((n, a) => n + (a[k] || 0), 0)
@@ -125,33 +126,45 @@ export function graphSteps(journey, source, view) {
     const count = paid ? people(ads, key) : all
     return { key, label, count, other: source === ADS ? all - count : people(others, key) }
   })
-  const steps = rows.map((s, i) => {
-    const base = !i ? s : view === "start" ? rows[0] : rows[i - 1]
-    return {
-      ...s, share: base.count > 0 ? (s.count / base.count) * 100 : null, lowBase: base.count < MIN_SAMPLE, worst: false,
-      shareSig: i && compared ? shareDiffers(s.count, base.count, s.other, base.other) : null,
-    }
-  })
-  if (view === "step") {
-    const drops = steps.filter((s) => !s.lowBase && s.share != null && s.share < 100)
-    if (drops.length) drops.reduce((w, s) => (s.share < w.share ? s : w)).worst = true
-  }
   if (paid) {
-    const [shown, clicks] = [platform(ads, "impressions"), platform(ads, "clicks")]
-    const [otherShown, otherClicks] = [platform(others, "impressions"), platform(others, "clicks")]
-    steps.unshift(
-      { key: "impressions", label: "Impressions", count: shown, other: otherShown, share: null, lowBase: false, worst: false, shareSig: null },
-      { key: "adClicks", label: "Ad clicks", count: clicks, other: otherClicks, share: shown > 0 ? (clicks / shown) * 100 : null, lowBase: false, worst: false, shareSig: shareDiffers(clicks, shown, otherClicks, otherShown) },
+    rows.unshift(
+      { key: "impressions", label: "Impressions", count: platform(ads, "impressions"), other: platform(others, "impressions") },
+      { key: "adClicks", label: "Ad clicks", count: platform(ads, "clicks"), other: platform(others, "clicks") },
     )
   }
-  return steps.map(({ other, ...s }) => {
+  const steps = rows.map(({ other, ...s }, i) => {
+    const base = !i ? rows[0] : view === "start" ? rows[0] : rows[i - 1]
     const lowSample = s.count > 0 && s.count < MIN_SAMPLE
     return {
-      ...s, lowSample,
+      ...s, lowSample, worst: false, lowBase: base.count < MIN_SAMPLE,
+      share: base.count > 0 ? (s.count / base.count) * 100 : null,
+      shareSig: i && compared ? shareDiffers(s.count, base.count, other, base.other) : null,
       cost: per(spend, s.key === "impressions" ? s.count / 1000 : s.count),
       costSig: s.count && !lowSample ? costDiffers(s.count, spend, other, otherSpend) : null,
     }
   })
+  if (view === "step") {
+    const drops = steps.slice(paid ? 3 : 1).filter((s) => !s.lowBase && s.share != null && s.share < 100)
+    if (drops.length) drops.reduce((w, s) => (s.share < w.share ? s : w)).worst = true
+  }
+  return steps
+}
+
+// The y axis. Every step down the ladder is many times smaller than the one before, so the "start"
+// view counts in tens (100%, 10%, 1%, ...); "step" goes evenly from 0% to 100%, or more when needed.
+// Returns { ticks, at(share) } with at() from 0 (bottom) to 1 (top).
+export function graphScale(steps, view) {
+  const shares = steps.map((s) => s.share).filter((v) => v > 0)
+  if (view === "start") {
+    const low = Math.min(-1, ...shares.map((v) => Math.floor(Math.log10(v))))
+    const top = Math.max(2, ...shares.map((v) => Math.log10(v)))
+    const ticks = Array.from({ length: 2 - low + 1 }, (_, i) => 10 ** (2 - i))
+    return { ticks, at: (v) => (v > 0 ? (Math.log10(v) - low) / (top - low) : 0) }
+  }
+  const top = Math.max(100, ...shares.map((v) => Math.ceil(v / 50) * 50))
+  const gap = top > 500 ? top / 5 : top > 200 ? 100 : top > 100 ? 50 : 25
+  const ticks = Array.from({ length: Math.floor(top / gap) + 1 }, (_, i) => i * gap).reverse()
+  return { ticks, at: (v) => Math.max(0, v) / top }
 }
 
 // Ties the graph to the "Completed a survey" card: who the card's members are.

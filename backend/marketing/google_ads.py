@@ -3,7 +3,7 @@
 REST + GAQL (googleAds:searchStream). Credentials on Integrations > Google Ads: developer_token,
 client_secret, refresh_token (secrets); client_id, login_customer_id (MCC), customer_ids
 {"SFW": "1234567890", ...}, conversion_ids {"SFW": {"lead": "customers/123/conversionActions/456", ...}}.
-API version: GOOGLE_ADS_API_VERSION (default below) -- Google sunsets versions yearly.
+API version: GOOGLE_ADS_API_VERSION (default below) -- Google sunsets versions yearly (v25: August 2027).
 
 Recommended tracking template on every account: {lpurl}?utm_source=google&utm_medium=cpc&utm_id={campaignid}
 &utm_campaign={_campaign} so CRM leads join to campaigns (ads_common.attach_crm_outcomes).
@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 from marketing.schema import utcnow
 from marketing import ads_common, credentials, schema
 
-API_VERSION = os.getenv("GOOGLE_ADS_API_VERSION", "v19")
+API_VERSION = os.getenv("GOOGLE_ADS_API_VERSION", "v25")
 BASE = f"https://googleads.googleapis.com/{API_VERSION}"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 

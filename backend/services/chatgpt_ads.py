@@ -2,9 +2,8 @@
 ChatGPT Ads results for the Panel journey chart, straight from OpenAI's Ads API.
 
 The key is created in ChatGPT Ads Manager > Settings (one key per ad account) and entered
-on Marketing > Integrations > ChatGPT Ads. Each run re-reads the last 14 days, because
-OpenAI finalises spend later than impressions and clicks. A failed run keeps the stored
-rows and shows its reason on the Integrations page.
+on Marketing > Integrations > ChatGPT Ads. OpenAI finalises spend later than impressions
+and clicks, so today's spend can be low. Run by services/panel_ads_sync.py.
 
 API (developers.openai.com/ads): GET /v1/ad_account/insights, Bearer key; one row per
 campaign and day, days in the ad account's timezone, spend in the account's currency.
@@ -16,8 +15,6 @@ from typing import Any, Callable, Dict, List, Optional
 from services import panel_ads
 
 URL = "https://api.ads.openai.com/v1"
-PLATFORM = "chatgpt_ads"          # integration name; rows are stored as platform "chatgpt"
-WINDOW_DAYS = 14
 MAX_PAGES = 20
 FIELDS = ("campaign_id", "campaign_name", "readable_time", "impressions", "clicks", "spend")
 
@@ -44,11 +41,12 @@ def _today(tz: Optional[str], now: datetime) -> datetime:
     return now.replace(tzinfo=timezone.utc).astimezone(zone)
 
 
-def fetch(key: str, now: datetime, get: Callable) -> List[Dict[str, Any]]:
-    """One clean row per campaign and day for the last WINDOW_DAYS days."""
+def fetch(cred: Dict[str, Any], now: datetime, http, gd) -> List[Dict[str, Any]]:
+    """One clean row per campaign and day for the last 14 days."""
+    key, get = cred["api_key"], http.get
     account = _get(get, key, "ad_account")
     today = _today(account.get("timezone"), now)
-    span = {"type": "date_range", "since": (today - timedelta(days=WINDOW_DAYS - 1)).strftime("%Y-%m-%d"), "until": today.strftime("%Y-%m-%d")}
+    span = {"type": "date_range", "since": (today - timedelta(days=panel_ads.WINDOW_DAYS - 1)).strftime("%Y-%m-%d"), "until": today.strftime("%Y-%m-%d")}
     params = {"aggregation_level": "campaign", "time_granularity": "daily", "time_ranges[]": json.dumps(span),
               "fields[]": list(FIELDS), "limit": 2000}
     rows: List[Dict[str, Any]] = []
@@ -65,26 +63,3 @@ def fetch(key: str, now: datetime, get: Callable) -> List[Dict[str, Any]]:
         params = {**params, "after": page["last_id"]}
     raise RuntimeError(f"more than {MAX_PAGES} pages of results")
 
-
-def run(gd: Optional[Callable] = None, *, get: Optional[Callable] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Refresh the stored ChatGPT rows. Skips without a key."""
-    if gd is None:
-        from database import get_database as gd
-    if get is None:
-        import requests
-        get = requests.get
-    from marketing import credentials
-    now = now or datetime.utcnow()
-    doc = gd("email_automation")[credentials.COLLECTION].find_one({"_id": PLATFORM}) or {}
-    if not (doc.get("secrets") or {}).get("api_key"):
-        return {"skipped": "no ChatGPT Ads key (Marketing > Integrations)"}
-    key = credentials.secrets(PLATFORM, gd)["api_key"]
-    try:
-        rows = fetch(key, now, get)
-        panel_ads.store(gd("email_automation"), rows, now)
-    except Exception as e:
-        error = str(e).replace(key, "***")[:250]
-        credentials.mark(PLATFORM, ok=False, error=error, gd=gd)
-        return {"error": error}
-    credentials.mark(PLATFORM, ok=True, gd=gd)
-    return {"rows": len(rows)}

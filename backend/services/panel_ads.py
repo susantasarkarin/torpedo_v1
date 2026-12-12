@@ -6,16 +6,19 @@ Panel, keyed to the same channel names the Panel uses for sign-ups.
 Kept apart from marketing's ad_metrics_daily on purpose: that collection drives
 the paid-ads rules (pause / budget suggestions); this one is reporting only.
 Collection: email_automation.panel_ad_metrics, one doc per (platform, campaignId, date).
-Loaded by services/chatgpt_ads.py (OpenAI's own API), services/panel_ads_sync.py
-(Supermetrics) and scripts/import_panel_ads.py (a CSV).
+Loaded by services/panel_ads_sync.py (each platform's own API) and
+scripts/import_panel_ads.py (a CSV).
 """
+import json
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 COLLECTION = "panel_ad_metrics"
 # platform key -> channel name (Panel backend services/signupChannel.js)
 CHANNELS = {"quora": "Quora", "reddit": "Reddit", "meta": "Facebook", "chatgpt": "ChatGPT", "google": "Google"}
+WINDOW_DAYS = 14                  # days each refresh re-reads
+PANEL_DESTINATIONS = ("surveyfieldwork.com", "torpedo.cogentixresearch.com/takesurvey")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _IST = timedelta(hours=5, minutes=30)
 
@@ -39,6 +42,17 @@ def clean_row(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {"platform": platform, "date": day, "campaignId": campaign_id,
             "campaign": str(raw.get("campaign") or "").strip()[:200], "currency": currency,
             "impressions": int(numbers["impressions"]), "clicks": int(numbers["clicks"]), "spend": round(numbers["spend"], 4)}
+
+
+def opens_panel(ad: Any) -> bool:
+    """Does this ad (any JSON describing it) link to the Panel?"""
+    text = json.dumps(ad or {})
+    return any(d in text for d in PANEL_DESTINATIONS)
+
+
+def known_campaigns(gd, platform: str) -> Set[str]:
+    """Campaigns already stored as Panel campaigns (an ad made from an existing post does not show its link)."""
+    return {str(c) for c in gd("email_automation")[COLLECTION].distinct("campaignId", {"platform": platform})}
 
 
 def store(db, rows: List[Dict[str, Any]], now: datetime) -> None:
@@ -75,10 +89,13 @@ def summarise(rows: List[Dict[str, Any]], rates: Dict[str, float]) -> Dict[str, 
 
 
 def load(db, days: int, rates: Dict[str, float], now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Channel totals for the window, plus when the figures were last imported."""
+    """Channel totals for the window, plus when the figures were last imported. Every platform is listed, also without ads."""
     start = since_date(days, now or datetime.utcnow())
     rows = list(db[COLLECTION].find({"date": {"$gte": start}} if start else {}, {"_id": 0}))
     out = summarise(rows, rates)
+    have = {c["name"] for c in out["channels"]}
+    out["channels"] += [{"name": name, "impressions": 0, "clicks": 0, "spendInr": 0.0, "dataTo": "", "importedAt": None}
+                        for name in CHANNELS.values() if name not in have]
     latest = db[COLLECTION].find_one({}, {"importedAt": 1}, sort=[("importedAt", -1)])
     at = (latest or {}).get("importedAt")
     out["importedAt"] = at.isoformat() + "Z" if isinstance(at, datetime) else None
