@@ -12,7 +12,7 @@ const journey = {
   total: { counts: [3973, 585, 238, 143, 143, 115, 108, 10, 3] },
   channels: [{ name: "Quora", counts: [964, 170, 124, 72, 72, 58, 53, 4, 2], paid: [962, 170, 124, 72, 72, 58, 53, 4, 2] }, { name: "Direct", counts: [900, 90, 114, 71, 71, 57, 55, 6, 1], paid: [0, 0, 0, 0, 0, 0, 0, 0, 0] }],
   ads: { importedAt: "2026-12-11T06:00:00Z", channels: [
-    { name: "Quora", impressions: 207099, clicks: 2025, spendInr: 20464, dataTo: "2026-12-11" },
+    { name: "Quora", impressions: 207099, clicks: 2025, spendInr: 20464, dataTo: "2026-12-11", importedAt: "2026-12-12T06:00:00" },
     { name: "Facebook", impressions: 11073, clicks: 143, spendInr: 365, dataTo: "2026-11-22" },
   ] },
 }
@@ -95,6 +95,7 @@ describe("PanelOverview", { timeout: 20000 }, () => {
     const ads = screen.getByTestId("ad-results")
     expect(ads.querySelector('[data-ad="Quora"]')).toHaveTextContent("2,025₹20,464124₹16572₹284")
     expect(ads.querySelector('[data-ad="Facebook"]')).toHaveTextContent("143₹3650—0—")
+    expect(ads).toHaveTextContent("last loaded: Quora 12 Dec")
     expect(ads.querySelector('[data-ad="other"]')).toHaveTextContent("Other sources11471")
   })
 

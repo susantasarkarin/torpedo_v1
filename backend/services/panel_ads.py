@@ -6,7 +6,8 @@ Panel, keyed to the same channel names the Panel uses for sign-ups.
 Kept apart from marketing's ad_metrics_daily on purpose: that collection drives
 the paid-ads rules (pause / budget suggestions); this one is reporting only.
 Collection: email_automation.panel_ad_metrics, one doc per (platform, campaignId, date).
-Loaded with scripts/import_panel_ads.py.
+Loaded by services/chatgpt_ads.py (OpenAI's own API), services/panel_ads_sync.py
+(Supermetrics) and scripts/import_panel_ads.py (a CSV).
 """
 import re
 from datetime import datetime, timedelta
@@ -40,6 +41,12 @@ def clean_row(raw: Dict[str, Any]) -> Dict[str, Any]:
             "impressions": int(numbers["impressions"]), "clicks": int(numbers["clicks"]), "spend": round(numbers["spend"], 4)}
 
 
+def store(db, rows: List[Dict[str, Any]], now: datetime) -> None:
+    """Write clean rows; a (platform, campaign, date) row is replaced, never added twice."""
+    for r in rows:
+        db[COLLECTION].replace_one({k: r[k] for k in ("platform", "campaignId", "date")}, {**r, "importedAt": now}, upsert=True)
+
+
 def since_date(days: int, now: datetime) -> Optional[str]:
     """First India day of a `days`-long window ending today (None = all time). now is UTC."""
     return (now + _IST - timedelta(days=days - 1)).strftime("%Y-%m-%d") if days > 0 else None
@@ -50,10 +57,13 @@ def summarise(rows: List[Dict[str, Any]], rates: Dict[str, float]) -> Dict[str, 
     by: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         c = by.setdefault(CHANNELS.get(r["platform"], r["platform"]),
-                          {"impressions": 0, "clicks": 0, "spendInr": 0.0, "dataTo": ""})
+                          {"impressions": 0, "clicks": 0, "spendInr": 0.0, "dataTo": "", "importedAt": None})
         c["impressions"] += r.get("impressions") or 0
         c["clicks"] += r.get("clicks") or 0
         c["dataTo"] = max(c["dataTo"], r.get("date") or "")
+        at = r.get("importedAt")
+        if isinstance(at, datetime):
+            c["importedAt"] = max(c["importedAt"] or "", at.isoformat() + "Z")
         rate = rates.get(r.get("currency") or "")
         if not rate and r.get("spend"):
             c["spendInr"] = None

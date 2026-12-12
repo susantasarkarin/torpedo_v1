@@ -1,6 +1,7 @@
 """
 Daily refresh of the Panel journey chart's ad results (services/panel_ads.py) from
-the Supermetrics API: Quora, Facebook, Reddit and ChatGPT Ads.
+the Supermetrics API: Quora, Facebook and Reddit. ChatGPT Ads has its own direct
+connection (services/chatgpt_ads.py).
 
 The API key is entered on Marketing > Integrations > Supermetrics. Each run re-reads
 the last 14 days, because platforms correct recent spend and clicks. A platform that
@@ -29,8 +30,6 @@ SOURCES: Dict[str, Dict[str, Any]] = {
              "fields": "Date,currency,adcampaignID,adcampaign_name,destinationURL,impressions,action_link_click,cost"},
     "reddit": {"ds_id": "RDA", "accounts": "a2_k24tyf2yclpn", "settings": {"report_type": "main_report"},
                "fields": "date,currency,campaign_id,campaign_name,impressions,clicks,spend"},
-    "chatgpt": {"ds_id": "CGPTA", "accounts": "adacct_6b0e4648ae1081a390fbc88deb1f0c1a", "settings": {"report_type": "campaign"},
-                "fields": "date,ad_account_currency_code,campaign_id,campaign_name,impressions,clicks,spend"},
 }
 PANEL_DESTINATIONS = ("surveyfieldwork.com", "torpedo.cogentixresearch.com/takesurvey")
 
@@ -95,13 +94,11 @@ def run(gd: Optional[Callable] = None, *, post: Optional[Callable] = None, now: 
         return {"skipped": "already refreshed today"}
     key = credentials.secrets("supermetrics", gd)["api_key"]
     start, end = panel_ads.since_date(WINDOW_DAYS, now), panel_ads.since_date(1, now)
-    col = gd("email_automation")[panel_ads.COLLECTION]
     rep: Dict[str, Any] = {"rows": {}, "errors": []}
     for platform in SOURCES:
         try:
             rows = fetch(platform, key, start, end, post)
-            for r in rows:
-                col.replace_one({k: r[k] for k in ("platform", "campaignId", "date")}, {**r, "importedAt": now}, upsert=True)
+            panel_ads.store(gd("email_automation"), rows, now)
             rep["rows"][platform] = len(rows)
         except Exception as e:
             rep["errors"].append(f"{platform}: {str(e).replace(key, '***')[:150]}")
