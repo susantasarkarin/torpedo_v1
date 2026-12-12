@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { activeMembers, adRows, adTotals, countryRows, comparedWith, completedBridge, costDiffers, graphSteps, paidCount, shareDiffers, sources, stageCount, ADS, EVERYONE } from "../overview/overviewMath"
+import { activeMembers, adRows, adTotals, countryRows, comparedWith, completedBridge, costDiffers, graphScale, graphSteps, paidCount, shareDiffers, sources, stageCount, ADS, EVERYONE } from "../overview/overviewMath"
 
 const journey = {
   stages: [{ key: "landed" }, { key: "signup" }, { key: "membership" }],
@@ -26,33 +26,49 @@ describe("overviewMath", () => {
     expect(adTotals([]).spendInr).toBeNull()
   })
 
-  it("builds the graph: impressions and clicks of the platform, then people, share and cost per step", () => {
+  it("builds the ladder from impressions down, with share and cost per step", () => {
     expect(sources(journey).map((s) => s.label)).toEqual(["All ad platforms", "Quora", "Facebook", "All sources (no cost)"])
     const pick = (source, view) => Object.fromEntries(graphSteps(journey, source, view).map((s) => [s.key, s]))
-    const ads = pick(ADS, "step")
-    expect(ads.impressions).toMatchObject({ count: 10500, share: null, shareSig: null })
+    const ads = pick(ADS, "start")
+    expect(ads.impressions).toMatchObject({ count: 10500, share: 100, shareSig: null })
     expect(ads.impressions.cost).toBeCloseTo(650 / 10.5)
     expect(ads.adClicks).toMatchObject({ count: 310, lowSample: false, shareSig: null })
     expect(ads.adClicks.share).toBeCloseTo((310 / 10500) * 100)
-    expect(ads.adClicks.cost).toBeCloseTo(650 / 310)
-    expect(ads.landed).toMatchObject({ count: 118, share: 100, worst: false })
+    expect(ads.membership.share).toBeCloseTo((2 / 10500) * 100)
     expect(ads.signup).toMatchObject({ count: 3, cost: 650 / 3, lowSample: true })
-    expect(ads.completed).toMatchObject({ count: 0, cost: null, lowSample: false })
-    expect(pick(ADS, "start").membership.share).toBeCloseTo((2 / 118) * 100)
+    expect(ads.completed).toMatchObject({ count: 0, share: 0, cost: null, lowSample: false })
+    expect(pick(ADS, "step").landed.share).toBeCloseTo((118 / 310) * 100)
     expect(pick("Quora", "step").signup.cost).toBe(200)
-    const all = pick(EVERYONE, "step")
-    expect(all.adClicks).toBeUndefined()
+    const all = pick(EVERYONE, "start")
     expect(all.impressions).toBeUndefined()
-    expect(all.signup).toMatchObject({ count: 5, cost: null })
+    expect(all.landed.share).toBe(100)
+    expect(all.signup).toMatchObject({ count: 5, share: 2.5, cost: null })
   })
 
-  it("marks the biggest drop only against the step before, never from a low sample", () => {
+  it("shows no cost and no share for a platform without ads in the period", () => {
+    const j = { ...journey, ads: { channels: [...journey.ads.channels, { name: "Google", impressions: 0, clicks: 0, spendInr: 0 }] } }
+    expect(graphSteps(j, "Google", "start").every((s) => s.share === null && s.cost === null && !s.shareSig && !s.costSig)).toBe(true)
+    expect(adRows(j)[2]).toMatchObject({ ctr: null, perSignup: null })
+  })
+
+  it("puts 100% on top: tens for the ladder, even steps otherwise", () => {
+    const ladder = graphScale([{ share: 100 }, { share: 1.2 }, { share: 0.0018 }, { share: 0 }, { share: null }], "start")
+    expect(ladder.ticks).toEqual([100, 10, 1, 0.1, 0.01, 0.001])
+    expect([ladder.at(100), ladder.at(1), ladder.at(0)]).toEqual([1, expect.closeTo(0.6), 0])
+    expect(graphScale([{ share: 100 }, { share: 40 }], "step").ticks).toEqual([100, 75, 50, 25, 0])
+    const over = graphScale([{ share: 159 }], "step")
+    expect(over.ticks).toEqual([200, 150, 100, 50, 0])
+    expect(over.at(200)).toBe(1)
+  })
+
+  it("marks the biggest drop among our own people, only against the step before, never from a low sample", () => {
     const counts = [1000, 300, 200, 100, 80, 70, 4, 0]
     const keys = ["landed", "formStarted", "signup", "membership", "quickDone", "clicked", "completed", "repeat"]
-    const j = { stages: keys.map((key) => ({ key })), total: { counts }, channels: [], ads: { channels: [] } }
-    const worst = (view) => graphSteps(j, EVERYONE, view).filter((s) => s.worst).map((s) => s.key)
-    expect(worst("step")).toEqual(["completed"])
-    expect(worst("start")).toEqual([])
+    const j = { stages: keys.map((key) => ({ key })), total: { counts }, channels: [{ name: "Quora", counts }], ads: { channels: [{ name: "Quora", impressions: 900000, clicks: 2000, spendInr: 1 }] } }
+    const worst = (source, view) => graphSteps(j, source, view).filter((s) => s.worst).map((s) => s.key)
+    expect(worst(EVERYONE, "step")).toEqual(["completed"])
+    expect(worst("Quora", "step")).toEqual(["completed"])
+    expect(worst(EVERYONE, "start")).toEqual([])
     expect(graphSteps(j, EVERYONE, "step").at(-1)).toMatchObject({ key: "repeat", share: 0, lowBase: true })
   })
 
@@ -84,11 +100,11 @@ describe("overviewMath", () => {
     }
     const pick = (source) => Object.fromEntries(graphSteps(j, source, "step").map((s) => [s.key, s]))
     expect(pick("Quora").adClicks).toMatchObject({ shareSig: "lower", costSig: "higher" })
-    expect(pick("Quora").landed).toMatchObject({ shareSig: null, costSig: null })
+    expect(pick("Quora").landed.costSig).toBeNull()
     expect(pick("Quora").formStarted).toMatchObject({ shareSig: "higher", costSig: "lower" })
     expect(pick(ADS).formStarted).toMatchObject({ shareSig: "lower", costSig: null })
     expect(pick(EVERYONE).formStarted).toMatchObject({ shareSig: null, costSig: null })
-    expect([comparedWith(j, "Quora"), comparedWith(j, EVERYONE)]).toEqual(["the other ad platforms together", null])
+    expect([comparedWith(j, "Quora", "start"), comparedWith(j, ADS, "start"), comparedWith(j, EVERYONE, "step")]).toEqual(["the other ad platforms together", null, null])
   })
 
   it("ties the graph to the completed card, and says nothing when the numbers do not nest", () => {

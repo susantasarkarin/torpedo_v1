@@ -41,6 +41,11 @@ function Platform({ id, p, onSaved }) {
     }
   }
 
+  // Platforms with their own approval page: go there; it sends the browser back here.
+  const connect = async () => {
+    try { window.location.assign((await api(`/${id}/connect`, { method: "POST" })).url) } catch (e) { notify(e.message, "error") }
+  }
+
   const disconnect = async () => {
     if (!(await confirmAction(`Remove all stored credentials for ${p.label}?`))) return
     try { await api(`/${id}`, { method: "DELETE" }); onSaved() } catch (e) { notify(e.message, "error") }
@@ -98,8 +103,9 @@ function Platform({ id, p, onSaved }) {
           </label>
         ))}
       </div>
-      <div className="mt-4">
+      <div className="mt-4 flex gap-2">
         <button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
+        {p.connect && <button type="button" className="btn btn-secondary" disabled={saving} onClick={connect}>{p.connect}</button>}
       </div>
     </div>
   )

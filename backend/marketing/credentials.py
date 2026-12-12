@@ -38,7 +38,8 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
                  "settings": ["waba_id", "phone_number_ids"], "plan": "3.5.3"},
     "quora": {"label": "Quora Ads (CSV import)", "secrets": [], "settings": ["pixel_ids", "csv_folder"], "plan": "3.4.2"},
     "chatgpt_ads": {"label": "ChatGPT Ads (OpenAI Ads API)", "secrets": ["api_key"], "settings": [], "plan": "Panel"},
-    "supermetrics": {"label": "Supermetrics (ad results for the Panel journey chart)", "secrets": ["api_key"], "settings": [], "plan": "Panel"},
+    "reddit_ads": {"label": "Reddit Ads", "secrets": ["refresh_token", "client_secret"], "settings": ["client_id", "ad_account_id"],
+                   "plan": "Panel", "connect": "Connect Reddit"},
 }
 
 
@@ -46,13 +47,13 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
 UNLOCKS: Dict[str, list] = {
     "google_service_account": ["GA4 daily traffic and channel data", "Search Console queries, pages, sitemaps, URL index status"],
     "pagespeed": ["Core Web Vitals per company site (PageSpeed Insights)"],
-    "google_ads": ["Daily campaign import", "Offline conversions (lead, qualified lead, RFQ, won)", "Pause / resume / budget / target CPA actions"],
+    "google_ads": ["Daily campaign import", "Offline conversions (lead, qualified lead, RFQ, won)", "Pause / resume / budget / target CPA actions", "Google ad results on Panel > Overview"],
     "linkedin": ["Daily campaign import (INR spend, leads)", "Company page stats and posts", "Conversions API upload", "Lead Gen Form sync"],
-    "meta": ["Facebook + Instagram ad insights and account status", "Conversions API upload", "Lead Ads sync (1 h SLA)", "Page and Instagram posts, comment and DM replies"],
+    "meta": ["Facebook + Instagram ad insights and account status", "Conversions API upload", "Lead Ads sync (1 h SLA)", "Page and Instagram posts, comment and DM replies", "Facebook ad results on Panel > Overview"],
     "whatsapp": ["Replies inside the 24-hour window", "Template messages (after owner approval)"],
     "quora": ["Quora lead and ad data from CSV exports (no API)"],
     "chatgpt_ads": ["Every 30 minutes: ChatGPT ad impressions, clicks and spend on Panel > Overview (key: ChatGPT Ads Manager > Settings)"],
-    "supermetrics": ["Daily Quora, Facebook and Reddit ad clicks and spend on Panel > Overview"],
+    "reddit_ads": ["Every 30 minutes: Reddit ad impressions, clicks and spend on Panel > Overview"],
 }
 
 # settings field -> how to fill it in (shown as the input's hint)
@@ -68,6 +69,9 @@ HINTS: Dict[str, Dict[str, str]] = {
                  "conversion_ids": 'per BU: {"SFW": {"lead": "<conversion rule id>"}}'},
     "meta": {"app_id": "app ID", "page_ids": 'per BU: {"SFW": "<page id>"}', "instagram_ids": 'per BU: {"SFW": "<ig id>"}',
              "ad_account_ids": 'per BU: {"SFW": "<ad account id>"}', "pixel_ids": 'per BU: {"SFW": "<pixel id>"}'},
+    "reddit_ads": {"client_id": "App ID from Reddit Ads Manager > Business > Developer Portal. Its redirect URI must be "
+                                "https://torpedo.cogentixresearch.com/api/marketing/integrations/reddit_ads/callback",
+                   "ad_account_id": "optional; default is the Panel's account"},
     "whatsapp": {"waba_id": "WhatsApp Business Account ID",
                  "phone_number_ids": 'per BU: {"SFW": "<id>"} or {"ALL": "<id>"} for one shared number'},
     "quora": {"pixel_ids": 'per BU: {"SFW": "<pixel id>"}', "csv_folder": "folder for exports; default /var/lib/crm/quora/<BU>/"},
@@ -104,7 +108,7 @@ def status(gd: Optional[Callable] = None) -> Dict[str, Any]:
         out[p] = {"label": spec["label"], "plan": spec["plan"], "unlocks": UNLOCKS.get(p, []), "hints": HINTS.get(p, {}),
                   "secrets": {f: bool(enc.get(f)) for f in spec["secrets"]},
                   "settings": {f: (d.get("settings") or {}).get(f) for f in spec["settings"]},
-                  "connected": connected,
+                  "connected": connected, "connect": spec.get("connect"),
                   "updated_at": d.get("updated_at"), "updated_by": d.get("updated_by"),
                   "last_ok_at": d.get("last_ok_at"), "last_error": d.get("last_error")}
     out["_key_configured"] = bool(os.getenv(KEY_ENV, "").strip())

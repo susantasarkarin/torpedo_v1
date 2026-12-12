@@ -58,7 +58,7 @@ function AdLine({ r, bold = false }) {
     <tr data-ad={r.name}>
       <td style={td}>
         <div style={{ fontWeight: bold ? 700 : 600 }}>{r.name}</div>
-        <div style={{ fontSize: "0.75rem", color: colors.muted }}>{[`${fmt(r.impressions)} impressions`, ctr, r.dataTo && `last ad ${day(r.dataTo)}`].filter(Boolean).join(" · ")}</div>
+        <div style={{ fontSize: "0.75rem", color: colors.muted }}>{r.impressions ? [`${fmt(r.impressions)} impressions`, ctr, r.dataTo && `last ad ${day(r.dataTo)}`].filter(Boolean).join(" · ") : "no ads in this period"}</div>
       </td>
       <td style={cell}>{fmt(r.clicks)}</td>
       <td style={cell}>{inr(r.spendInr)}</td>
