@@ -217,7 +217,8 @@ document.addEventListener('submit',function(e){var f=e.target;if(!f.matches||!f.
   .catch(function(){if(done)return;done=true;clearTimeout(timer);queue(p);thanks(f,false)})},true);
 addEventListener('pagehide',function(){ev('time_on_page',{value:Math.round((Date.now()-t0)/1000)});
  Object.keys(started).forEach(function(k){if(!submitted[k])ev('form_abandon',{form:k,value:Math.round((Date.now()-started[k])/1000)})});send()});
-if(document.readyState!=='loading'){banner();flush()}else document.addEventListener('DOMContentLoaded',function(){banner();flush()});
+var rdy=0;function ready(){if(rdy)return;rdy=1;banner();flush()}/* once: Cloudflare Rocket Loader fires DOMContentLoaded a second time */
+if(document.readyState!=='loading')ready();else document.addEventListener('DOMContentLoaded',ready);
 window.cgxTracker={visitor:v,api:api,bu:BU,grant:grant};
 })();"""
 

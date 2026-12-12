@@ -60,6 +60,8 @@ def gate_tags(html: str, rep: dict) -> str:
         tag, body = m.group(1), m.group(2)
         if "data-cgx-consent" in tag or "type=\"text/plain\"" in tag:
             return m.group(0)
+        if re.search(r"type=[\"'][^\"']*json", tag, re.I):     # structured data, never a tag, whatever words it contains
+            return m.group(0)
         src = re.search(r"src=[\"']([^\"']+)", tag)
         if (src and TAG_SRC.search(src.group(1))) or (not src and TAG_INLINE.search(body)):
             rep["tags_gated"].append((src.group(1) if src else body.strip()[:60]).split("?")[0][:80])

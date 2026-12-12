@@ -174,3 +174,14 @@ def test_wired_forms_get_source_question_and_unticked_optins():
     assert 'name="optin_email"' not in out.split("<form", 2)[2]                  # newsletter form left alone
     no_phone = sc.convert_page(page.replace('<input type="tel" name="phone">', ""), origin="https://t.x", bu="SFW", thanks="t", mode="alert")[0]
     assert 'name="optin_whatsapp"' not in no_phone and 'name="optin_email"' in no_phone
+
+
+def test_structured_data_is_never_gated_even_when_it_mentions_a_tag_vendor():
+    ld = '<script type="application/ld+json">{"@type": "Article", "description": "Clarity on hotjar and pricing"}</script>'
+    out, rep = sc.convert_page(PAGE.replace("</head>", ld + "</head>"), origin="https://t.acme.com", bu="BIM", thanks="x", mode="alert")
+    assert ld in out and len(rep["tags_gated"]) == 3
+
+
+def test_tracker_starts_once_when_dom_ready_fires_twice():
+    from routers import web_tracking as wt
+    assert "addEventListener('DOMContentLoaded',ready)" in wt._JS and "if(rdy)return;rdy=1;" in wt._JS
