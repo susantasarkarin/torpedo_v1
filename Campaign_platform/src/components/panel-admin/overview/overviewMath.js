@@ -64,26 +64,94 @@ export function sources(journey) {
   return [...(ads.length > 1 ? [{ key: ADS, label: "All ad platforms" }] : []), ...ads, { key: EVERYONE, label: "All sources (no cost)" }]
 }
 
-// Steps of the graph: count, cost per person and the share to draw.
+// A difference is highlighted above 90% confidence (two-sided).
+const Z90 = 1.645
+// Below this many expected people the normal approximation does not hold: no verdict.
+const MIN_EXPECTED = 5
+
+function verdict(observed, expected, variance) {
+  const z = (observed - expected) / Math.sqrt(variance)
+  return Math.abs(z) > Z90 ? (z > 0 ? "higher" : "lower") : null
+}
+
+// Is x of n a different share from y of m? Two-proportion z-test: "higher", "lower" or null.
+export function shareDiffers(x, n, y, m) {
+  if (!(n > 0 && m > 0) || x > n || y > m) return null
+  const p = (x + y) / (n + m)
+  if (Math.min(n * p, n * (1 - p), m * p, m * (1 - p)) < MIN_EXPECTED) return null
+  return verdict(x, n * p, (n * p * (1 - p) * m) / (n + m))
+}
+
+// Is the cost per person different? With equal costs, people split between the two groups as the spend does.
+export function costDiffers(x, spend, y, otherSpend) {
+  if (!(spend > 0 && otherSpend > 0)) return null
+  const p = spend / (spend + otherSpend)
+  const all = x + y
+  if (Math.min(all * p, all * (1 - p)) < MIN_EXPECTED) return null
+  const people = verdict(x, all * p, all * p * (1 - p))
+  return people && (people === "higher" ? "lower" : "higher")   // more people for the money = a lower cost
+}
+
+const spendOf = (ads) => (ads.length && ads.every((a) => a.spendInr != null) ? ads.reduce((n, a) => n + a.spendInr, 0) : null)
+
+// Who the picked source is compared with: a platform with the other ad platforms,
+// all ad platforms with everyone who did not come from an ad, all sources with nobody.
+export function comparedWith(journey, source) {
+  const ads = journey?.ads?.channels || []
+  if (source === EVERYONE || !ads.length) return null
+  if (source === ADS) return "people who did not come from ads"
+  return ads.length > 1 ? "the other ad platforms together" : null
+}
+
+// Steps of the graph: count, cost and the share to draw.
 // view "step": share of the step before; "start": share of the people who landed.
-// Ad clicks are the platform's own count, of clicks and not people, so no share is worked out from them.
+// Impressions and ad clicks are the platform's own counts, not people: clicks are a share of
+// impressions, and landings start again at 100%.
 // worst: the biggest drop; only in the "step" view, where the bars show that drop.
+// shareSig, costSig: "higher" or "lower" than the comparison with over 90% confidence, else null.
 export function graphSteps(journey, source, view) {
-  const ads = (journey?.ads?.channels || []).filter((a) => source === ADS || a.name === source)
+  const channels = journey?.ads?.channels || []
   const paid = source !== EVERYONE
-  const spend = paid && ads.length && ads.every((a) => a.spendInr != null) ? ads.reduce((n, a) => n + a.spendInr, 0) : null
-  const count = (key) => (paid ? ads.reduce((n, a) => n + paidCount(journey, key, a.name), 0) : stageCount(journey, key))
-  const people = GRAPH_STEPS.map(([key, label]) => ({ key, label, count: count(key) }))
-  const steps = people.map((s, i) => {
-    const base = !i ? s.count : view === "start" ? people[0].count : people[i - 1].count
-    return { ...s, share: base > 0 ? (s.count / base) * 100 : null, lowBase: base < MIN_SAMPLE, worst: false }
+  const ads = source === ADS ? channels : channels.filter((a) => a.name === source)
+  const others = paid && source !== ADS ? channels.filter((a) => a.name !== source) : []
+  const compared = comparedWith(journey, source) != null
+  const spend = paid ? spendOf(ads) : null
+  const otherSpend = spendOf(others)
+  const platform = (list, k) => list.reduce((n, a) => n + (a[k] || 0), 0)
+  const people = (list, key) => list.reduce((n, a) => n + paidCount(journey, key, a.name), 0)
+
+  const rows = GRAPH_STEPS.map(([key, label]) => {
+    const all = stageCount(journey, key)
+    const count = paid ? people(ads, key) : all
+    return { key, label, count, other: source === ADS ? all - count : people(others, key) }
+  })
+  const steps = rows.map((s, i) => {
+    const base = !i ? s : view === "start" ? rows[0] : rows[i - 1]
+    return {
+      ...s, share: base.count > 0 ? (s.count / base.count) * 100 : null, lowBase: base.count < MIN_SAMPLE, worst: false,
+      shareSig: i && compared ? shareDiffers(s.count, base.count, s.other, base.other) : null,
+    }
   })
   if (view === "step") {
     const drops = steps.filter((s) => !s.lowBase && s.share != null && s.share < 100)
     if (drops.length) drops.reduce((w, s) => (s.share < w.share ? s : w)).worst = true
   }
-  const clicks = { key: "adClicks", label: "Ad clicks", count: ads.reduce((n, a) => n + (a.clicks || 0), 0), share: null, lowBase: false, worst: false }
-  return (paid ? [clicks, ...steps] : steps).map((s) => ({ ...s, cost: per(spend, s.count), lowSample: s.count > 0 && s.count < MIN_SAMPLE }))
+  if (paid) {
+    const [shown, clicks] = [platform(ads, "impressions"), platform(ads, "clicks")]
+    const [otherShown, otherClicks] = [platform(others, "impressions"), platform(others, "clicks")]
+    steps.unshift(
+      { key: "impressions", label: "Impressions", count: shown, other: otherShown, share: null, lowBase: false, worst: false, shareSig: null },
+      { key: "adClicks", label: "Ad clicks", count: clicks, other: otherClicks, share: shown > 0 ? (clicks / shown) * 100 : null, lowBase: false, worst: false, shareSig: shareDiffers(clicks, shown, otherClicks, otherShown) },
+    )
+  }
+  return steps.map(({ other, ...s }) => {
+    const lowSample = s.count > 0 && s.count < MIN_SAMPLE
+    return {
+      ...s, lowSample,
+      cost: per(spend, s.key === "impressions" ? s.count / 1000 : s.count),
+      costSig: s.count && !lowSample ? costDiffers(s.count, spend, other, otherSpend) : null,
+    }
+  })
 }
 
 // Ties the graph to the "Completed a survey" card: who the card's members are.
