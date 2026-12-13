@@ -17,7 +17,6 @@ put dots in them.
 """
 import csv
 import hashlib
-import hmac
 import io
 import json
 import logging
@@ -207,7 +206,7 @@ def load_file(dash: Dict[str, Any], source: Iterable[Tuple[int, List[str]]], gd=
 # --- live responses (webhook) ---------------------------------------------------
 
 def _digest(secret: str) -> str:
-    # Both secrets below are random (70+ bits), not chosen by a person, so a plain hash is enough.
+    # The webhook key is random, not chosen by a person, so a plain hash is enough.
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
@@ -332,10 +331,11 @@ def _sections(dash: Dict[str, Any], columns: List[Dict[str, Any]], answers: List
 
 def summary(dash: Dict[str, Any], gd=None) -> Dict[str, Any]:
     """Completes by quota. `quotas` on the dashboard (optional) holds the plan per city:
-    {cities: [..], sections: [{title, field, gender?, groups: [{label, plan, answers?}]}]};
-    a group without answers is itself the answer."""
+    {cities: [..], sections: [{title, field, gender?, groups: [{label, plan, answers?}], also?}]};
+    a group without answers is itself the answer; `also` holds [the survey's wording, the answer it means]."""
     quotas = dash.get("quotas") or {"cities": [], "sections": []}
-    known = [{_plain(a): a for g in sec["groups"] for a in g.get("answers") or [g["label"]]} for sec in quotas["sections"]]
+    known = [{**{_plain(a): a for g in sec["groups"] for a in g.get("answers") or [g["label"]]},
+              **{_plain(text): a for text, a in sec.get("also") or []}} for sec in quotas["sections"]]
     unmatched: Dict[str, int] = {}
 
     def line(label):
@@ -428,26 +428,23 @@ def csv_lines(dash: Dict[str, Any], completed_only: bool, gd=None) -> Iterator[s
 
 
 # --- client access ------------------------------------------------------------
-# The client page shows the counts only: never responses, statuses or downloads.
+# Anyone with the link sees the counts, no login (owner, 2026-12-13): never responses, statuses or downloads.
+# The link is random and can be replaced or closed.
 
-def open_client_access(dash: Dict[str, Any], gd=None) -> Dict[str, str]:
-    """New link + passcode; any earlier pair stops working. The passcode is only ever returned here."""
-    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
-    passcode = "-".join("".join(secrets.choice(alphabet) for _ in range(5)) for _ in range(3))
+def open_client_access(dash: Dict[str, Any], gd=None) -> str:
+    """A new link's slug; any earlier link stops working."""
     slug = secrets.token_urlsafe(9)
-    dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"client": {
-        "slug": slug, "passcode_hash": _digest(passcode), "created_at": datetime.utcnow()}}})
-    return {"slug": slug, "passcode": passcode}
+    dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"client": {"slug": slug, "created_at": datetime.utcnow()}}})
+    return slug
 
 
 def close_client_access(dash: Dict[str, Any], gd=None) -> None:
     dashboards(gd).update_one({"_id": dash["_id"]}, {"$unset": {"client": ""}})
 
 
-def client_summary(slug: str, passcode: str, gd=None) -> Optional[Dict[str, Any]]:
+def client_summary(slug: str, gd=None) -> Optional[Dict[str, Any]]:
     dash = dashboards(gd).find_one({"client.slug": slug}) if slug else None
-    stored = ((dash or {}).get("client") or {}).get("passcode_hash") or ""
-    if not hmac.compare_digest(stored, _digest(passcode)):
+    if not dash:
         return None
     full = summary(dash, gd)
     return {k: full[k] for k in ("name", "genders", "ages", "total", "cities", "sections", "updatedAt")}

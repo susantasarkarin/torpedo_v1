@@ -9,10 +9,10 @@ Survey dashboards: completes by quota, from Zoho Survey's webhook and uploaded e
   POST   /api/survey-dashboards/{id}/upload          load a .csv / .xlsx export
   GET    /api/survey-dashboards/{id}/summary         counts by quota
   GET    /api/survey-dashboards/{id}/download        data as CSV (?completed=true for completes only)
-  POST   /api/survey-dashboards/{id}/client-access   new client link + passcode (replaces the old one)
+  POST   /api/survey-dashboards/{id}/client-access   new client link (replaces the old one)
   DELETE /api/survey-dashboards/{id}/client-access   close the client page
   POST   /api/webhooks/zoho-survey                   PUBLIC, key in the X-Survey-Key header: one response
-  POST   /api/quota-view/{slug}                      PUBLIC, passcode in the body: counts only
+  GET    /api/quota-view/{slug}                      PUBLIC, random link: counts only
 
 Logic: services/survey_dashboards.py.
 """
@@ -114,8 +114,7 @@ def download(dashboard_id: str, completed: bool = Query(False)):
 
 @router.post("/{dashboard_id}/client-access")
 def open_client(dashboard_id: str):
-    access = S.open_client_access(_get(dashboard_id))
-    return JSONResponse({"clientPath": f"/quotas/{access['slug']}", "passcode": access["passcode"]}, headers=NO_STORE)
+    return {"clientPath": f"/quotas/{S.open_client_access(_get(dashboard_id))}"}
 
 
 @router.delete("/{dashboard_id}/client-access")
@@ -138,9 +137,9 @@ async def zoho_survey(request: Request):
     return result
 
 
-@public_router.post("/api/quota-view/{slug}")
-def client_view(slug: str, body: Dict[str, Any] = Body(...)):
-    result = S.client_summary(slug, str(body.get("passcode") or "").strip().lower())
-    if result is None:  # same answer for a wrong passcode, a closed page and an unknown link
-        raise HTTPException(401, "Wrong passcode, or this page is closed")
+@public_router.get("/api/quota-view/{slug}")
+def client_view(slug: str):
+    result = S.client_summary(slug)
+    if result is None:
+        return JSONResponse({"error": "This page is closed"}, status_code=404, headers=NO_STORE)
     return JSONResponse(result, headers=NO_STORE)

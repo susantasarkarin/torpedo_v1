@@ -30,24 +30,21 @@ export default function QuotaTable({ data }) {
   );
   const counted = (key, labels) => labels.map((label) => line(label, columns.map((c) => c[key][label] || 0)));
   return (
-    <>
-      {sections.length > 0 && <p className="sdb-muted">Where a quota is planned, cells show completed / planned.</p>}
-      <div className="sdb-scroll">
-        <table className="sdb-table" style={{ minWidth: 212 + columns.length * 104 }}>
-          <caption>Completed surveys by quota and city</caption>
-          <colgroup><col className="sdb-label" /><col span={columns.length} /></colgroup>
-          <thead>
-            <tr>
-              <td />
-              {columns.map((c, i) => <th key={i ? c.label : "total"} scope="col" className={i ? "" : "sdb-total"}>{c.label}</th>)}
-            </tr>
-          </thead>
-          <tbody>{line("Total", columns.map((c) => c.total), "sdb-total", columns.map((c) => c.plan))}</tbody>
-          {group("Age", counted("age", ages))}
-          {group("Gender", counted("gender", genders))}
-          {sections.map((s) => group(s.title, s.rows.map((r) => line(r.label, r.counts, r.group ? "sdb-sub" : "", r.plans))))}
-        </table>
-      </div>
-    </>
+    <div className="sdb-scroll">
+      <table className="sdb-table" style={{ minWidth: 212 + columns.length * 104 }}>
+        <caption>Completed surveys by quota and city</caption>
+        <colgroup><col className="sdb-label" /><col span={columns.length} /></colgroup>
+        <thead>
+          <tr>
+            <td />
+            {columns.map((c, i) => <th key={i ? c.label : "total"} scope="col" className={i ? "" : "sdb-total"}>{c.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>{line("Total", columns.map((c) => c.total), "sdb-total", columns.map((c) => c.plan))}</tbody>
+        {group("Age", counted("age", ages))}
+        {group("Gender", counted("gender", genders))}
+        {sections.map((s) => group(s.title, s.rows.map((r) => line(r.label, r.counts, r.group ? "sdb-sub" : "", r.plans))))}
+      </table>
+    </div>
   );
 }
