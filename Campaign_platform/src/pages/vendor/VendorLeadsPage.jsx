@@ -578,7 +578,7 @@ function VendorLeadsPage() {
                         </div>
                         <div className="info-row">
                           <span className="label">Lead Source</span>
-                          <span className="value">{detailLead.source === "ai_database" ? "AI Database" : detailLead.source === "manual" ? "Manual" : detailLead.source || "—"}</span>
+                          <span className="value">{detailLead.source === "ai_database" ? "Campaign records" : detailLead.source === "manual" ? "Manual" : detailLead.source || "—"}</span>
                         </div>
                         <div className="info-row">
                           <span className="label">LinkedIn</span>

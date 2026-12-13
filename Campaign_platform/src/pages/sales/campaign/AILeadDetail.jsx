@@ -1,6 +1,6 @@
 /**
  * AI Lead Detail Page - Zoho CRM Style
- * Path: /admin/campaign/ai-leads/:leadId
+ * Path: /admin/campaign/records/:leadId
  */
 
 import React, { useState, useEffect, useRef } from "react";
@@ -54,7 +54,7 @@ function AILeadDetail() {
   
   // Lead Stage Options
   const LEAD_STAGE_OPTIONS = [
-    { value: "ai_database", label: "AI Database", icon: "🤖", color: "#a15f06" },
+    { value: "ai_database", label: "Campaign record", icon: "🤖", color: "#a15f06" },
     { value: "leads", label: "Leads", icon: "🎯", color: "#166534" },
     { value: "contacts", label: "Contacts", icon: "👥", color: "#b45309" }
   ];
@@ -539,7 +539,7 @@ function AILeadDetail() {
                     <span className="value">
                       <span className={`stage-badge ${lead.lead_stage || 'ai_database'}`}>
                         {LEAD_STAGE_OPTIONS.find(s => s.value === (lead.lead_stage || 'ai_database'))?.icon}{' '}
-                        {LEAD_STAGE_OPTIONS.find(s => s.value === (lead.lead_stage || 'ai_database'))?.label || 'AI Database'}
+                        {LEAD_STAGE_OPTIONS.find(s => s.value === (lead.lead_stage || 'ai_database'))?.label || 'Campaign record'}
                       </span>
                     </span>
                   </div>

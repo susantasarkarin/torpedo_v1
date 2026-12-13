@@ -269,7 +269,7 @@ def plan(client, headers, rows, mapping: Dict[str, str], icp_map: Optional[Dict[
     if not ({"email", "linkedin_url", "lead_id"} & set(at)):
         raise UploadError("Match a column to Email or LinkedIn profile, so each person can be recognised.")
     stored, infile = _Index(), _Index()
-    fields = {**cb.FIELDS, **{f: 1 for f in COLUMNS if f not in ("icp", "lead_id")}, "merged_ids": 1}
+    fields = {**cb.FIELDS, **{f: 1 for f in COLUMNS if f not in ("icp", "lead_id")}, "merged_ids": 1, "merged_linkedin": 1}
     for d in client["email_automation"]["leads_enriched"].find({}, fields):
         stored.add(d)
     email_owner = {k[1]: n for k, n in stored.by.items() if k[0] == "email"}

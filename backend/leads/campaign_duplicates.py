@@ -61,9 +61,8 @@ def person_keys(lead: Dict[str, Any]) -> Dict[str, List[str]]:
     from leads.company_fit import normalise_name
     emails = [norm_email(lead.get("email"))] + [norm_email(e) for e in lead.get("merged_emails") or []]
     out = {"email": [e for e in emails if "@" in e], "linkedin": [], "name": []}
-    slug = linkedin_slug(lead.get("linkedin_url"))
-    if slug:
-        out["linkedin"] = [slug]
+    out["linkedin"] = list(dict.fromkeys(
+        s for s in map(linkedin_slug, [lead.get("linkedin_url"), *(lead.get("merged_linkedin") or [])]) if s))
     name = full_name(lead)
     if len(name) > 4:
         dom = re.sub(r"^www\.", "", str(lead.get("company_domain") or "").strip().lower())
@@ -161,7 +160,8 @@ def plan_merge(group: List[Dict[str, Any]], dead: Set[str]) -> Dict[str, Any]:
         unset["junk"] = ""
 
     skip = {"_id", "email", "junk", "business", "campaign_bucket", "campaign_reason", "campaign_status", "created_at",
-            "updated_at", "raw_lead_id", "merged_ids", "merged_emails", "email_alternatives", "cold_email_ready",
+            "updated_at", "raw_lead_id", "merged_ids", "merged_emails", "merged_linkedin", "merged_raw_ids",
+            "email_alternatives", "cold_email_ready",
             "email_status", "email_source", "email_pattern_confidence", "verification_status_inhouse",
             "bounced_at", "bounced_email", "bounce_suppressed", "superseded_by", "superseded_at", "superseded_reason"}
     for d in rest:
@@ -195,6 +195,15 @@ def plan_merge(group: List[Dict[str, Any]], dead: Set[str]) -> Dict[str, Any]:
         upd["merged_emails"] = emails
         known = keep.get("email_alternatives") or []
         upd["email_alternatives"] = known + [e for e in emails if e not in known]
+    final_url = upd.get("linkedin_url", keep.get("linkedin_url"))
+    urls = list(dict.fromkeys(u for d in [keep] + rest for u in [d.get("linkedin_url"), *(d.get("merged_linkedin") or [])]
+                              if u and u != final_url))
+    if urls:
+        upd["merged_linkedin"] = urls
+    raw = list(dict.fromkeys(
+        [str(x) for d in [keep] + rest for x in d.get("merged_raw_ids") or []] + [str(d["raw_lead_id"]) for d in rest if d.get("raw_lead_id")]))
+    if raw:
+        upd["merged_raw_ids"] = raw
     upd["merged_ids"] = list(dict.fromkeys(
         [str(x) for d in [keep] + rest for x in d.get("merged_ids") or []] + [str(d["_id"]) for d in rest]))
     return {"keep": keep, "remove": rest, "set": upd, "unset": unset, "icp_conflict": len(icps) > 1}
@@ -205,6 +214,23 @@ def all_records(client) -> List[Dict[str, Any]]:
     return list(client["email_automation"]["leads_enriched"].find({}, heavy))
 
 
+def merged_into(leads, email: Any = None, linkedin_url: Any = None, raw_lead_id: Any = None):
+    """The kept record's _id when this is a copy that was merged away, else None.
+    Every path that copies leads_raw into leads_enriched asks this first, so a
+    merged copy neither comes back nor overwrites the record that was kept."""
+    if raw_lead_id and (d := leads.find_one({"merged_raw_ids": str(raw_lead_id)}, {"_id": 1})):
+        return d["_id"]
+    email, url = norm_email(email), str(linkedin_url or "").strip()
+    if email:
+        if d := leads.find_one({"merged_emails": email}, {"_id": 1}):
+            return d["_id"]
+        if leads.find_one({"email": email}, {"_id": 1}):
+            return None
+    if url and (d := leads.find_one({"merged_linkedin": url}, {"_id": 1})):
+        return d["_id"]
+    return None
+
+
 def merge(client, groups: List[Dict[str, Any]], by: str = "", now: Optional[datetime] = None) -> Dict[str, int]:
     """Merge the groups, keeping a full copy of every record removed."""
     from leads import campaign_buckets as cb
@@ -212,6 +238,8 @@ def merge(client, groups: List[Dict[str, Any]], by: str = "", now: Optional[date
     ea, tdb = client["email_automation"], client["torpedo"]
     leads, archive = ea["leads_enriched"], ea[ARCHIVE]
     dead = cb.do_not_mail(client)
+    for f in ("merged_raw_ids", "merged_emails", "merged_linkedin"):
+        leads.create_index(f, sparse=True)
     merged = removed = 0
     touched = []
     for g in groups:
@@ -220,6 +248,9 @@ def merge(client, groups: List[Dict[str, Any]], by: str = "", now: Optional[date
             continue  # merged meanwhile
         p = plan_merge(full, dead)
         keep = p["keep"]
+        ids = [str(d["_id"]) for d in p["remove"]]
+        p["set"]["merged_raw_ids"] = list(dict.fromkeys(p["set"].get("merged_raw_ids", []) + [
+            str(r["_id"]) for r in ea["leads_raw"].find({"enriched_lead_id": {"$in": ids}}, {"_id": 1})]))
         for d in p["remove"]:
             archive.update_one({"_id": d["_id"]}, {"$set": {
                 "record": d, "kept_id": keep["_id"], "kept_before": keep, "how": g.get("how"), "by": by, "at": now}},

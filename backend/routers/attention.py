@@ -185,7 +185,7 @@ def _automation(c, now) -> List[Dict[str, Any]]:
                              "/admin/campaign/outreach", "high", detail))
     st = c["email_automation"]["scheduler_state"].find_one({"_id": "google_cse_state"}) or {}
     if st.get("paused_until") and st["paused_until"] > now:
-        out.append(_item("leadgen_paused", "Lead search is paused", 1, "/admin/campaign/ai-leads", "normal",
+        out.append(_item("leadgen_paused", "Lead search is paused", 1, "/admin/campaign?tab=find", "normal",
                          f"Until {st['paused_until']:%Y-%m-%d %H:%M} UTC — {(st.get('paused_reason') or '')[:120]}"))
     try:
         stash = c["email_automation"]["extraction_backlog"].count_documents({"status": "pending"})
@@ -193,7 +193,7 @@ def _automation(c, now) -> List[Dict[str, Any]]:
         stash = 0
     if stash:
         out.append(_item("leadgen_stash", "Search results waiting for the model", stash,
-                         "/admin/campaign/ai-leads", "low", "Retried automatically"))
+                         "/admin/campaign?tab=find", "low", "Retried automatically"))
     n = c["torpedo_gmail"]["email_metadata"].count_documents({"ai_tier1_status": "pending_ai"})
     if n:
         out.append(_item("mailpool_backlog", "Mail waiting for the model to sort", n, "/admin/mail-pool", "low",

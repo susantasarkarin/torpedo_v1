@@ -8,7 +8,7 @@
 
 export const MODULES = [
   // Campaign is its own module (was the first group of Sales until
-  // 2026-12-01): a record starts in the AI Database, becomes a Sales Lead
+  // 2026-12-01): a record starts in Records & Buckets, becomes a Sales Lead
   // once there is two-way mail, and a Contact from the discovery call on.
   {
     key: "campaign",
@@ -19,8 +19,7 @@ export const MODULES = [
       {
         label: "Campaign",
         items: [
-          { label: "Records & Buckets", icon: "🗂️", to: "/admin/campaign", exact: true },
-          { label: "AI Database", icon: "🤖", to: "/admin/campaign/ai-leads" },
+          { label: "Records & Buckets", icon: "🗂️", to: "/admin/campaign", exact: true, also: ["/admin/campaign/records"] },
           { label: "Cold Outreach", icon: "📨", to: "/admin/campaign/outreach" },
         ],
       },
@@ -250,7 +249,7 @@ const norm = (p) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p)
 export function isItemActive(item, pathname) {
   const path = norm(pathname)
   const targets = [item.to, ...(item.also || [])]
-  if (item.exact) return targets.some((t) => path === t)
+  if (item.exact) return path === item.to || (item.also || []).some((t) => path === t || path.startsWith(t + "/"))
   return targets.some((t) => path.startsWith(t))
 }
 

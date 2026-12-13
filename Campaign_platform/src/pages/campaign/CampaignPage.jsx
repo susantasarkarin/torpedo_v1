@@ -8,9 +8,10 @@ import { get } from "./campaignApi"
 import RecordsTab from "./RecordsTab"
 import UploadTab from "./UploadTab"
 import DuplicatesTab from "./DuplicatesTab"
+import FindLeadsTab from "./FindLeadsTab"
 import "./campaign.css"
 
-const TABS = [["records", "Records"], ["upload", "Upload"], ["duplicates", "Duplicates"]]
+const TABS = [["records", "Records"], ["upload", "Upload"], ["find", "Find leads"], ["duplicates", "Duplicates"]]
 
 export default function CampaignPage() {
   const [params, setParams] = useSearchParams()
@@ -43,8 +44,9 @@ export default function CampaignPage() {
       </nav>
 
       {error && <p className="cmp-error" role="alert">{error} <button type="button" onClick={load}>Retry</button></p>}
-      {tab === "records" && <RecordsTab summary={summary} onChanged={load} />}
+      {tab === "records" && <RecordsTab summary={summary} onChanged={load} startIn={params.get("bucket") || ""} />}
       {tab === "upload" && <UploadTab onDone={load} onShowRecords={() => setParams({})} />}
+      {tab === "find" && <FindLeadsTab onFound={load} onShowRecords={() => setParams({ bucket: "needs_icp" })} />}
       {tab === "duplicates" && <DuplicatesTab onDone={load} />}
     </div>
   )

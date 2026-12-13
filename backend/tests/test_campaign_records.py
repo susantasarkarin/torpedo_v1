@@ -179,6 +179,24 @@ def test_merge_keeps_the_fullest_and_the_best_address():
     assert d["campaign_bucket"] == "blocked"  # the copy had written to us
 
 
+def test_a_merged_copy_does_not_come_back_or_overwrite_the_kept_record(monkeypatch):
+    """2026-12-13: opening the old AI Database page copied leads_raw over again and did both."""
+    u1, u2 = "https://www.linkedin.com/in/asha-rao", "https://in.linkedin.com/in/asha-rao"
+    keep = lead(linkedin_url=u1, title="Head", raw_lead_id="raw1")
+    other = lead(email="old@else.com", email_status="Unknown", linkedin_url=u2, title="", company_name="Else", raw_lead_id="raw2")
+    c = client([keep, other])
+    dup.merge(c, dup.find_groups(dup.all_records(c)))
+    col = c["email_automation"]["leads_enriched"]
+    d = col.docs[0]
+    assert d["merged_linkedin"] == [u2] and d["merged_raw_ids"] == ["raw2"]
+    monkeypatch.setattr(ci, "leads_enriched", col)
+    for raw, key in (({"email": "old@else.com", "linkedin_url": u1, "title": "Old title"}, "raw9"),
+                     ({"email": None, "linkedin_url": u2, "title": "Old title"}, "raw8"),
+                     ({"email": "x@y.com", "linkedin_url": None, "title": "Old title"}, "raw2")):
+        assert ci.sync_to_enriched(raw, key) == str(keep["_id"])
+    assert len(col.docs) == 1 and col.docs[0]["title"] == "Head" and col.docs[0]["email"] == "a@acme.com"
+
+
 def test_copies_with_two_icps_go_to_needs_icp():
     p = dup.plan_merge([lead(), lead(email="b@acme.com", business="BIMwave")], DEAD)
     assert p["icp_conflict"] and p["set"]["business"] == ""
@@ -298,3 +316,11 @@ def test_every_campaign_route_needs_a_login():
     from routers.campaign_records import router
     from session_state import verify_session
     assert router.routes and all(any(d.call is verify_session for d in r.dependant.dependencies) for r in router.routes)
+
+
+def test_record_filters():
+    from routers.campaign_records import _query
+    assert _query("", "", lead_status="Neutral")["lead_status"] == {"$in": ["Neutral", "", None]}
+    assert _query("sfw", "", "", "", "Positive", "VP", "U.K.") == {
+        "campaign_bucket": "sfw", "lead_status": "Positive", "seniority_level": "VP",
+        "location": {"$regex": r"U\.K\.", "$options": "i"}}

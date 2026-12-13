@@ -63,7 +63,6 @@ const RFQReviewQueue = lazy(() => import("./pages/sales/RFQReviewQueue"))
 const RFQEstimate = lazy(() => import("./pages/sales/RFQEstimate"))
 const Accounts = lazy(() => import("./pages/sales/Accounts"))
 const ColdOutreach = lazy(() => import("./pages/sales/Outreach"))
-const AILeads = lazy(() => import("./pages/sales/campaign/AILeads"))
 const AILeadDetail = lazy(() => import("./pages/sales/campaign/AILeadDetail"))
 const SalesDashboard = lazy(() => import("./pages/sales/SalesDashboard"))
 
@@ -103,6 +102,11 @@ function RedirectOpsProjectReport() {
 function RedirectOpsSurveySources() {
   const { projectId, surveyId } = useParams()
   return <Navigate to={`/admin/operations/projects/research/${projectId}/surveys/${surveyId}`} replace />
+}
+// a lead's page before the AI Database and Campaign records became one list (2026-12-13)
+function LegacyLeadRedirect() {
+  const { leadId } = useParams()
+  return <Navigate to={`/admin/campaign/records/${leadId}`} replace />
 }
 // /admin/sales/campaign/<rest> -> /admin/campaign/<rest>,
 // /admin/sales/outreach -> /admin/campaign/outreach (query and state kept)
@@ -334,8 +338,9 @@ function App() {
             (bookmarks, Command Centre links) redirect here. */}
         <Route path="campaign" element={<LazyPage><Campaign /></LazyPage>} />
         <Route path="campaign/list" element={<Navigate to="/admin/campaign" replace />} />
-        <Route path="campaign/ai-leads" element={<LazyPage><AILeads /></LazyPage>} />
-        <Route path="campaign/ai-leads/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
+        <Route path="campaign/ai-leads" element={<Navigate to="/admin/campaign" replace />} />
+        <Route path="campaign/records/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
+        <Route path="campaign/ai-leads/:leadId" element={<LegacyLeadRedirect />} />
         <Route path="campaign/email-patterns" element={<Navigate to="/admin/campaign" replace />} />
         <Route path="campaign/workflow" element={<Navigate to="/admin/campaign" replace />} />
         <Route path="campaign/outreach" element={<LazyPage><ColdOutreach /></LazyPage>} />

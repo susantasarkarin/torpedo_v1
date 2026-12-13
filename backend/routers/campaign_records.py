@@ -30,7 +30,7 @@ router = APIRouter(prefix="/api/campaign-records", tags=["campaign-records"], de
 BUCKETS = list(cb.LABEL) + list(cb.WAITING)
 SHOWN = ("name", "email", "email_status", "title", "company_name", "company_domain", "company_industry", "location",
          "linkedin_url", "business", "campaign_bucket", "campaign_reason", "campaign_status", "classification_basket",
-         "source", "created_at")
+         "source", "created_at", "lead_status", "seniority_level")
 SUGGEST = {v: k for k, v in cb.BASKET.items()}
 EXPORT = [("Record ID", "_id"), ("First name", "first_name"), ("Last name", "last_name"), ("Full name", "name"),
           ("Email", "email"), ("Email status", "email_status"), ("Other emails", "email_alternatives"),
@@ -47,7 +47,8 @@ def _leads():
     return get_client()["email_automation"]["leads_enriched"]
 
 
-def _query(bucket: str, q: str, reason: str = "", status: str = "") -> Dict[str, Any]:
+def _query(bucket: str, q: str, reason: str = "", status: str = "", lead_status: str = "",
+           seniority: str = "", location: str = "") -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if bucket:
         if bucket not in BUCKETS:
@@ -57,6 +58,14 @@ def _query(bucket: str, q: str, reason: str = "", status: str = "") -> Dict[str,
         out["campaign_reason"] = reason
     if status:
         out["campaign_status"] = status
+    if lead_status == "Neutral":  # what the badge shows when nobody has set one
+        out["lead_status"] = {"$in": ["Neutral", "", None]}
+    elif lead_status:
+        out["lead_status"] = lead_status
+    if seniority:
+        out["seniority_level"] = seniority
+    if location.strip():
+        out["location"] = {"$regex": re.escape(location.strip()), "$options": "i"}
     q = q.strip()
     if q:
         rx = {"$regex": re.escape(q), "$options": "i"}
@@ -92,9 +101,9 @@ def summary():
 
 
 @router.get("/records")
-def records(bucket: str = "", q: str = "", reason: str = "", status: str = "",
-            page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=200)):
-    query = _query(bucket, q, reason, status)
+def records(bucket: str = "", q: str = "", reason: str = "", status: str = "", lead_status: str = "",
+            seniority: str = "", location: str = "", page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=200)):
+    query = _query(bucket, q, reason, status, lead_status, seniority, location)
     col = _leads()
     total = col.count_documents(query)
     rows = []
@@ -107,8 +116,9 @@ def records(bucket: str = "", q: str = "", reason: str = "", status: str = "",
 
 
 @router.get("/export.csv")
-def export(bucket: str = "", q: str = "", reason: str = "", status: str = "", user: str = Depends(verify_session)):
-    query = _query(bucket, q, reason, status)
+def export(bucket: str = "", q: str = "", reason: str = "", status: str = "", lead_status: str = "",
+           seniority: str = "", location: str = "", user: str = Depends(verify_session)):
+    query = _query(bucket, q, reason, status, lead_status, seniority, location)
 
     def cell(v):
         if v is None:

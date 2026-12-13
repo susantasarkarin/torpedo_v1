@@ -26,7 +26,8 @@ describe("CampaignPage", { timeout: 20000 }, () => {
     authFetch.mockReset()
     Object.assign(answers, { "/summary": summary, "/records": records, "/icp": { updated: 1 }, "/upload/preview": preview() })
     authFetch.mockImplementation(async url => {
-      const key = Object.keys(answers).find(k => String(url).split("?")[0].endsWith(`/api/campaign-records${k}`))
+      const path = String(url).split("?")[0]
+      const key = Object.keys(answers).find(k => path.endsWith(`/api/campaign-records${k}`) || path.endsWith(`/leads${k}`))
       return { ok: true, status: 200, json: async () => answers[key] }
     })
   })
@@ -45,6 +46,36 @@ describe("CampaignPage", { timeout: 20000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Cogentix Research (suggested)" }))
     await waitFor(() => expect(calls("/icp")).toHaveLength(1))
     expect(JSON.parse(calls("/icp")[0][1].body)).toEqual({ ids: ["a1"], icp: "cogentix" })
+  })
+
+  it("filters by reply status and country, and sends chosen people to Vendor Leads", async () => {
+    authFetch.mockImplementation(async url => ({ ok: true, status: 200, json: async () =>
+      String(url).includes("bulk-transfer") ? { transferred_count: 1 } : String(url).includes("/summary") ? summary : records }))
+    vi.spyOn(window, "confirm").mockReturnValue(true)
+    open()
+    await screen.findByText("Asha Rao")
+    fireEvent.change(screen.getByLabelText("Filter by reply status"), { target: { value: "Positive" } })
+    fireEvent.change(screen.getByLabelText("Filter by country"), { target: { value: "India" } })
+    await waitFor(() => expect(calls("/records?").some(([u]) => u.includes("lead_status=Positive") && u.includes("location=India"))).toBe(true))
+    fireEvent.click(await screen.findByLabelText("Choose Asha Rao"))
+    fireEvent.click(screen.getByRole("button", { name: "Vendor Leads" }))
+    await waitFor(() => expect(calls("bulk-transfer")).toHaveLength(1))
+    expect(JSON.parse(calls("bulk-transfer")[0][1].body)).toEqual({ lead_ids: ["a1"] })
+  })
+
+  it("starts a web search, and an old waiting search does not block it", async () => {
+    answers["/import/web-search/jobs"] = { jobs: [{ job_id: "old", status: "quota_exceeded", total_imported: 2673, created_at: "2026-09-29T07:42:04", config: { designations: ["BIM Manager"] } }] }
+    answers["/import/web-search"] = { success: true, job_id: "new" }
+    open("/admin/campaign?tab=find")
+    expect(await screen.findByText("BIM Manager")).toBeInTheDocument()
+    const go = screen.getByRole("button", { name: "Start search" })
+    expect(go).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("Job titles"), { target: { value: "Insights Manager" } })
+    fireEvent.change(screen.getByLabelText("Countries"), { target: { value: "India" } })
+    fireEvent.click(go)
+    await waitFor(() => expect(authFetch.mock.calls.some(([u, o]) => String(u).endsWith("/import/web-search") && o?.method === "POST")).toBe(true))
+    const sent = JSON.parse(authFetch.mock.calls.find(([u, o]) => String(u).endsWith("/import/web-search") && o)[1].body)
+    expect(sent).toMatchObject({ designation: "Insights Manager", countries: ["India"], industries: [] })
   })
 
   it("previews an upload without saving, and asks what an unknown ICP means", async () => {

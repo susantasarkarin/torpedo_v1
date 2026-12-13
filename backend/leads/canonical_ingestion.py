@@ -376,6 +376,11 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             logger.warning("sync_to_enriched: lead has neither email nor linkedin_url - skipping")
             return None
 
+        from .campaign_duplicates import merged_into
+        _kept = merged_into(leads_enriched, _email, _linkedin, raw_lead_id)
+        if _kept:
+            return str(_kept)
+
         enriched_doc = _build_enriched_doc(lead_data, raw_lead_id)
         # Owner-reviewed company role (see _apply_company_role); only when set,
         # so an update never wipes a label or block already on the record.
@@ -396,14 +401,6 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             dedup_filter = {'_id': existing_by_linkedin['_id']}
         elif _email:
             dedup_filter = {'email': _email}
-            # another address of a person whose duplicate records were merged
-            # (leads/campaign_duplicates.py): update that person, keep their address
-            if not leads_enriched.find_one(dedup_filter, {'_id': 1}):
-                _merged = leads_enriched.find_one({'merged_emails': _email}, {'_id': 1})
-                if _merged:
-                    dedup_filter = {'_id': _merged['_id']}
-                    for _k in ('email', 'email_status', 'email_source', 'email_pattern_confidence'):
-                        enriched_doc.pop(_k, None)
         else:
             dedup_filter = {'linkedin_url': _linkedin}
 
@@ -938,7 +935,6 @@ def ingest_lead(
     (The cold mail bucket is decided later, by leads/campaign_buckets.py.)
     
     NOTE: AI classification (Gemini) is NO LONGER run at import time.
-          It can still be triggered manually via bulk-classify.
     
     Args:
         payload: Raw lead data from source
