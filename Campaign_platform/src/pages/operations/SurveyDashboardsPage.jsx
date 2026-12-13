@@ -24,8 +24,19 @@ const fmt = (n) => n.toLocaleString("en-IN");
 const copy = (text, label) => navigator.clipboard.writeText(text).then(
   () => notify(`${label} copied`, "success"), () => notify("Could not copy", "error"));
 
+// A Torpedo update restarts the server for a few seconds; nginx answers 502-504 meanwhile.
+const RESTARTING = [502, 503, 504];
+const RETRIES = 10;
+const RETRY_MS = 3000;
+
 async function request(path, options = {}) {
-  const res = await authFetch(buildApiUrl(BASE + path), options);
+  let res = await authFetch(buildApiUrl(BASE + path), options);
+  const isRead = (options.method || "GET") === "GET";
+  for (let i = 0; isRead && RESTARTING.includes(res.status) && i < RETRIES; i += 1) {
+    await new Promise((done) => setTimeout(done, RETRY_MS));
+    res = await authFetch(buildApiUrl(BASE + path), options);
+  }
+  if (RESTARTING.includes(res.status)) throw new Error("Torpedo is not responding right now. Please try again in a minute.");
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const message = body.error || body.detail; // main.py's error handler sends {error}
@@ -265,6 +276,7 @@ export default function SurveyDashboardsPage() {
       </div>
 
       {error && <p className="sdb-error" role="alert">{error}</p>}
+      {!list && !error && <p className="sdb-muted" role="status">Loading…</p>}
       {list && !list.length && panel !== "new" && <p className="sdb-muted">No dashboards yet. Create one for your Zoho survey.</p>}
 
       {(panel === "new" || (panel === "settings" && current)) && (
