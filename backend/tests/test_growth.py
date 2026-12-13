@@ -50,6 +50,8 @@ def _group(docs, spec):
             (op, arg), = acc.items()
             if op == "$sum":
                 g[name] = g.get(name, 0) + _val(d, arg)
+            elif op == "$push":
+                g.setdefault(name, []).append(_val(d, arg))
             elif op == "$addToSet":
                 g.setdefault(name, [])
                 if _val(d, arg) not in g[name]:
@@ -974,3 +976,29 @@ def test_failed_drafted_publish_removes_the_new_file(gd, tmp_path, monkeypatch):
         growth.publish(gd, pid, runner=boom)
     assert not (repo / "llms.txt").exists()                  # a retry starts clean
     assert _doc(gd)["status"] == "drafted"
+
+
+# --- the review must describe the site as it is today ----------------------------------
+
+def test_fixed_audit_issues_are_not_reported_as_open(gd):
+    col = gd("x")["seo_issues"]
+    for code, status in (("orphan_page", "fixed"), ("canonical_missing", "fixed"), ("title_length", "open")):
+        col.insert_one({"site": SITE["domain"], "code": code, "status": status, "url": "https://cogentixresearch.com/a.html"})
+    assert [i["code"] for i in growth.collect(SITE, gd, NOW)["seo_issues"]] == ["title_length"]
+
+
+@pytest.mark.parametrize("status,expected", [(200, True), (404, False), (403, None), (None, None)])
+def test_a_blocked_check_is_unknown_not_missing(monkeypatch, status, expected):
+    monkeypatch.setattr(growth, "_fetch_status", lambda url: status)
+    assert growth._file_exists("https://cogentixresearch.com/robots.txt") is expected
+
+
+def test_blocked_robots_check_is_left_out_of_the_brief(gd, monkeypatch):
+    bodies = []
+    monkeypatch.setattr(growth, "collect", lambda site, gd_, now, http=None: {
+        "site": site["domain"], "bu": site.get("bu"), "window": {"start": "a", "end": "b"},
+        "gsc": GSC, "tracker": {}, "seo_issues": [], "sources": {}})
+    monkeypatch.setattr(growth, "_fetch_robots", lambda domain: "")
+    monkeypatch.setattr(growth, "_fetch_status", lambda url: 403 if url.endswith("robots.txt") else 200)
+    growth.run_site(SITE, gd, NOW, ladder_run=lambda **kw: (bodies.append(kw["body"]), dict(WAITING))[1])
+    assert json.loads(bodies[0])["site_files"] == {"llms.txt": True}
