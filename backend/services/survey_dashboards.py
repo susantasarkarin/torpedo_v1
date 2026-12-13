@@ -331,10 +331,11 @@ def _sections(dash: Dict[str, Any], columns: List[Dict[str, Any]], answers: List
 
 def summary(dash: Dict[str, Any], gd=None) -> Dict[str, Any]:
     """Completes by quota. `quotas` on the dashboard (optional) holds the plan per city:
-    {cities: [..], sections: [{title, field, gender?, groups: [{label, plan, answers?}]}]};
-    a group without answers is itself the answer."""
+    {cities: [..], sections: [{title, field, gender?, groups: [{label, plan, answers?}], also?}]};
+    a group without answers is itself the answer; `also` holds [the survey's wording, the answer it means]."""
     quotas = dash.get("quotas") or {"cities": [], "sections": []}
-    known = [{_plain(a): a for g in sec["groups"] for a in g.get("answers") or [g["label"]]} for sec in quotas["sections"]]
+    known = [{**{_plain(a): a for g in sec["groups"] for a in g.get("answers") or [g["label"]]},
+              **{_plain(text): a for text, a in sec.get("also") or []}} for sec in quotas["sections"]]
     unmatched: Dict[str, int] = {}
 
     def line(label):
