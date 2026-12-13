@@ -77,6 +77,8 @@ const SalesDashboard = lazy(() => import("./pages/sales/SalesDashboard"))
 const ClientsPage = lazy(() => import("./pages/operations/ClientsPage"))
 const VendorsPage = lazy(() => import("./pages/operations/VendorsPage"))
 const AdTrafficPage = lazy(() => import("./pages/operations/AdTrafficPage"))
+const SurveyDashboardsPage = lazy(() => import("./pages/operations/SurveyDashboardsPage"))
+const ClientQuotaPage = lazy(() => import("./pages/user/ClientQuotaPage"))
 const QREPage = lazy(() => import("./pages/operations/QREPage"))
 const ProjectsPage = lazy(() => import("./pages/operations/ProjectsPage"))
 const ProjectDetail = lazy(() => import("./pages/operations/ProjectDetail"))
@@ -264,6 +266,7 @@ function App() {
       <Route path="/takesurvey" element={<TrafficFlowParser />} />
       <Route path="/survey-start" element={<TrafficFlowParser />} />
       <Route path="/mystery-shopper/:auditId" element={<MysteryShopperForm />} />
+      <Route path="/quotas/:slug" element={<LazyPage><ClientQuotaPage /></LazyPage>} />
       <Route path="/survey-error" element={<SurveyError />} />
       <Route path="/nosurvey" element={<SurveyError />} />
       <Route path="/adpixel" element={<AdPixelThankYou />} />
@@ -415,6 +418,7 @@ function App() {
         <Route path="operations/clients" element={<LazyPage><ClientsPage /></LazyPage>} />
         <Route path="operations/vendors" element={<LazyPage><VendorsPage /></LazyPage>} />
         <Route path="operations/ad-traffic" element={<LazyPage><AdTrafficPage /></LazyPage>} />
+        <Route path="operations/survey-dashboards" element={<LazyPage><SurveyDashboardsPage /></LazyPage>} />
         {/* Operations > Projects is the Research Desk list; the flat legacy list lives at /classic.
             Static segments ("classic", "research") outrank the :projectId param route in RR v6/v7. */}
         <Route path="operations/projects" element={<LazyPage><OpsProjectsList /></LazyPage>} />

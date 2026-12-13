@@ -1495,6 +1495,9 @@ from routers import ops_dashboard as ops_dashboard_router  # Operations dashboar
 app.include_router(ops_dashboard_router.router)
 from routers import ad_traffic as ad_traffic_router  # Ad Traffic module: sources, vendor, entry links (2026-12-05)
 app.include_router(ad_traffic_router.router)
+from routers import survey_dashboards as survey_dashboards_router  # completes by quota, from Google Sheets (2026-12-13)
+app.include_router(survey_dashboards_router.router)
+app.include_router(survey_dashboards_router.public_router)
 # --- Knowledge Base: past research work + email threads via kb-search (2026-12-04) ---
 from routers import knowledge_base as knowledge_base_router
 app.include_router(knowledge_base_router.router)
