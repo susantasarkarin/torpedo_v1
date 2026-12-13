@@ -103,14 +103,6 @@ export const fetchLeadsByStatus = (campaignId, status = "all", page = 1, limit =
   );
 };
 
-// ── Dual-Fit ──────────────────────────────────────────────────────────────────
-
-export const enrollDualFit = () =>
-  authFetch(buildApiUrl("/api/cold-outreach/dual-fit/enroll"), {
-    method: "POST",
-    headers: auth(),
-  });
-
 // ── Mailboxes ─────────────────────────────────────────────────────────────────
 
 export const addMailbox = (mailboxData) =>

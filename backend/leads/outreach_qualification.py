@@ -246,8 +246,8 @@ def is_bounce_suppressed(email: str) -> bool:
     True when this address is on the real bounce-suppression list.
 
     Reads torpedo.outreach_bounce_suppression — the collection
-    cold_outreach_router.py's own enrollment check (_enroll_basket_leads)
-    populates and consults directly. Nothing in this module ever checked it
+    cold_outreach_router.py populates and leads/campaign_buckets.py
+    consults directly. Nothing in this module ever checked it
     before; SuppressionListManager's email_automation.suppression_list is a
     separate, currently-unfed explicit-suppression store (unsubscribe/
     complaint additions via .add()), not a wrong pointer to the same data —

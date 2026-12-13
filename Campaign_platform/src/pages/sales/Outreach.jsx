@@ -6,7 +6,7 @@
  *   A — Survey Fieldwork   (indira@surveyfieldwork.com)
  *   B — Cogentix Research  (meera@cogentixresearch.com)
  *   C — BIMwave            (susanta@bimwaveconsultants.com)
- *   D — Dual Fit           (all 3 in score order, 21-day gap)
+ * Who is in each bucket comes from the ICP on the Campaign page.
  */
 import { useState, useEffect, useCallback } from "react"
 import {
@@ -22,7 +22,6 @@ import {
   saveContext as saveContextApi,
   fetchCampaignStats,
   fetchLeadsByStatus as fetchLeadsByStatusApi,
-  enrollDualFit as enrollDualFitApi,
   addMailbox as addMailboxApi,
   removeMailbox as removeMailboxApi,
   addSuppression as addSuppressionApi,
@@ -41,7 +40,6 @@ const BUSINESSES = [
   { key: "sfw",      label: "Survey Fieldwork",  basket: "A", color: "#166534", bg: "#dcfce7", border: "#6ee7b7", icon: "📊" },
   { key: "cogentix", label: "Cogentix Research",  basket: "B", color: "#5b21b6", bg: "#ede9fe", border: "#c4b5fd", icon: "🔍" },
   { key: "bimwave",  label: "BIMwave",            basket: "C", color: "#d17f08", bg: "#fdf4e7", border: "#fde68a", icon: "🏗️" },
-  { key: "dual_fit", label: "Dual Fit",           basket: "D", color: "#0e7490", bg: "#cffafe", border: "#67e8f9", icon: "⚡" },
 ]
 
 const STEP_DAYS = [1, 4, 7, 12]
@@ -53,9 +51,8 @@ function Outreach() {
   const [mailboxes, setMailboxes] = useState([])
   const [suppStats, setSuppStats] = useState({ total_suppressed: 0 })
   const [basketCounts, setBasketCounts] = useState({})  // { A: 123, B: 456, ... }
-  const [totalLeads, setTotalLeads] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [selectedBiz, setSelectedBiz] = useState(null)   // "sfw" | "cogentix" | "bimwave" | "dual_fit"
+  const [selectedBiz, setSelectedBiz] = useState(null)   // "sfw" | "cogentix" | "bimwave"
   const [activeTab, setActiveTab] = useState("templates") // "templates" | "stats" | "mailboxes" | "suppression"
   const [actionMsg, setActionMsg] = useState("")
 
@@ -103,7 +100,7 @@ function Outreach() {
         fetchMailboxes(),
         fetchSuppressionStats(),
       ])
-      if (cRes.ok) { const d = await cRes.json(); setCampaigns(d.campaigns || []); setBasketCounts(d.basket_counts || {}); setTotalLeads(d.total_leads || 0) }
+      if (cRes.ok) { const d = await cRes.json(); setCampaigns(d.campaigns || []); setBasketCounts(d.basket_counts || {}) }
       if (mRes.ok) { const d = await mRes.json(); setMailboxes(d.mailboxes || []) }
       if (sRes.ok) { const d = await sRes.json(); setSuppStats(d) }
     } catch (e) {
@@ -249,12 +246,6 @@ function Outreach() {
     else flash("Failed to save context")
   }
 
-  const enrollDualFit = async () => {
-    const res = await enrollDualFitApi()
-    if (res.ok) flash("Dual Fit enrollment started in background")
-    else flash("Enrollment failed")
-  }
-
   const addMailbox = async () => {
     setAddingMailbox(true)
     const res = await addMailboxApi(mailboxForm)
@@ -288,12 +279,12 @@ function Outreach() {
   }
 
   // ── Render helpers ─────────────────────────────────────────────────────────
-  const selectedCampaign = selectedBiz && selectedBiz !== "dual_fit"
+  const selectedCampaign = selectedBiz
     ? getCampaignForBiz(selectedBiz)
     : null
 
   const bizMailboxes = selectedBiz
-    ? mailboxes.filter(m => m.business === (selectedBiz === "dual_fit" ? null : selectedBiz))
+    ? mailboxes.filter(m => m.business === selectedBiz)
     : []
 
   const statsRate = (num, denom) =>
@@ -314,7 +305,7 @@ function Outreach() {
         <div className="header-left">
           <h1 className="cx-page-title">Cold Outreach</h1>
           <p className="subtitle">
-            {totalLeads.toLocaleString()} AI leads · 4-step sequences · {suppStats.total_suppressed.toLocaleString()} bounced addresses suppressed globally
+            4-step sequences · {suppStats.total_suppressed.toLocaleString()} bounced addresses suppressed globally
           </p>
         </div>
       </div>
@@ -333,9 +324,9 @@ function Outreach() {
       )}
 
       {/* ── Business cards ───────────────────────────────────────────────── */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16, marginBottom: 24 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16, marginBottom: 24 }}>
         {BUSINESSES.map(biz => {
-          const campaign = biz.key === "dual_fit" ? null : getCampaignForBiz(biz.key)
+          const campaign = getCampaignForBiz(biz.key)
           const stats = campaign?.stats || { enrolled: 0, sent: 0, opened: 0, replied: 0 }
           const basketTotal = basketCounts[biz.basket] || 0
           const isActive = campaign?.is_active
@@ -365,78 +356,46 @@ function Outreach() {
                 </span>
               </div>
 
-              {biz.key === "dual_fit" ? (
-                <div style={{ color: "#5c5c5c", fontSize: "0.875rem" }}>
-                  <div>Enrolled in all 3 sequences</div>
-                  <div style={{ marginTop: 4 }}>Score-ordered · 21d gap</div>
-                  <div style={{ marginTop: 8, fontWeight: 600, color: "#1a1a1a", fontSize: "0.95rem" }}>{basketTotal.toLocaleString()} <span style={{ fontSize: "0.875rem", color: "#5c5c5c", fontWeight: 400 }}>leads</span></div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
+                <Stat label="Enrolled" value={`${stats.enrolled?.toLocaleString()} / ${basketTotal.toLocaleString()}`} />
+                <Stat label="Sent" value={stats.sent?.toLocaleString()} />
+                <Stat label="Open Rate" value={statsRate(stats.opened, stats.sent)} />
+                <Stat label="Reply Rate" value={statsRate(stats.replied, stats.sent)} />
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{
+                  padding: "2px 8px", borderRadius: 9999, fontSize: "0.875rem", fontWeight: 600,
+                  background: campaign ? (isActive ? "#dcfce7" : "#fef9c3") : "#f5f3ef",
+                  color: campaign ? (isActive ? "#15803d" : "#854d0e") : "#5c5c5c",
+                }}>
+                  {campaign ? (isActive ? "● Active" : "⏸ Paused") : "○ Not created"}
+                </span>
+
+                {!campaign ? (
                   <button
-                    style={{ marginTop: 12, width: "100%", padding: "8px", borderRadius: 8, border: "none", background: "#0e7490", color: "#fff", fontWeight: 600, cursor: "pointer", fontSize: "0.875rem" }}
-                    onClick={(e) => { e.stopPropagation(); enrollDualFit() }}
-                  >
-                    ⚡ Enroll Dual Fit
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
-                    <Stat label="Enrolled" value={`${stats.enrolled?.toLocaleString()} / ${basketTotal.toLocaleString()}`} />
-                    <Stat label="Sent" value={stats.sent?.toLocaleString()} />
-                    <Stat label="Open Rate" value={statsRate(stats.opened, stats.sent)} />
-                    <Stat label="Reply Rate" value={statsRate(stats.replied, stats.sent)} />
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={{
-                      padding: "2px 8px", borderRadius: 9999, fontSize: "0.875rem", fontWeight: 600,
-                      background: campaign ? (isActive ? "#dcfce7" : "#fef9c3") : "#f5f3ef",
-                      color: campaign ? (isActive ? "#15803d" : "#854d0e") : "#5c5c5c",
-                    }}>
-                      {campaign ? (isActive ? "● Active" : "⏸ Paused") : "○ Not created"}
-                    </span>
-
-                    {!campaign ? (
-                      <button
-                        style={{ padding: "5px 12px", borderRadius: 6, border: "none", background: "#e8910a", color: "#fff", fontSize: "0.875rem", fontWeight: 600, cursor: "pointer" }}
-                        onClick={(e) => { e.stopPropagation(); createCampaign(biz.key) }}
-                      >+ Create</button>
-                    ) : isActive ? (
-                      <button
-                        style={{ padding: "5px 12px", borderRadius: 6, border: "1px solid #e8e4dc", background: "#fff", fontSize: "0.875rem", cursor: "pointer" }}
-                        onClick={(e) => { e.stopPropagation(); pauseCampaign(campaign.campaign_id) }}
-                      >⏸ Pause</button>
-                    ) : (
-                      <button
-                        style={{ padding: "5px 12px", borderRadius: 6, border: "none", background: "#16a34a", color: "#fff", fontSize: "0.875rem", fontWeight: 600, cursor: "pointer" }}
-                        onClick={(e) => { e.stopPropagation(); campaign.launched_at ? resumeCampaign(campaign.campaign_id) : launchCampaign(campaign.campaign_id) }}
-                      >{campaign.launched_at ? "▶ Resume" : "🚀 Launch"}</button>
-                    )}
-                  </div>
-                </>
-              )}
+                    style={{ padding: "5px 12px", borderRadius: 6, border: "none", background: "#e8910a", color: "#fff", fontSize: "0.875rem", fontWeight: 600, cursor: "pointer" }}
+                    onClick={(e) => { e.stopPropagation(); createCampaign(biz.key) }}
+                  >+ Create</button>
+                ) : isActive ? (
+                  <button
+                    style={{ padding: "5px 12px", borderRadius: 6, border: "1px solid #e8e4dc", background: "#fff", fontSize: "0.875rem", cursor: "pointer" }}
+                    onClick={(e) => { e.stopPropagation(); pauseCampaign(campaign.campaign_id) }}
+                  >⏸ Pause</button>
+                ) : (
+                  <button
+                    style={{ padding: "5px 12px", borderRadius: 6, border: "none", background: "#16a34a", color: "#fff", fontSize: "0.875rem", fontWeight: 600, cursor: "pointer" }}
+                    onClick={(e) => { e.stopPropagation(); campaign.launched_at ? resumeCampaign(campaign.campaign_id) : launchCampaign(campaign.campaign_id) }}
+                  >{campaign.launched_at ? "▶ Resume" : "🚀 Launch"}</button>
+                )}
+              </div>
             </div>
           )
         })}
       </div>
 
-      {/* ── Basket breakdown summary ─────────────────────────────────────── */}
-      {totalLeads > 0 && (
-        <div style={{ display: "flex", gap: 12, marginBottom: 20, flexWrap: "wrap", fontSize: "0.875rem", color: "#5c5c5c" }}>
-          {basketCounts["E"] > 0 && (
-            <span style={{ background: "#f5f3ef", padding: "4px 10px", borderRadius: 6 }}>
-              Basket E (Nurture): <strong style={{ color: "#4a4a4a" }}>{basketCounts["E"].toLocaleString()}</strong>
-            </span>
-          )}
-          {BUSINESSES.map(b => (
-            <span key={b.basket} style={{ background: "#f5f3ef", padding: "4px 10px", borderRadius: 6 }}>
-              {b.basket}: <strong style={{ color: "#4a4a4a" }}>{(basketCounts[b.basket] || 0).toLocaleString()}</strong>
-            </span>
-          ))}
-        </div>
-      )}
-
       {/* ── Detail panel ─────────────────────────────────────────────────── */}
-      {selectedBiz && selectedBiz !== "dual_fit" && (
+      {selectedBiz && (
         <div style={{ background: "#fff", border: "1px solid #e8e4dc", borderRadius: 12, overflow: "hidden" }}>
           {/* Tab bar */}
           <div style={{ display: "flex", borderBottom: "1px solid #e8e4dc", background: "#faf9f7" }}>

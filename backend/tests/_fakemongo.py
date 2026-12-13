@@ -94,6 +94,20 @@ class FakeCollection:
                 for k in (upd.get("$unset") or {}):
                     self._unset_path(d, k)
 
+    def bulk_write(self, ops, ordered=True):
+        for op in ops:
+            if hasattr(op, "_filter"):
+                upd = dict(op._doc)
+                add = upd.pop("$addToSet", None)
+                self.update_one(op._filter, upd, upsert=bool(getattr(op, "_upsert", False)))
+                for d in self.docs:
+                    if add and _match(d, op._filter):
+                        for k, v in add.items():
+                            if v not in d.setdefault(k, []):
+                                d[k].append(v)
+            else:
+                self.insert_one(op._doc)
+
     def delete_one(self, q):
         for i, d in enumerate(self.docs):
             if _match(d, q):

@@ -53,9 +53,8 @@ const PanelSettings = lazy(() => import("./pages/panel-admin/PanelSettings"))
 const PanelMemberDetail = lazy(() => import("./pages/panel-admin/PanelMemberDetail"))
 
 // Sales Pages
-const Campaign = lazy(() => import("./pages/sales/Campaign"))
+const Campaign = lazy(() => import("./pages/campaign/CampaignPage"))
 const Leads = lazy(() => import("./pages/sales/Leads"))
-const LeadsImport = lazy(() => import("./pages/sales/LeadsImport"))
 const Contacts = lazy(() => import("./pages/sales/Contacts"))
 const ContactsImport = lazy(() => import("./pages/sales/ContactsImport"))
 const CompanyDetail = lazy(() => import("./pages/sales/CompanyDetail"))
@@ -63,11 +62,8 @@ const RFQ = lazy(() => import("./pages/sales/RFQ"))
 const RFQReviewQueue = lazy(() => import("./pages/sales/RFQReviewQueue"))
 const RFQEstimate = lazy(() => import("./pages/sales/RFQEstimate"))
 const Accounts = lazy(() => import("./pages/sales/Accounts"))
-const List = lazy(() => import("./pages/sales/campaign/List"))
-const EmailPatterns = lazy(() => import("./pages/sales/campaign/EmailPatterns"))
 const ColdOutreach = lazy(() => import("./pages/sales/Outreach"))
 const AILeads = lazy(() => import("./pages/sales/campaign/AILeads"))
-const Workflow = lazy(() => import("./pages/sales/campaign/Workflow"))
 const AILeadDetail = lazy(() => import("./pages/sales/campaign/AILeadDetail"))
 const SalesDashboard = lazy(() => import("./pages/sales/SalesDashboard"))
 
@@ -321,7 +317,7 @@ function App() {
         {/* Sales Routes */}
         <Route path="sales" element={<LazyPage><SalesDashboard /></LazyPage>} />
         <Route path="sales/leads" element={<LazyPage><Leads /></LazyPage>} />
-        <Route path="sales/leads/import" element={<LazyPage><LeadsImport /></LazyPage>} />
+        <Route path="sales/leads/import" element={<Navigate to="/admin/campaign?tab=upload" replace />} />
         <Route path="sales/contacts" element={<LazyPage><Contacts /></LazyPage>} />
         <Route path="sales/contacts/import" element={<LazyPage><ContactsImport /></LazyPage>} />
         <Route path="sales/companies/:companyName" element={<LazyPage><CompanyDetail /></LazyPage>} />
@@ -337,11 +333,11 @@ function App() {
             The old /admin/sales/campaign/* and /admin/sales/outreach URLs
             (bookmarks, Command Centre links) redirect here. */}
         <Route path="campaign" element={<LazyPage><Campaign /></LazyPage>} />
-        <Route path="campaign/list" element={<LazyPage><List /></LazyPage>} />
+        <Route path="campaign/list" element={<Navigate to="/admin/campaign" replace />} />
         <Route path="campaign/ai-leads" element={<LazyPage><AILeads /></LazyPage>} />
         <Route path="campaign/ai-leads/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
-        <Route path="campaign/email-patterns" element={<LazyPage><EmailPatterns /></LazyPage>} />
-        <Route path="campaign/workflow" element={<LazyPage><Workflow /></LazyPage>} />
+        <Route path="campaign/email-patterns" element={<Navigate to="/admin/campaign" replace />} />
+        <Route path="campaign/workflow" element={<Navigate to="/admin/campaign" replace />} />
         <Route path="campaign/outreach" element={<LazyPage><ColdOutreach /></LazyPage>} />
         <Route path="sales/campaign/*" element={<LegacyCampaignRedirect />} />
         <Route path="sales/outreach" element={<LegacyCampaignRedirect />} />
