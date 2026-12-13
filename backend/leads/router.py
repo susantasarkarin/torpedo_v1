@@ -1,7 +1,6 @@
 """
 The lead routes the screens use: Sales > Leads, Sales > Contacts and the lead
-page. Campaign records, upload, duplicates and buckets are in
-routers/campaign_records.py.
+page.
 """
 
 import asyncio
@@ -537,13 +536,15 @@ async def update_lead_icp_endpoint(lead_id: str, data: dict = Body(...)):
         # vendors live in the Vendor module, not Sales > Leads
         from .vendor_module import move_company_leads
         moved = move_company_leads(leads_enriched_collection.database, name, domain)
-    # the ICP column decides the cold mail bucket, so it moves with the company
-    from . import campaign_buckets
+    # the ICP column is what the check before a cold mail reads, so it moves with the company
+    from .icp_check import NO_FIT, icp_label
     ids = [d["_id"] for d in leads_enriched_collection.find(
         {"$or": company_fit._company_ors(name, domain) + [{"_id": obj_id}]}, {"_id": 1})]
-    icp = {"A": "sfw", "B": "cogentix", "C": "bimwave", "E": campaign_buckets.NO_FIT}.get(segment)
+    icp = {"A": "sfw", "B": "cogentix", "C": "bimwave", "E": NO_FIT}.get(segment)
     if icp:
-        campaign_buckets.set_icp(leads_enriched_collection.database.client, ids, icp, by="lead page")
+        leads_enriched_collection.update_many({"_id": {"$in": ids}}, {"$set": {
+            "business": icp_label(icp), "business_how": "set by a person", "business_by": "lead page",
+            "business_at": datetime.utcnow()}})
     return {"success": True, "segment": segment, "company": name or domain,
             "relationship": rel, "leads_updated": result.get("rebasketed", 0),
             "moved_to_vendor_leads": moved}

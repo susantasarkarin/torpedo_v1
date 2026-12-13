@@ -279,13 +279,16 @@ def list_campaigns():
         enrolled = db["outreach_leads_v2"].count_documents({"campaign_id": cid})
         c["stats"]["enrolled"] = enrolled
 
-    # Records per bucket, decided by the ICP column (leads/campaign_buckets.py)
-    bucket_counts = {row["_id"]: row["count"] for row in leads_enriched.aggregate(
-        [{"$group": {"_id": "$campaign_bucket", "count": {"$sum": 1}}}]) if row["_id"]}
+    # Records per brand, by the ICP column
+    from leads.icp_check import parse_icp
+    bucket_counts: Dict[Optional[str], int] = {}
+    for row in leads_enriched.aggregate([{"$group": {"_id": "$business", "count": {"$sum": 1}}}]):
+        icp = parse_icp(row["_id"])
+        bucket_counts[icp] = bucket_counts.get(icp, 0) + row["count"]
     basket_counts = {basket: bucket_counts.get(biz, 0) for basket, biz in BASKET_BUSINESS.items()}
     total_leads = leads_enriched.count_documents({})
     total_with_email = leads_enriched.count_documents({"email": {"$exists": True, "$ne": ""}})
-    no_basket = bucket_counts.get("needs_icp", 0)
+    no_basket = bucket_counts.get(None, 0)
 
     return {
         "campaigns": campaigns,
@@ -680,7 +683,7 @@ def remove_step_attachment(campaign_id: str, step_number: int, filename: str):
 
 
 @router.post("/campaigns/{campaign_id}/launch")
-def launch_campaign(campaign_id: str, background_tasks: BackgroundTasks):
+def launch_campaign(campaign_id: str):
     db = get_db()
     campaign = db["outreach_campaigns_v2"].find_one({"campaign_id": campaign_id})
     if not campaign:
@@ -691,10 +694,7 @@ def launch_campaign(campaign_id: str, background_tasks: BackgroundTasks):
         {"$set": {"is_active": True, "launched_at": datetime.utcnow(), "updated_at": datetime.utcnow()}},
     )
 
-    # Enroll leads in background so the response is fast
-    background_tasks.add_task(run_enrollment_sync, "launch")
-
-    return {"ok": True, "message": "Campaign launched. Enrollment running in background."}
+    return {"ok": True, "message": "Campaign launched."}
 
 
 @router.post("/campaigns/{campaign_id}/pause")
@@ -1306,23 +1306,6 @@ _COOLDOWN_SECONDS = 900  # 15 minutes after a 429 error
 # in workflow_status "error" rather than retried indefinitely.
 _RETRY_BACKOFF_MINUTES = 5
 _MAX_SEND_ATTEMPTS = 5
-
-# Periodic catch-up enrollment interval for active campaigns.
-_ENROLL_SYNC_INTERVAL_SECONDS = int(
-    os.getenv("OUTREACH_ENROLL_SYNC_INTERVAL_SECONDS", "900")
-)
-
-
-def run_enrollment_sync(trigger: str = "scheduled") -> dict:
-    """Put every record in the cold mail bucket its ICP says
-    (leads/campaign_buckets.py, the only place that decides)."""
-    from leads import campaign_buckets
-    try:
-        return campaign_buckets.sync()
-    except Exception as e:
-        logger.error(f"[Outreach] Bucket sync ({trigger}) failed: {e}", exc_info=True)
-        return {"error": str(e)}
-
 
 def _require_gmail() -> bool:
     """
@@ -2260,10 +2243,9 @@ def _process_one_outreach_lead(db, lead_record: dict) -> bool:
         # ICP gate, every step (leads/icp_check.py; owner 2026-10-21: "if
         # everything is aligned and correct then only start sending mails").
         # The company's industry (its website / LinkedIn page) gives the
-        # campaign, the local model checks it for this person; only when the
-        # two agree does mail go out. Wrong campaign -> retired here (the ICP
-        # job moves the person to the right one and mails them from step 1);
-        # not checked yet -> held, re-tried in an hour.
+        # campaign; only when it and the record's ICP agree does mail go out.
+        # Wrong campaign, client, vendor, not interested -> retired here;
+        # no ICP yet -> held, re-tried in an hour.
         from leads import company_fit as _company_fit
         if _company_fit.enforce():
             from leads import icp_check as _icp_check
@@ -2412,9 +2394,8 @@ def _process_one_outreach_lead(db, lead_record: dict) -> bool:
             except Exception:
                 email_source_flag = ""
 
-        # CONTAINMENT (2026-08-28): a per-send equivalent of the enrollment
-        # check in leads/campaign_buckets.py, for leads that were enrolled before
-        # that check existed. Hard, unconditional skip - distinct from the
+        # CONTAINMENT (2026-08-28): for leads that were enrolled
+        # before guessed addresses were refused at enrollment. Hard, unconditional skip - distinct from the
         # reactive domain-blacklist logic below, which only trips once a
         # domain has already accumulated enough bounces; a guessed address
         # at a domain with no send history yet would otherwise sail through
@@ -2939,16 +2920,6 @@ def process_due_outreach_sends() -> dict:
         _record_config_hold(db, _hold)
         if _hold:
             return {"processed": 0, "sent": 0, "skipped": 0, "held": _hold}
-
-        # NOTE: catch-up enrollment deliberately does NOT run here. It used to,
-        # and because it scans every basket's leads_enriched rows plus the full
-        # suppression and already-enrolled sets for each active campaign, a
-        # single cycle could take ~8 minutes — far longer than this job's 60s
-        # interval. APScheduler caps the job at one running instance, so every
-        # subsequent tick was dropped with "maximum number of running instances
-        # reached" and sends stalled for minutes at a time. Enrollment now has
-        # its own job (run_enrollment_sync, registered in main.py) so a slow
-        # scan can never block sending.
 
         # Get active campaigns (campaigns use is_active flag, not status)
         active_campaigns = list(db["outreach_campaigns_v2"].find(

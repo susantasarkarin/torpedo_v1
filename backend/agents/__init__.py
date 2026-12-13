@@ -1,7 +1,7 @@
 """
 Agents used by outreach, the mail pool, marketing and the panel. The lead
 generation agents (company discovery, contact finder, enricher, scorer) were
-removed on 2026-12-13: Campaign records come from uploads only.
+removed on 2026-12-13.
 """
 
 from .base_agent import BaseAgent, AgentResult

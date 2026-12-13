@@ -1,6 +1,6 @@
 /**
- * AI Lead Detail Page - Zoho CRM Style
- * Path: /admin/campaign/records/:leadId
+ * Lead Detail Page - Zoho CRM Style
+ * Path: /admin/sales/leads/:leadId
  */
 
 import React, { useState, useEffect, useRef } from "react";

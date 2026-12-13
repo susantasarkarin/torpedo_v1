@@ -162,20 +162,3 @@ def score_outreach_leads(client, statuses: Iterable[str] = ("not_started", "skip
     return {"counts": dict(counts), "samples": dict(samples),
             "evidence": {"delivered": len(ev.delivered), "bounced": len(ev.bounced),
                          "wrote_to_us": len(ev.wrote_to_us), "domains_with_patterns": len(ev.patterns)}}
-
-
-def score_waiting_records(client, apply: bool = False) -> Dict[str, int]:
-    """Verdict for every record waiting in Campaign > "Email check". A `valid`
-    one is let into its bucket by the next leads/campaign_buckets.sync()."""
-    ev = Evidence(client)
-    col = client["email_automation"]["leads_enriched"]
-    counts: Counter = Counter()
-    now = datetime.utcnow()
-    for lead in col.find({"campaign_bucket": "check_email"}, {"email": 1, "name": 1, "verification_status_inhouse": 1}):
-        r = verify(lead.get("email"), lead.get("name"), ev)
-        counts[r["verdict"]] += 1
-        status = f"inhouse:{r['verdict']}"
-        if apply and lead.get("verification_status_inhouse") != status:
-            col.update_one({"_id": lead["_id"]}, {"$set": {
-                "verification_status_inhouse": status, "inhouse_verification": {**r, "at": now}}})
-    return dict(counts)

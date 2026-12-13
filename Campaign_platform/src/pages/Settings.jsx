@@ -99,8 +99,6 @@ function Settings() {
   // Cost Analytics state
 
 
-  // AI Database state
-
   // AI Config (Business Unit) state
   const [buUnits, setBuUnits] = useState([])
   const [buSelected, setBuSelected] = useState(null)

@@ -333,7 +333,7 @@ def _route_mail_lead(lead_id: str, email: str, is_inbound: bool,
                      source_email_id: Any) -> Optional[str]:
     """A person who writes to us is never cold-mailed: they go to the warm queue
     for a human ("warm"). Anyone else waits for an ICP like every other record
-    (leads/campaign_buckets.py). Never raises."""
+    (leads/icp_check.py). Never raises."""
     if not is_inbound:
         return None
     try:

@@ -57,8 +57,8 @@ def _names(row: Dict[str, Any], lead: Dict[str, Any]):
 
 
 def _campaign_for(tdb, lead: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The campaign of the record's ICP (leads/campaign_buckets.py); none without one."""
-    from leads.campaign_buckets import LABEL, parse_icp
+    """The campaign of the record's ICP (leads/icp_check.py); none without one."""
+    from leads.icp_check import LABEL, parse_icp
     biz = parse_icp(lead.get("business"))
     return tdb["outreach_campaigns_v2"].find_one({"business": biz, "is_active": True}) if biz in LABEL else None
 

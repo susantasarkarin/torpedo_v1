@@ -60,12 +60,13 @@ configs, not authored.
 
 ---
 
-## 2-3. Campaign records
+## 2-3. Removed
 
-Records come from files uploaded in Campaign (columns, duplicates, then the cold
-mail bucket from the ICP column) and from Gmail, forms and Contacts. The web
-search, AI enrichment, AI classification and lead-gen MCP server were removed on
-2026-12-13; nothing looks people up or guesses an ICP.
+The AI Database and Records & Buckets pages, with upload, duplicate merging and
+the job that sorted records into cold mail buckets, were removed on 2026-12-13.
+Nothing adds people to the cold mail queue now. People still arrive from Gmail,
+forms and Contacts; `leads/icp_check.py` decides before each send whether a
+queued person may be mailed.
 
 ## 4. Preview, then send
 

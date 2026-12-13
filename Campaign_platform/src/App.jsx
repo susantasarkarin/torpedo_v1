@@ -53,7 +53,6 @@ const PanelSettings = lazy(() => import("./pages/panel-admin/PanelSettings"))
 const PanelMemberDetail = lazy(() => import("./pages/panel-admin/PanelMemberDetail"))
 
 // Sales Pages
-const Campaign = lazy(() => import("./pages/campaign/CampaignPage"))
 const Leads = lazy(() => import("./pages/sales/Leads"))
 const Contacts = lazy(() => import("./pages/sales/Contacts"))
 const ContactsImport = lazy(() => import("./pages/sales/ContactsImport"))
@@ -103,10 +102,10 @@ function RedirectOpsSurveySources() {
   const { projectId, surveyId } = useParams()
   return <Navigate to={`/admin/operations/projects/research/${projectId}/surveys/${surveyId}`} replace />
 }
-// a lead's page before the AI Database and Campaign records became one list (2026-12-13)
+// a person's page while it was under Campaign (until 2026-12-13)
 function LegacyLeadRedirect() {
   const { leadId } = useParams()
-  return <Navigate to={`/admin/campaign/records/${leadId}`} replace />
+  return <Navigate to={`/admin/sales/leads/${leadId}`} replace />
 }
 // /admin/sales/campaign/<rest> -> /admin/campaign/<rest>,
 // /admin/sales/outreach -> /admin/campaign/outreach (query and state kept)
@@ -321,7 +320,8 @@ function App() {
         {/* Sales Routes */}
         <Route path="sales" element={<LazyPage><SalesDashboard /></LazyPage>} />
         <Route path="sales/leads" element={<LazyPage><Leads /></LazyPage>} />
-        <Route path="sales/leads/import" element={<Navigate to="/admin/campaign" replace />} />
+        <Route path="sales/leads/import" element={<Navigate to="/admin/sales/leads" replace />} />
+        <Route path="sales/leads/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
         <Route path="sales/contacts" element={<LazyPage><Contacts /></LazyPage>} />
         <Route path="sales/contacts/import" element={<LazyPage><ContactsImport /></LazyPage>} />
         <Route path="sales/companies/:companyName" element={<LazyPage><CompanyDetail /></LazyPage>} />
@@ -336,14 +336,11 @@ function App() {
         {/* Campaign -- its own module since 2026-12-01 (was Sales > Campaign).
             The old /admin/sales/campaign/* and /admin/sales/outreach URLs
             (bookmarks, Command Centre links) redirect here. */}
-        <Route path="campaign" element={<LazyPage><Campaign /></LazyPage>} />
-        <Route path="campaign/list" element={<Navigate to="/admin/campaign?tab=records" replace />} />
-        <Route path="campaign/ai-leads" element={<Navigate to="/admin/campaign?tab=records" replace />} />
-        <Route path="campaign/records/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
+        <Route path="campaign" element={<Navigate to="/admin/campaign/outreach" replace />} />
+        <Route path="campaign/records/:leadId" element={<LegacyLeadRedirect />} />
         <Route path="campaign/ai-leads/:leadId" element={<LegacyLeadRedirect />} />
-        <Route path="campaign/email-patterns" element={<Navigate to="/admin/campaign" replace />} />
-        <Route path="campaign/workflow" element={<Navigate to="/admin/campaign" replace />} />
         <Route path="campaign/outreach" element={<LazyPage><ColdOutreach /></LazyPage>} />
+        <Route path="campaign/*" element={<Navigate to="/admin/campaign/outreach" replace />} />
         <Route path="sales/campaign/*" element={<LegacyCampaignRedirect />} />
         <Route path="sales/outreach" element={<LegacyCampaignRedirect />} />
 

@@ -42,6 +42,23 @@ except Exception as e:
     logger.warning(f"Could not create linkedin_url index: {e}")
 
 
+def merged_into(leads, email: Any = None, linkedin_url: Any = None, raw_lead_id: Any = None):
+    """The kept record's _id when this is a copy that was merged away, else None.
+    Every path that copies leads_raw into leads_enriched asks this first, so a
+    merged copy neither comes back nor overwrites the record that was kept."""
+    if raw_lead_id and (d := leads.find_one({"merged_raw_ids": str(raw_lead_id)}, {"_id": 1})):
+        return d["_id"]
+    email, url = str(email or "").strip().lower(), str(linkedin_url or "").strip()
+    if email:
+        if d := leads.find_one({"merged_emails": email}, {"_id": 1}):
+            return d["_id"]
+        if leads.find_one({"email": email}, {"_id": 1}):
+            return None
+    if url and (d := leads.find_one({"merged_linkedin": url}, {"_id": 1})):
+        return d["_id"]
+    return None
+
+
 def log_ingestion_event(email: str, source: str, action: str, lead_id: str = None, error: str = None):
     """Log ingestion events for monitoring and debugging."""
     try:
@@ -375,7 +392,6 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             logger.warning("sync_to_enriched: lead has neither email nor linkedin_url - skipping")
             return None
 
-        from .campaign_duplicates import merged_into
         _kept = merged_into(leads_enriched, _email, _linkedin, raw_lead_id)
         if _kept:
             return str(_kept)
@@ -760,7 +776,6 @@ def ingest_lead(
     5. Determine lead bracket
     6. insert_into_leads_raw
     7. ALWAYS run rule-based ICP basket classification + sync to leads_enriched
-    (The cold mail bucket is decided later, by leads/campaign_buckets.py.)
     
     NOTE: AI classification (Gemini) is NO LONGER run at import time.
     

@@ -8,18 +8,16 @@
 
 export const MODULES = [
   // Campaign is its own module (was the first group of Sales until
-  // 2026-12-01): a record starts in Records & Buckets, becomes a Sales Lead
-  // once there is two-way mail, and a Contact from the discovery call on.
+  // 2026-12-01). It holds only Cold Outreach since 2026-12-13.
   {
     key: "campaign",
     label: "Campaign",
     icon: "🎯",
-    root: "/admin/campaign",
+    root: "/admin/campaign/outreach",
     groups: [
       {
         label: "Campaign",
         items: [
-          { label: "Upload & Records", icon: "🗂️", to: "/admin/campaign", exact: true, also: ["/admin/campaign/records"] },
           { label: "Cold Outreach", icon: "📨", to: "/admin/campaign/outreach" },
         ],
       },
@@ -249,7 +247,7 @@ const norm = (p) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p)
 export function isItemActive(item, pathname) {
   const path = norm(pathname)
   const targets = [item.to, ...(item.also || [])]
-  if (item.exact) return path === item.to || (item.also || []).some((t) => path === t || path.startsWith(t + "/"))
+  if (item.exact) return targets.some((t) => path === t)
   return targets.some((t) => path.startsWith(t))
 }
 

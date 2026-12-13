@@ -154,9 +154,6 @@ function Leads() {
           >
             {importingRfqs ? "Importing…" : "⬇ Import from RFQs"}
           </button>
-          <button className="btn btn-primary" onClick={() => navigate("/admin/campaign?tab=records")}>
-            Open Campaign records
-          </button>
         </div>
       </div>
 
@@ -200,7 +197,7 @@ function Leads() {
         leads={leads}
         columns={["lead", "email", "company", "icp", "fit", "reply", "status"]}
         storageKey="sales_leads_col_widths"
-        onRowClick={lead => navigate(`/admin/campaign/records/${lead._id}`)}
+        onRowClick={lead => navigate(`/admin/sales/leads/${lead._id}`)}
         onStatusUpdated={handleStatusUpdated}
         onIcpUpdated={() => fetchLeads()}
         filterPanel={showFilters && (

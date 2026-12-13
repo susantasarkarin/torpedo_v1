@@ -39,7 +39,7 @@ else:
 
 # Check leads
 leads_count = db.leads_enriched.count_documents({})
-print(f"\n📊 AI Database Leads: {leads_count}")
+print(f"\n📊 Leads: {leads_count}")
 if leads_count > 0:
     sample_leads = list(db.leads_enriched.find({}, {"name": 1, "email": 1, "title": 1, "company_name": 1}).limit(3))
     for lead in sample_leads:
@@ -56,7 +56,7 @@ print(f"   {'✅' if leads_count > 0 else '❌'} Leads available")
 
 if templates_count > 0 and user and user.get('email_signature') and leads_count > 0:
     print("\n🎉 All systems ready! You can now:")
-    print("   1. Go to AI Database page (http://localhost:5173)")
+    print("   1. Go to Sales > Leads (http://localhost:5173)")
     print("   2. Select leads using checkboxes")
     print("   3. Click '🔄 Create Workflow' button")
     print("   4. Select a template from dropdown")

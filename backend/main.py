@@ -1276,12 +1276,6 @@ try:
     from routers import platform_api as platform_api_router
     app.include_router(platform_api_router.router)
     print("✅ Platform router included")
-    from routers import lead_export as lead_export_router
-    app.include_router(lead_export_router.router)
-
-    from routers import campaign_records as campaign_records_router
-    app.include_router(campaign_records_router.router)
-    print("✅ Lead export router included")
     from routers import service_delivery as service_delivery_router
     app.include_router(service_delivery_router.router)
     print("✅ Service Delivery router included")
@@ -2101,33 +2095,6 @@ async def startup_event():
         print(f"⚠️ Could not schedule outreach send processor: {e}")
 
     # ----------------------------
-    # Cold Outreach Enrollment Sync (every 5 minutes)
-    # Split out of the 60s send processor: the basket scan can run for minutes
-    # and was starving sends, which APScheduler then dropped as overlapping
-    # executions. Separate job means a slow enrollment delays only itself.
-    # ----------------------------
-    try:
-        if scheduler.running:
-            def _outreach_enrollment_job():
-                try:
-                    from routers.cold_outreach_router import run_enrollment_sync
-                    run_enrollment_sync("scheduled")
-                except Exception as e:
-                    print(f"[OutreachEnroll] Error: {e}")
-
-            scheduler.add_job(
-                _outreach_enrollment_job,
-                IntervalTrigger(seconds=900),
-                id="outreach_enrollment_sync",
-                name="Records into cold mail buckets by ICP",
-                max_instances=1,
-                replace_existing=True
-            )
-            print("✅ Cold outreach bucket sync scheduled (every 15 minutes)")
-    except Exception as e:
-        print(f"⚠️ Could not schedule outreach enrollment sync: {e}")
-
-    # ----------------------------
     # Cold Outreach Bounce & Reply Scanner (every 5 minutes)
     # Also runs a backfill of all historical replied leads on each cycle.
     # ----------------------------
@@ -2738,9 +2705,9 @@ async def startup_event():
             def _inhouse_verify_job():
                 try:
                     from db import get_client
-                    from leads.inhouse_verifier import score_outreach_leads, score_waiting_records
+                    from leads.inhouse_verifier import score_outreach_leads
                     r = score_outreach_leads(get_client(), apply=True)
-                    print(f"[InhouseVerify] {r['counts']} waiting records: {score_waiting_records(get_client(), apply=True)}")
+                    print(f"[InhouseVerify] {r['counts']}")
                 except Exception as e:
                     print(f"[InhouseVerify] Error: {e}")
 
