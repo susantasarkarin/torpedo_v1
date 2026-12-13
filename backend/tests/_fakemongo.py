@@ -80,6 +80,9 @@ class FakeCollection:
     def find(self, q=None, projection=None):
         return _Cursor(copy.deepcopy(d) for d in self.docs if _match(d, q))
 
+    def create_index(self, *a, **kw):
+        pass
+
     def count_documents(self, q, **kw):
         return sum(1 for d in self.docs if _match(d, q))
 
