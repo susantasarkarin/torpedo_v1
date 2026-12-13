@@ -140,7 +140,6 @@ export const MODULES = [
           { label: "Vendors", icon: "🏢", to: "/admin/operations/vendors" },
           { label: "Ad Traffic", icon: "📣", to: "/admin/operations/ad-traffic" },
           { label: "Projects", icon: "📂", to: "/admin/operations/projects" },
-          { label: "Survey Dashboards", icon: "🧮", to: "/admin/operations/survey-dashboards" },
           { label: "Survey Pool", icon: "📋", to: "/admin/operations/survey-pool" },
           { label: "Potential Client", icon: "💼", to: "/admin/operations/potential-clients" },
           { label: "Rate Card", icon: "💵", to: "/admin/operations/rate-card" },

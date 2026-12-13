@@ -86,7 +86,6 @@ PUBLIC = [re.compile(p) for p in (
     r"^/marketing/newsletter/(unsubscribe|img)/",
     r"^/campaigns/automation/tracking/", r"^/track",
     r"^/gmail/oauth/callback", r"^/mystery-shopping/public/",
-    r"^/quota-view/",  # client quota page: passcode checked in routers/survey_dashboards.py
     r"^/ai-queue/",  # Claude Code queue: own key (X-AI-Queue-Key) checked in routers/ai_queue.py
 )]
 

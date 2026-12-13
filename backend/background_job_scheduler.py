@@ -936,23 +936,6 @@ def initialize_scheduler(loop=None):
         except Exception as e:
             logger.warning(f"[Scheduler] Could not add website blog posts sync: {e}")
 
-        # Survey dashboards: copy each linked Google Sheet into Mongo.
-        try:
-            def _run_survey_dashboards_sync():
-                try:
-                    from services import survey_dashboards
-                    rep = survey_dashboards.sync_all()
-                    if rep["synced"] or rep["failed"]:
-                        logger.info(f"[Scheduler/SurveyDashboards] {rep}")
-                except Exception as _e:
-                    logger.error(f"[Scheduler/SurveyDashboards] Error: {_e}")
-
-            scheduler.add_job(_run_survey_dashboards_sync, "interval", minutes=10, id="survey_dashboards_sync",
-                              name="Survey dashboards: Google Sheets sync", max_instances=1)
-            logger.info("[Scheduler] Added survey dashboards sync (every 10 min)")
-        except Exception as e:
-            logger.warning(f"[Scheduler] Could not add survey dashboards sync: {e}")
-
         # Sales leads marked vendor -> Vendor > Leads (owner 2026-12-04).
         try:
             def _run_vendor_marked_sync():
