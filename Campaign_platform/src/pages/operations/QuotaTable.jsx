@@ -2,41 +2,51 @@ import "./SurveyDashboards.css";
 
 const fmt = (n) => n.toLocaleString("en-IN");
 
-/** Completes by quota: Total + cities down the side; total, gender and age across the top. */
+/**
+ * Completes by quota: Total + cities across the top; total, age, gender and the planned
+ * quotas down the side. Where a quota is planned the cell reads "done / planned".
+ */
 export default function QuotaTable({ data }) {
-  const { genders, ages, total, cities } = data;
-  const count = (n, key, start) => (
-    <td key={key} className={`${start ? "sdb-start" : ""} ${n ? "" : "sdb-zero"}`}>{fmt(n)}</td>
+  const { genders, ages, total, cities, sections = [] } = data;
+  const columns = [total, ...cities];
+  const line = (label, counts, className = "", plans = []) => (
+    <tr key={label} className={className}>
+      <th scope="row">{label}</th>
+      {counts.map((n, i) => (
+        <td key={i ? columns[i].label : "total"} className={`${i ? "" : "sdb-total"} ${n ? "" : "sdb-zero"}`}>
+          {fmt(n)}{plans[i] ? <span className="sdb-plan"> / {fmt(plans[i])}</span> : null}
+        </td>
+      ))}
+    </tr>
   );
+  const group = (title, lines) => (
+    <tbody key={title}>
+      <tr className="sdb-group">
+        <th scope="rowgroup">{title}</th>
+        <td colSpan={columns.length} />
+      </tr>
+      {lines}
+    </tbody>
+  );
+  const counted = (key, labels) => labels.map((label) => line(label, columns.map((c) => c[key][label] || 0)));
   return (
-    <div className="sdb-scroll">
-      <table className="sdb-table">
-        <caption>Completed surveys by city, gender and age</caption>
-        <thead>
-          <tr>
-            <td />
-            <td className="sdb-start" />
-            <th className="sdb-start" colSpan={genders.length} scope="colgroup">Gender</th>
-            <th className="sdb-start" colSpan={ages.length} scope="colgroup">Age</th>
-          </tr>
-          <tr>
-            <th scope="col">City</th>
-            <th scope="col" className="sdb-start">Total</th>
-            {genders.map((g, i) => <th key={g} scope="col" className={i ? "" : "sdb-start"}>{g}</th>)}
-            {ages.map((a, i) => <th key={a} scope="col" className={i ? "" : "sdb-start"}>{a}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {[total, ...cities].map((row, r) => (
-            <tr key={r ? row.label : "total"} className={r ? "" : "sdb-total"}>
-              <th scope="row">{row.label}</th>
-              {count(row.total, "total", true)}
-              {genders.map((g, i) => count(row.gender[g] || 0, `g-${g}`, !i))}
-              {ages.map((a, i) => count(row.age[a] || 0, `a-${a}`, !i))}
+    <>
+      {sections.length > 0 && <p className="sdb-muted">Where a quota is planned, cells show completed / planned.</p>}
+      <div className="sdb-scroll">
+        <table className="sdb-table">
+          <caption>Completed surveys by quota and city</caption>
+          <thead>
+            <tr>
+              <td />
+              {columns.map((c, i) => <th key={i ? c.label : "total"} scope="col" className={i ? "" : "sdb-total"}>{c.label}</th>)}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>{line("Total", columns.map((c) => c.total), "sdb-total", columns.map((c) => c.plan))}</tbody>
+          {group("Age", counted("age", ages))}
+          {group("Gender", counted("gender", genders))}
+          {sections.map((s) => group(s.title, s.rows.map((r) => line(r.label, r.counts, r.group ? "sdb-sub" : "", r.plans))))}
+        </table>
+      </div>
+    </>
   );
 }

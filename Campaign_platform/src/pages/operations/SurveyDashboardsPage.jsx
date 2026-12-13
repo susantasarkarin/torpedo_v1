@@ -11,7 +11,8 @@ import QuotaTable from "./QuotaTable";
 
 const BASE = "/api/survey-dashboards";
 const REFRESH_MS = 60 * 1000;
-const COLUMN_LABELS = { city: "City", age: "Age", gender: "Gender", status: "Response status", response_id: "Response ID" };
+const COLUMN_LABELS = { city: "City", age: "Age", gender: "Gender", status: "Response status", response_id: "Response ID", occupation: "Occupation", frequency: "Booking frequency" };
+const EXTRA_FIELDS = ["occupation", "frequency"]; // only on dashboards whose planned quotas use them
 const WEBHOOK_ROWS = [
   ["responseId", "Response ID"], ["city", "QS1 (city)"], ["age", "QS3 (age)"], ["gender", "QS5 (gender)"], ["status", "Response Status"],
 ];
@@ -69,7 +70,7 @@ function SettingsForm({ dashboard, busy, onSave, onCancel, onDelete }) {
         </label>
         <details>
           <summary>Columns in the uploaded file</summary>
-          {Object.entries(COLUMN_LABELS).map(([key, label]) => (
+          {Object.entries(COLUMN_LABELS).filter(([key]) => key in form.columns).map(([key, label]) => (
             <label key={key}>
               {label} column starts with
               <input value={form.columns[key]} required
@@ -89,6 +90,8 @@ function SettingsForm({ dashboard, busy, onSave, onCancel, onDelete }) {
 
 function WebhookPanel({ dashboard, webhookKey, busy, onNewKey, onHide }) {
   const url = window.location.origin + dashboard.webhookPath;
+  const rows = [...WEBHOOK_ROWS, ...EXTRA_FIELDS.filter((k) => dashboard.columns[k])
+    .map((k) => [k, `${dashboard.columns[k].replace(/\.$/, "")} (${COLUMN_LABELS[k].toLowerCase()})`])];
   return (
     <div className="sdb-card">
       <h2>Zoho webhook</h2>
@@ -100,7 +103,7 @@ function WebhookPanel({ dashboard, webhookKey, busy, onNewKey, onHide }) {
         <dd>JSON, with these rows:
           <table className="sdb-map">
             <thead><tr><th scope="col">Name</th><th scope="col">Value to choose</th></tr></thead>
-            <tbody>{WEBHOOK_ROWS.map(([name, value]) => <tr key={name}><td>{name}</td><td>{value}</td></tr>)}</tbody>
+            <tbody>{rows.map(([name, value]) => <tr key={name}><td>{name}</td><td>{value}</td></tr>)}</tbody>
           </table>
         </dd>
         <dt>Header name</dt>
@@ -244,6 +247,7 @@ export default function SurveyDashboardsPage() {
     run("Closing…", async () => { await json(`/${selected}/client-access`, "DELETE"); setShown({}); });
   };
 
+  const unmatched = Object.entries(data?.unmatched || {}).map(([s, n]) => `${s} (${fmt(n)})`).join("; ");
   const notCounted = Object.entries(data?.notCounted || {}).map(([s, n]) => `${s} ${fmt(n)}`).join(", ");
 
   return (
@@ -299,6 +303,7 @@ export default function SurveyDashboardsPage() {
             </div>
           </div>
           {data && <QuotaTable data={data} />}
+          {unmatched && <p className="sdb-muted">Answers that fit no planned quota, shown as Other / blank: {unmatched}.</p>}
           {notCounted && <p className="sdb-muted">Not counted as completed: {notCounted}.</p>}
           {data?.liveOnly > 0 && (
             <p className="sdb-muted">
