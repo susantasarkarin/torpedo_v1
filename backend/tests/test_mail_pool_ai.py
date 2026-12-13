@@ -190,16 +190,6 @@ def test_outbound_lead_runs_cold_qualification():
     assert fake_leads["L2"]["outreach_route"] == "cold"
 
 
-def test_auto_enroll_guard_blocks_inbound():
-    """canonical_ingestion._auto_enroll_in_outreach must skip a
-    cold_outreach_blocked lead (belt-and-suspenders enforcement)."""
-    import leads.canonical_ingestion as ci
-    # Should return early without raising or touching campaigns.
-    ci._auto_enroll_in_outreach(
-        {"classification_basket": "A", "email": "x@y.com",
-         "cold_outreach_blocked": True}, "eid")
-
-
 # ============================================================
 # Backfill dry-run
 # ============================================================

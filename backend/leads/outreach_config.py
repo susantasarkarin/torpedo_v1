@@ -11,7 +11,7 @@ BUCKET DEFINITIONS — PROVENANCE
 -------------------------------
 These were NOT invented. Each bucket maps 1:1 onto an ICP already defined in
 `icp_config.DEFAULT_ICPS`, and onto the basket vocabulary already used by
-`canonical_ingestion.compute_icp_basket` and `_auto_enroll_in_outreach`:
+`canonical_ingestion.compute_icp_basket`:
 
     bucket              ICP slug           basket   campaign 'business'
     SFW                 survey_fieldwork   A        sfw

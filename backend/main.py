@@ -123,7 +123,6 @@ except Exception as e:
     print("   Traffic flow endpoints will have limited functionality")
 
 contacts_collection = db["contacts"]
-lists_collection = db["lists"]
 templates_collection = db["templates"]
 reports_collection = db["reports"]
 projects_collection = db["projects"]
@@ -1363,6 +1362,9 @@ try:
     print("✅ Platform router included")
     from routers import lead_export as lead_export_router
     app.include_router(lead_export_router.router)
+
+    from routers import campaign_records as campaign_records_router
+    app.include_router(campaign_records_router.router)
     print("✅ Lead export router included")
     from routers import service_delivery as service_delivery_router
     app.include_router(service_delivery_router.router)
@@ -2246,13 +2248,13 @@ async def startup_event():
 
             scheduler.add_job(
                 _outreach_enrollment_job,
-                IntervalTrigger(seconds=300),
+                IntervalTrigger(seconds=900),
                 id="outreach_enrollment_sync",
-                name="Cold Outreach Enrollment Sync",
+                name="Records into cold mail buckets by ICP",
                 max_instances=1,
                 replace_existing=True
             )
-            print("✅ Cold outreach enrollment sync scheduled (every 5 minutes)")
+            print("✅ Cold outreach bucket sync scheduled (every 15 minutes)")
     except Exception as e:
         print(f"⚠️ Could not schedule outreach enrollment sync: {e}")
 
@@ -2909,24 +2911,14 @@ async def startup_event():
                               id="skrapp_lists", name="Valid contacts from Skrapp lists -> fresh outreach",
                               max_instances=1, coalesce=True, replace_existing=True)
 
-            def _icp_check_job():
-                try:
-                    from leads.icp_check import run as check_people
-                    check_people(limit=2000)
-                except Exception as e:
-                    print(f"[ICPCheck] Error: {e}")
-
-            scheduler.add_job(_icp_check_job, IntervalTrigger(seconds=600),
-                              id="icp_check", name="AI check of each contact's campaign; move + resend",
-                              max_instances=1, coalesce=True, replace_existing=True)
-            print("✅ Company industry (5 min), company queue (6 h), AI ICP check (10 min) scheduled")
+            print("✅ Company industry (5 min), company queue (6 h) scheduled")
 
             def _inhouse_verify_job():
                 try:
                     from db import get_client
-                    from leads.inhouse_verifier import score_outreach_leads
+                    from leads.inhouse_verifier import score_outreach_leads, score_waiting_records
                     r = score_outreach_leads(get_client(), apply=True)
-                    print(f"[InhouseVerify] {r['counts']}")
+                    print(f"[InhouseVerify] {r['counts']} waiting records: {score_waiting_records(get_client(), apply=True)}")
                 except Exception as e:
                     print(f"[InhouseVerify] Error: {e}")
 
@@ -3687,137 +3679,9 @@ def inject_open_tracking(html_body: str, campaign_id: str, email: str):
 # ----------------------------
 # List Endpoints
 # ----------------------------
-@app.post("/create-list/",)
-async def create_list(list_data: Dict[str, Any] = Body(...)):
-    try:
-        result = lists_collection.insert_one(list_data)
-        list_data["_id"] = str(result.inserted_id)
-        return {"message": "List created successfully", "list": list_data}
-    except Exception as e:
-        print(f"❌ List creation failed: {e}")
-        raise HTTPException(status_code=500, detail=f"List creation error: {str(e)}")
-
-@app.get("/lists/",dependencies=[Depends(verify_session)])
-async def get_lists(
-    skip: int = Query(0, ge=0, description="Number of records to skip"),
-    limit: int = Query(50, ge=1, le=1000, description="Maximum records to return")
-):
-    try:
-        # Get total count
-        total = lists_collection.count_documents({})
-        
-        # Get paginated lists
-        lists = list(lists_collection.find().skip(skip).limit(limit))
-        for list_item in lists:
-            list_item["_id"] = str(list_item["_id"])
-        
-        return {
-            "lists": lists,
-            "total": total,
-            "skip": skip,
-            "limit": limit,
-            "has_more": (skip + len(lists)) < total
-        }
-    except Exception as e:
-        print(f"❌ Failed to fetch lists: {e}")
-        raise HTTPException(status_code=500, detail=f"Fetch lists error: {str(e)}")
-
-@app.delete("/delete-list/{list_id}")
-async def delete_list(list_id: str):
-    try:
-        result = lists_collection.delete_one({"_id": ObjectId(list_id)})
-        if result.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="List not found")
-        contacts_collection.delete_many({"listId": list_id})
-        return {"message": "List deleted successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
-
 # ----------------------------
 # Upload Contacts
 # ----------------------------
-@app.post("/upload-csv/")
-async def upload_csv(data: Dict[str, List[Dict[str, Any]]] = Body(...)):
-    contacts = data.get("contacts", [])
-    if not contacts:
-        return {"message": "No contacts uploaded.", "inserted": 0, "contacts": []}
-
-    CHUNK = 5000
-
-    # Memoize list resolution — typically 1-2 unique lists per batch
-    _list_cache: Dict[str, Any] = {}
-
-    def resolve_list(incoming_list_id, list_name):
-        cache_key = f"{incoming_list_id}|{list_name}"
-        if cache_key in _list_cache:
-            return _list_cache[cache_key]
-        resolved = None
-        try:
-            if incoming_list_id and ObjectId.is_valid(str(incoming_list_id)):
-                resolved = str(incoming_list_id)
-            elif incoming_list_id:
-                found = lists_collection.find_one({"name": incoming_list_id})
-                resolved = str(found["_id"]) if found else str(incoming_list_id)
-            elif list_name:
-                found = lists_collection.find_one({"name": list_name})
-                resolved = str(found["_id"]) if found else None
-        except Exception as e:
-            print(f"[upload-csv] list resolve error: {e}")
-        _list_cache[cache_key] = resolved
-        return resolved
-
-    # Enrich all contacts and collect emails for batch dedup
-    enriched = []
-    all_emails = []
-    for contact in contacts:
-        email = (contact.get("email") or "").strip()
-        if not email:
-            continue
-        list_name = contact.get("listName")
-        incoming_list_id = contact.get("listId")
-        resolved_list_id = resolve_list(incoming_list_id, list_name)
-        doc = dict(contact)
-        if resolved_list_id:
-            doc["listId"] = resolved_list_id
-        if list_name:
-            doc["listName"] = list_name
-        all_emails.append(email)
-        enriched.append((email, resolved_list_id, list_name, doc))
-
-    # Batch-fetch existing (email, list_key) pairs — replaces per-row find_one
-    existing = set()
-    for i in range(0, len(all_emails), CHUNK):
-        chunk = all_emails[i:i + CHUNK]
-        for rec in contacts_collection.find(
-            {"email": {"$in": chunk}},
-            {"email": 1, "listId": 1, "listName": 1}
-        ):
-            e = rec.get("email", "")
-            existing.add((e, rec.get("listId") or rec.get("listName") or ""))
-
-    # Deduplicate against DB and within the batch
-    to_insert = []
-    seen = set()
-    for email, resolved_list_id, list_name, doc in enriched:
-        list_key = resolved_list_id or list_name or ""
-        key = (email, list_key)
-        if key in existing or key in seen:
-            continue
-        seen.add(key)
-        to_insert.append(doc)
-
-    inserted = 0
-    if to_insert:
-        try:
-            result = contacts_collection.insert_many(to_insert, ordered=False)
-            inserted = len(result.inserted_ids)
-        except Exception as e:
-            print(f"[upload-csv] insert_many error: {e}")
-            if hasattr(e, "details"):
-                inserted = e.details.get("nInserted", 0)
-
-    return {"message": f"Uploaded {inserted} contacts!", "inserted": inserted, "contacts": []}
-
 # ----------------------------
 # Fetch Contacts
 # ----------------------------
@@ -4239,88 +4103,6 @@ async def move_lead_to_contacts(lead_id: str, stage_data: Dict[str, Any] = Body(
 
 
 # Import leads from CSV - USES CANONICAL INGESTION PIPELINE
-@app.post("/leads/import/csv")
-async def import_leads_csv(file: UploadFile = File(...)):
-    """
-    Import leads from a CSV file using CANONICAL INGESTION PIPELINE.
-    All leads go through the same pipeline as Gmail and Web Search.
-    
-    Expected columns: name, firstName, lastName, email, title, linkedin, location,
-    companyName, companyDomain, companyWebsite, companyIndustry, companyType, etc.
-    """
-    import csv
-    import io
-    from leads.canonical_ingestion import ingest_lead
-    
-    try:
-        content = await file.read()
-        decoded = content.decode("utf-8-sig")  # Handle BOM
-        reader = csv.DictReader(io.StringIO(decoded))
-        
-        results = {
-            'inserted': 0,
-            'updated': 0,
-            'skipped': 0,
-            'errors': []
-        }
-        
-        for row_num, row in enumerate(reader, start=2):  # Start at 2 (header is row 1)
-            try:
-                # Skip empty rows
-                if not any(row.values()):
-                    results['skipped'] += 1
-                    continue
-                
-                # Build canonical payload from CSV row
-                payload = {
-                    'email': row.get('email', '').strip(),
-                    'name': row.get('name', '').strip() or f"{row.get('firstName', '')} {row.get('lastName', '')}".strip(),
-                    'first_name': row.get('firstName', '').strip(),
-                    'last_name': row.get('lastName', '').strip(),
-                    'title': row.get('title', '').strip(),
-                    'linkedin_url': row.get('linkedin', '').strip(),
-                    'location': row.get('location', '').strip(),
-                    'company': row.get('companyName', '').strip(),
-                    'company_domain': row.get('companyDomain', '').strip(),
-                    'phone': row.get('phone', '').strip(),
-                }
-                
-                # Use CANONICAL ingestion (same as Gmail and Web Search)
-                result = ingest_lead(
-                    payload=payload,
-                    source='csv',
-                    source_detail=f'csv_import:{file.filename}',
-                    skip_classification=True  # Batch classify after import
-                )
-                
-                if result['success']:
-                    if result['action'] == 'inserted':
-                        results['inserted'] += 1
-                    elif result['action'] == 'updated':
-                        results['updated'] += 1
-                    else:
-                        results['skipped'] += 1
-                else:
-                    results['skipped'] += 1
-                    if result['error']:
-                        results['errors'].append(f"Row {row_num}: {result['error']}")
-                
-            except Exception as e:
-                results['skipped'] += 1
-                results['errors'].append(f"Row {row_num}: {str(e)}")
-        
-        return {
-            "message": f"Import completed: {results['inserted']} inserted, {results['updated']} updated, {results['skipped']} skipped",
-            "inserted": results['inserted'],
-            "updated": results['updated'],
-            "skipped": results['skipped'],
-            "errors": results['errors'][:20],  # Limit error list
-        }
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"CSV import error: {str(e)}")
-
-
 # ----------------------------
 # Contacts Collection (Qualified Leads with Stages)
 # ----------------------------

@@ -8,7 +8,6 @@ Baskets:
   A â†’ Survey Fieldwork   (indira@surveyfieldwork.com)
   B â†’ Cogentix Research  (meera@cogentixresearch.com)
   C â†’ BIMwave            (susanta@bimwaveconsultants.com)
-  D â†’ Dual Fit           (all 3 businesses, score-ordered, 21-day gap between each)
   E â†’ Nurture            (excluded — no outreach)
 
 Collections used:
@@ -63,9 +62,6 @@ def _sequence_offsets(campaign: Optional[dict] = None) -> List[int]:
         if templated:
             offsets = offsets[:templated]
     return offsets
-DUAL_FIT_GAP_DAYS = 21           # Gap between sequences for Dual Fit leads
-SEQUENCE_DURATION_DAYS = 12      # Last step offset â†’ total sequence window
-
 BASKET_BUSINESS = {
     "A": "sfw",
     "B": "cogentix",
@@ -172,23 +168,6 @@ def _clean(doc: dict) -> dict:
     """Convert ObjectId â†’ str for JSON serialisation."""
     doc["id"] = str(doc.pop("_id", ""))
     return doc
-
-
-def _score_basket_for_lead(lead: dict, basket: str) -> float:
-    """
-    Return a rough affinity score (0–1) for a given basket using the lead's
-    icp_tags and classification data already stored in leads_enriched.
-    Used to order Dual Fit sequences.
-    """
-    tags = [t.lower() for t in (lead.get("icp_tags") or [])]
-    basket_keywords = {
-        "A": ["survey_fieldwork", "fieldwork", "data_services", "survey", "data"],
-        "B": ["cogentix", "consumer_insights", "insights", "market_research"],
-        "C": ["bimwave", "bim", "architecture", "construction", "aec"],
-    }
-    kws = basket_keywords.get(basket, [])
-    hits = sum(1 for t in tags if any(k in t for k in kws))
-    return hits / max(len(kws), 1)
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -300,26 +279,13 @@ def list_campaigns():
         enrolled = db["outreach_leads_v2"].count_documents({"campaign_id": cid})
         c["stats"]["enrolled"] = enrolled
 
-    # Basket lead counts from leads_enriched (source of truth)
-    basket_pipeline = [
-        {"$match": {"email": {"$exists": True, "$ne": ""}}},
-        {"$group": {"_id": "$classification_basket", "count": {"$sum": 1}}},
-    ]
-    basket_counts = {
-        row["_id"]: row["count"]
-        for row in leads_enriched.aggregate(basket_pipeline)
-        if row["_id"]
-    }
+    # Records per bucket, decided by the ICP column (leads/campaign_buckets.py)
+    bucket_counts = {row["_id"]: row["count"] for row in leads_enriched.aggregate(
+        [{"$group": {"_id": "$campaign_bucket", "count": {"$sum": 1}}}]) if row["_id"]}
+    basket_counts = {basket: bucket_counts.get(biz, 0) for basket, biz in BASKET_BUSINESS.items()}
     total_leads = leads_enriched.count_documents({})
     total_with_email = leads_enriched.count_documents({"email": {"$exists": True, "$ne": ""}})
-    no_basket = leads_enriched.count_documents({
-        "email": {"$exists": True, "$ne": ""},
-        "$or": [
-            {"classification_basket": {"$exists": False}},
-            {"classification_basket": None},
-            {"classification_basket": ""},
-        ]
-    })
+    no_basket = bucket_counts.get("needs_icp", 0)
 
     return {
         "campaigns": campaigns,
@@ -726,7 +692,7 @@ def launch_campaign(campaign_id: str, background_tasks: BackgroundTasks):
     )
 
     # Enroll leads in background so the response is fast
-    background_tasks.add_task(_enroll_basket_leads, campaign_id, campaign["basket"])
+    background_tasks.add_task(run_enrollment_sync, "launch")
 
     return {"ok": True, "message": "Campaign launched. Enrollment running in background."}
 
@@ -991,363 +957,6 @@ def reports_divisions_over_time(
 #  ENROLLMENT LOGIC
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-_BASKET_SEGMENT_FALLBACK: Dict[str, List[str]] = {
-    "A": ["survey_fieldwork", "sfw"],
-    "B": ["cogentix"],
-    "C": ["bimwave"],
-    "D": ["dual_fit"],
-}
-
-_BASKET_TAG_FALLBACK: Dict[str, List[str]] = {
-    "A": ["survey_fieldwork"],
-    "B": ["cogentix"],
-    "C": ["bimwave"],
-    "D": ["survey_fieldwork", "cogentix"],
-}
-
-
-def _build_basket_enrollment_query(basket: str) -> Dict[str, Any]:
-    """
-    Build a leads_enriched query for enrollment.
-    Uses classification_basket primarily, with icp_segment/icp_tags fallback
-    so legacy leads are not silently excluded.
-    """
-    clauses: List[Dict[str, Any]] = [{"classification_basket": basket}]
-
-    segments = _BASKET_SEGMENT_FALLBACK.get(basket, [])
-    if segments:
-        clauses.append({"icp_segment": {"$in": segments}})
-
-    tags = _BASKET_TAG_FALLBACK.get(basket, [])
-    if tags:
-        clauses.append({"icp_tags": {"$in": tags}})
-
-    return {
-        "email": {"$exists": True, "$ne": ""},
-        # Exclude leads whose email is already known to be bad — stops re-enrollment of bounced leads
-        "email_status": {"$nin": ["bounced", "Bounced", "invalid", "Invalid", "hard_bounce"]},
-        # Exclude leads explicitly marked as Do Not Contact
-        "lead_status": {"$ne": "Negative"},
-        # A company that sells to us was moved to Vendor > Leads; never pitch it
-        "transferred_to_vendor_leads": {"$ne": True},
-        # The person's old address at a previous employer; mail would bounce
-        "superseded_by": {"$exists": False},
-        # Exclude a lead the AI classifier has since explicitly rejected or flagged
-        # uncertain (leads/bucket_classifier.py). classification_basket is written by
-        # a SEPARATE, earlier, rule-based classifier (canonical_ingestion.compute_icp_basket,
-        # at ingestion) that this query has always read — the AI classifier's verdict was
-        # never consulted here at all. Found 2026-09-26: 5,569 REJECT-bucketed and 3,190
-        # REVIEW-bucketed leads had already been mailed, because a later REJECT/REVIEW
-        # verdict never touches classification_basket and this query never checked
-        # outreach_bucket. Absence of the field (the default — most leads are never
-        # touched by the AI classifier) still matches, so this changes nothing for the
-        # dominant, already-working case; it only stops a lead the AI has since rejected
-        # from being (re-)swept in by the periodic catch-up sync.
-        "outreach_bucket": {"$nin": ["REJECT", "REVIEW"]},
-        "$or": clauses,
-    }
-
-
-def _sync_active_campaign_enrollment(db):
-    """
-    Catch-up enrollment for all active campaigns.
-    This keeps outreach enrollment aligned with newly added AI leads.
-    """
-    campaigns = list(
-        db["outreach_campaigns_v2"].find(
-            {"is_active": True},
-            {"campaign_id": 1, "basket": 1, "business": 1},
-        )
-    )
-    synced_baskets = set()
-    has_active_business_campaign = False
-    for camp in campaigns:
-        cid = camp.get("campaign_id")
-        basket = camp.get("basket")
-        if not basket:
-            basket = BUSINESS_BASKET.get((camp.get("business") or "").lower())
-        if cid and basket:
-            _enroll_basket_leads(cid, basket)
-            synced_baskets.add(basket)
-        if camp.get("business") in {"sfw", "cogentix", "bimwave"}:
-            has_active_business_campaign = True
-
-    # Dual-fit leads are basket D and should still be enrolled whenever any
-    # business campaign is active, even if no explicit basket-D campaign exists.
-    if has_active_business_campaign and "D" not in synced_baskets and campaigns:
-        first_cid = campaigns[0].get("campaign_id")
-        if first_cid:
-            _enroll_basket_leads(first_cid, "D")
-
-def _enroll_basket_leads(campaign_id: str, basket: str):
-    """
-    Background task: pull leads from leads_enriched matching the basket,
-    filter out bounced/already-enrolled, and create outreach_leads_v2 records.
-    For Dual Fit (basket D), all 3 business sequences are queued with staggered starts.
-    """
-    try:
-        db = get_db()
-        leads_db = get_leads_db()   # email_automation DB
-        suppression = db["outreach_bounce_suppression"]
-        outreach_leads = db["outreach_leads_v2"]
-        leads_enriched = leads_db["leads_enriched"]
-        campaigns_col = db["outreach_campaigns_v2"]
-
-        # Get all suppressed emails in a set for fast lookup
-        suppressed_emails = {
-            doc["email"] for doc in suppression.find({}, {"email": 1, "_id": 0})
-        }
-
-        if basket == "D":
-            # DISABLED. Basket D ("Dual Fit") is no longer produced —
-            # compute_icp_basket now assigns exactly one basket per lead, because
-            # D had grown to 11,291 of 20,639 classified leads (55%) and fanned
-            # each of them into all three brands. Legacy D rows may still exist
-            # in leads_enriched until the backfill re-derives them; this path
-            # must not sweep them back into a 3-brand enrollment.
-            logger.info(
-                "Basket D bulk enrollment is disabled (one person, one brand). "
-                "Legacy D leads are re-derived by "
-                "scripts/rederive_dual_fit_baskets.py; skipping.")
-            return
-
-        # Regular basket: single campaign enrollment
-        campaign = campaigns_col.find_one({"campaign_id": campaign_id})
-        if not campaign:
-            logger.error(f"Campaign {campaign_id} not found during enrollment")
-            return
-
-        # Already enrolled emails — checked across EVERY campaign, not just
-        # this one.
-        #
-        # This filter used to be {"campaign_id": campaign_id}, so enrolling
-        # into chain B never noticed the person was already in chain A. The
-        # result, measured on production 2026-09-02: 12,686 people enrolled in
-        # more than one chain (9,642 of them in all three), and 6,190 people
-        # had ALREADY been emailed by more than one brand — 32,170 sends, 53%
-        # of all outreach, with individuals receiving up to 11 messages
-        # pitching consumer_insights, data_services AND bimwave.
-        #
-        # "One person, one brand" is stated as the rule for basket D a few
-        # lines above; scoping the check per-campaign meant it was never
-        # enforced between campaigns. Whoever is enrolled first keeps the
-        # lead — matching the tie-break in
-        # scripts/retire_duplicate_brand_enrollments.py, so the backlog
-        # cleanup and this guard agree on who wins.
-        #
-        # Paused/retired rows still count: a person retired out of a chain
-        # must not be re-enrolled into it by the next run.
-        enrolled_emails = {
-            doc["email"] for doc in outreach_leads.find(
-                {"email": {"$nin": [None, ""]}}, {"email": 1, "_id": 0}
-            ) if doc.get("email")
-        }
-
-        query = _build_basket_enrollment_query(basket)
-        cursor = leads_enriched.find(query)
-
-        enrolled_count = 0
-        skipped_suppressed = 0
-        skipped_duplicate = 0
-        skipped_company: Dict[str, int] = {}
-        from leads import company_fit as _company_fit
-
-        for lead in cursor:
-            email = (lead.get("email") or "").lower().strip()
-            if not email:
-                continue
-            if email in suppressed_emails:
-                skipped_suppressed += 1
-                continue
-            if (lead.get("email_status") or "").lower() in ("bounced", "invalid", "hard_bounce"):
-                skipped_suppressed += 1
-                continue
-            if (lead.get("lead_status") or "") == "Negative" or lead.get("transferred_to_vendor_leads") \
-                    or lead.get("superseded_by"):
-                skipped_suppressed += 1
-                continue
-            # CONTAINMENT (2026-08-28): this enrollment path had zero
-            # awareness of email provenance — only email_status, which drifts
-            # independently from email_source. 947 leads sourced from the
-            # disabled bounce_recovery_alt guesser were enrolled here despite
-            # carrying Delivered/Valid/Catch-All/Unknown status, because none
-            # of those trip the check above. Same GUESSED_EMAIL_SOURCES set
-            # and same fail-closed-on-missing-confidence rule as
-            # leads.outreach_qualification.check_email(), reused rather than
-            # duplicated.
-            from leads.outreach_qualification import GUESSED_EMAIL_SOURCES as _GUESSED_SOURCES
-            _lead_source = (lead.get("email_source") or "").strip().lower()
-            if _lead_source in _GUESSED_SOURCES:
-                _lead_conf = lead.get("email_pattern_confidence")
-                try:
-                    _blocked = _lead_conf is None or float(_lead_conf) < 0.5
-                except (TypeError, ValueError):
-                    _blocked = True
-                if _blocked:
-                    skipped_suppressed += 1
-                    continue
-            if email in enrolled_emails:
-                skipped_duplicate += 1
-                continue
-            # The person's COMPANY must be what this campaign sells to
-            # (leads/company_fit.py) -- the basket alone came from whichever
-            # search found them, which is how Ipsos staff got BIM mail. An
-            # unknown company is queued for a LinkedIn lookup and waits; the
-            # lookup re-baskets its leads and the next sync enrolls them.
-            if _company_fit.enforce():
-                _verdict, _why = _company_fit.check(
-                    BASKET_BUSINESS.get(basket, ""),
-                    lead.get("company_name") or lead.get("company") or "",
-                    lead.get("company_domain") or email.split("@")[-1],
-                    lead.get("title") or "")
-                if _verdict != "fit":
-                    skipped_company[_verdict] = skipped_company.get(_verdict, 0) + 1
-                    continue
-
-            lead_id = str(lead.get("_id"))
-            now = datetime.utcnow()
-            outreach_lead_doc = {
-                "lead_id": lead_id,
-                "campaign_id": campaign_id,
-                "email": email,
-                "name": lead.get("name", ""),
-                "first_name": lead.get("first_name") or (((lead.get("name") or "").split() or [""])[0]),
-                "company_name": lead.get("company_name", ""),
-                "title": lead.get("title", ""),
-                "company_industry": lead.get("company_industry", ""),
-                "seniority_level": lead.get("seniority_level", ""),
-                "classification_basket": basket,
-                "lead_service_type": {
-                    "A": "data_services",
-                    "B": "consumer_insights",
-                    "C": "bimwave",
-                }.get(basket, "data_services"),
-                "personalization_level": "medium",
-                "workflow_status": "not_started",
-                "current_step": 0,
-                "next_send_at": now,
-                "enrolled_at": now,
-                "created_at": now,
-                "updated_at": now,
-                # Carry forward so the pre-send bounce-risk guard can identify
-                # pattern-derived emails and check domain risk before sending.
-                "email_source": lead.get("email_source"),
-            }
-            try:
-                outreach_leads.insert_one(outreach_lead_doc)
-                enrolled_emails.add(email)
-                enrolled_count += 1
-            except Exception as e:
-                logger.warning(f"Could not enroll {email}: {e}")
-
-        logger.info(
-            f"Enrollment complete for campaign {campaign_id} (basket {basket}): "
-            f"enrolled={enrolled_count}, skipped_suppressed={skipped_suppressed}, "
-            f"skipped_duplicate={skipped_duplicate}, skipped_company={skipped_company}"
-        )
-    except Exception as e:
-        logger.error(f"Enrollment background task failed for campaign {campaign_id}: {e}", exc_info=True)
-
-
-def _enroll_dual_fit_leads(db, leads_db, suppressed_emails: set):
-    """
-    Enroll Dual Fit (basket D) leads into all 3 business campaigns,
-    with staggered start dates ordered by ICP affinity score.
-    Gap between sequences: SEQUENCE_DURATION_DAYS + DUAL_FIT_GAP_DAYS
-    """
-    try:
-        campaigns_col = db["outreach_campaigns_v2"]
-        outreach_leads = db["outreach_leads_v2"]
-        leads_enriched = leads_db["leads_enriched"]
-
-        # Find active campaigns for all 3 businesses
-        business_campaigns: Dict[str, Any] = {}
-        for biz in ["sfw", "cogentix", "bimwave"]:
-            c = campaigns_col.find_one({"business": biz, "is_active": True})
-            if c:
-                business_campaigns[biz] = c
-
-        if not business_campaigns:
-            logger.warning("No active campaigns found for any business — skipping Dual Fit enrollment")
-            return
-
-        cursor = leads_enriched.find(_build_basket_enrollment_query("D"))
-
-        enrolled_count = 0
-        now = datetime.utcnow()
-        sequence_window = SEQUENCE_DURATION_DAYS + DUAL_FIT_GAP_DAYS  # days before next sequence starts
-
-        for lead in cursor:
-            email = (lead.get("email") or "").lower().strip()
-            if not email or email in suppressed_emails:
-                continue
-            if (lead.get("email_status") or "").lower() in ("bounced", "invalid", "hard_bounce"):
-                continue
-            if (lead.get("lead_status") or "") == "Negative":
-                continue
-
-            lead_id = str(lead.get("_id"))
-
-            # Score lead against each basket to determine send order
-            scored = []
-            for biz, campaign in business_campaigns.items():
-                basket = BUSINESS_BASKET.get(biz, "A")
-                score = _score_basket_for_lead(lead, basket)
-                scored.append((score, biz, campaign))
-
-            # Sort descending: highest affinity goes first
-            scored.sort(key=lambda x: x[0], reverse=True)
-
-            dual_fit_queue = []
-            for seq_index, (score, biz, campaign) in enumerate(scored):
-                cid = campaign["campaign_id"]
-
-                # Check if already enrolled in this campaign
-                existing = outreach_leads.find_one({"lead_id": lead_id, "campaign_id": cid})
-                if existing:
-                    continue
-
-                # All business campaigns start simultaneously for dual-fit leads
-                start_date = now
-                outreach_lead_doc = {
-                    "lead_id": lead_id,
-                    "campaign_id": cid,
-                    "email": email,
-                    "name": lead.get("name", ""),
-                    "first_name": lead.get("first_name") or (((lead.get("name") or "").split() or [""])[0]),
-                    "company_name": lead.get("company_name", ""),
-                    "title": lead.get("title", ""),
-                    "company_industry": lead.get("company_industry", ""),
-                    "seniority_level": lead.get("seniority_level", ""),
-                    "classification_basket": "D",
-                    "dual_fit": True,
-                    "dual_fit_sequence_index": seq_index + 1,
-                    "lead_service_type": {"sfw": "data_services", "cogentix": "consumer_insights", "bimwave": "bimwave"}.get(biz),
-                    "personalization_level": "medium",
-                    "workflow_status": "not_started",
-                    "current_step": 0,
-                    "next_send_at": start_date,
-                    "enrolled_at": now,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                try:
-                    outreach_leads.insert_one(outreach_lead_doc)
-                    dual_fit_queue.append({
-                        "campaign_id": cid,
-                        "business": biz,
-                        "sequence_index": seq_index + 1,
-                        "scheduled_start": start_date,
-                    })
-                    enrolled_count += 1
-                except Exception as e:
-                    logger.warning(f"Could not enroll dual-fit lead {email} into {biz}: {e}")
-
-        logger.info(f"Dual Fit enrollment complete: {enrolled_count} lead-campaign records created")
-    except Exception as e:
-        logger.error(f"Dual Fit enrollment failed: {e}", exc_info=True)
-
-
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 #  SUPPRESSION LIST ENDPOINTS
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -1423,21 +1032,6 @@ def remove_suppression(email: str):
     )
     return {"ok": True, "email": email}
 
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-#  DUAL FIT — manual trigger for enrollment
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-
-@router.post("/dual-fit/enroll")
-def enroll_dual_fit(background_tasks: BackgroundTasks):
-    """Manually trigger Dual Fit enrollment across all active campaigns."""
-    db = get_db()
-    leads_db = get_leads_db()
-    suppressed = {
-        doc["email"] for doc in db["outreach_bounce_suppression"].find({}, {"email": 1, "_id": 0})
-    }
-    background_tasks.add_task(_enroll_dual_fit_leads, db, leads_db, suppressed)
-    return {"ok": True, "message": "Dual Fit enrollment started in background"}
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -1715,36 +1309,19 @@ _MAX_SEND_ATTEMPTS = 5
 
 # Periodic catch-up enrollment interval for active campaigns.
 _ENROLL_SYNC_INTERVAL_SECONDS = int(
-    os.getenv("OUTREACH_ENROLL_SYNC_INTERVAL_SECONDS", "300")
+    os.getenv("OUTREACH_ENROLL_SYNC_INTERVAL_SECONDS", "900")
 )
-# Enrollment is triggered from two places — its own scheduled job and the
-# lead classifier, after it classifies a batch. The scan is slow enough to
-# overlap itself, so serialise it: whoever holds the lock is already doing
-# the work, and a second concurrent pass would only redo it.
-_ENROLL_SYNC_LOCK = threading.Lock()
 
 
 def run_enrollment_sync(trigger: str = "scheduled") -> dict:
-    """Run catch-up enrollment for all active campaigns.
-
-    Skips (rather than queues) if a sync is already in flight. Returns a
-    small summary so callers can log the outcome.
-    """
-    if not _ENROLL_SYNC_LOCK.acquire(blocking=False):
-        logger.info(f"[Outreach] Enrollment sync ({trigger}) skipped — already running")
-        return {"ran": False, "reason": "already_running"}
-    started = time.time()
+    """Put every record in the cold mail bucket its ICP says
+    (leads/campaign_buckets.py, the only place that decides)."""
+    from leads import campaign_buckets
     try:
-        _sync_active_campaign_enrollment(get_db())
-        elapsed = time.time() - started
-        logger.info(f"[Outreach] Enrollment sync ({trigger}) finished in {elapsed:.1f}s")
-        return {"ran": True, "seconds": round(elapsed, 1)}
+        return campaign_buckets.sync()
     except Exception as e:
-        logger.error(f"[Outreach] Enrollment sync ({trigger}) failed: {e}", exc_info=True)
-        return {"ran": False, "reason": str(e)}
-    finally:
-        _ENROLL_SYNC_LOCK.release()
-
+        logger.error(f"[Outreach] Bucket sync ({trigger}) failed: {e}", exc_info=True)
+        return {"error": str(e)}
 
 
 def _require_gmail() -> bool:
@@ -2836,7 +2413,7 @@ def _process_one_outreach_lead(db, lead_record: dict) -> bool:
                 email_source_flag = ""
 
         # CONTAINMENT (2026-08-28): a per-send equivalent of the enrollment
-        # check in _enroll_basket_leads, for leads that were enrolled before
+        # check in leads/campaign_buckets.py, for leads that were enrolled before
         # that check existed. Hard, unconditional skip - distinct from the
         # reactive domain-blacklist logic below, which only trips once a
         # domain has already accumulated enough bounces; a guessed address

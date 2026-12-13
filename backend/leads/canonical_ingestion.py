@@ -179,7 +179,7 @@ def normalize_payload(payload: Dict[str, Any], source: str, source_detail: str, 
         'stage': 'already_contacted' if source == 'gmail' else None,
         # Email content fields (from mail_pool_extractor)
         'subject': (payload.get('subject') or '').strip() or None,
-        # inbound correspondents (website enquiries) are never cold-outreach targets (_auto_enroll_in_outreach)
+        # inbound correspondents (website enquiries) are never cold-outreach targets
         'cold_outreach_blocked': True if payload.get('cold_outreach_blocked') else None,
         'notes': (payload.get('notes') or '').strip() or None,
         'created_at': now,
@@ -396,6 +396,14 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             dedup_filter = {'_id': existing_by_linkedin['_id']}
         elif _email:
             dedup_filter = {'email': _email}
+            # another address of a person whose duplicate records were merged
+            # (leads/campaign_duplicates.py): update that person, keep their address
+            if not leads_enriched.find_one(dedup_filter, {'_id': 1}):
+                _merged = leads_enriched.find_one({'merged_emails': _email}, {'_id': 1})
+                if _merged:
+                    dedup_filter = {'_id': _merged['_id']}
+                    for _k in ('email', 'email_status', 'email_source', 'email_pattern_confidence'):
+                        enriched_doc.pop(_k, None)
         else:
             dedup_filter = {'linkedin_url': _linkedin}
 
@@ -873,174 +881,6 @@ def _get_torpedo_db():
     return _torpedo_db_cached
 
 
-def _auto_enroll_in_outreach(lead_data: Dict[str, Any], enriched_id: str) -> None:
-    """
-    Auto-enroll a newly classified lead into the matching active cold-outreach
-    campaign, if one exists.  Basket E (Nurture) leads are skipped.
-    """
-    basket = lead_data.get('classification_basket')
-    email = lead_data.get('email')
-    if not basket or basket == 'E' or not email:
-        return
-
-    # Inbound correspondents (anyone who has emailed us) are never cold-outreach
-    # targets — cold-templating an existing correspondent is worse than silence.
-    # The mail-desk sets this flag; such leads go to the warm/ queue instead.
-    if lead_data.get('cold_outreach_blocked'):
-        return
-
-    try:
-        _torpedo_db = _get_torpedo_db()
-        campaigns_col = _torpedo_db['outreach_campaigns_v2']
-        outreach_leads = _torpedo_db['outreach_leads_v2']
-        suppression = _torpedo_db['outreach_bounce_suppression']
-
-        email_lower = email.lower().strip()
-
-        # Check suppression
-        if suppression.find_one({'email': email_lower}):
-            return
-
-        BASKET_BUSINESS_MAP = {'A': 'sfw', 'B': 'cogentix', 'C': 'bimwave'}
-
-        # The company must be what the campaign sells to (leads/company_fit.py);
-        # an unknown company waits for its LinkedIn lookup, which re-baskets
-        # its leads for the periodic enrollment sync.
-        from leads import company_fit as _company_fit
-        if _company_fit.enforce() and basket in BASKET_BUSINESS_MAP:
-            _verdict, _why = _company_fit.check(
-                BASKET_BUSINESS_MAP[basket],
-                lead_data.get('company_name') or lead_data.get('company') or '',
-                lead_data.get('company_domain') or email_lower.split('@')[-1],
-                lead_data.get('title') or '')
-            if _verdict != 'fit':
-                logger.info("Enrollment skipped for %s: %s", email_lower, _why)
-                return
-
-        # ── ONE PERSON, ONE BRAND ────────────────────────────────────────────
-        # The dedup below used to be per-campaign ({email, campaign_id}), which
-        # never blocked the SAME person being enrolled into a DIFFERENT brand.
-        # A lead's basket is not stable across runs — it is recomputed as
-        # enrichment fills in industry/department/seniority — so a lead
-        # classified A today and B tomorrow accumulated an enrollment in each,
-        # and nothing ever removed the first. Measured 2026-08-06 in prod:
-        # 41,746 enrollment rows across 18,682 distinct people (2.2 each);
-        # 9,747 people enrolled in all three campaigns, of which 8,037 (82%)
-        # came from this drift rather than the dual-fit path. 2,402 addresses
-        # had already received cold email from all three brands.
-        #
-        # Rule: if this person is already enrolled in ANY active campaign, do
-        # not add another brand. The first enrollment wins; re-classification
-        # does not get to introduce a second sender.
-        existing = outreach_leads.find_one({
-            'email': email_lower,
-            'campaign_id': {'$in': [c['campaign_id'] for c in
-                                    campaigns_col.find({'is_active': True},
-                                                       {'campaign_id': 1})]},
-        })
-        if existing:
-            logger.info(
-                "Enrollment skipped for %s: already enrolled in campaign %s "
-                "(basket %s); not adding basket %s as a second brand.",
-                email_lower, existing.get('campaign_id'),
-                existing.get('classification_basket'), basket)
-            return
-
-        if basket == 'D':
-            # Dual Fit means SFW + Cogentix — the two market-research lines.
-            # See the basket's own name: "Dual Fit: SFW + Cogentix"
-            # (compute_icp_basket, and icp_config SEG_TO_BASKET['dual_fit']).
-            # This list previously included 'bimwave', so a market-research
-            # dual fit also received BIM/AEC outsourcing pitches. Basket D is
-            # 11,291 of 20,639 classified leads (55%), so that single wrong
-            # list entry was the largest single source of off-target sends.
-            # A genuine AEC fit is basket C and is reached by the path below.
-            SEQUENCE_DURATION_DAYS = 12
-            DUAL_FIT_GAP_DAYS = 21
-            sequence_window = SEQUENCE_DURATION_DAYS + DUAL_FIT_GAP_DAYS
-            now = datetime.utcnow()
-            campaigns_found = []
-            for biz in ['sfw', 'cogentix']:
-                c = campaigns_col.find_one({'business': biz, 'is_active': True})
-                if c:
-                    campaigns_found.append((biz, c))
-            for seq_idx, (biz, campaign) in enumerate(campaigns_found):
-                cid = campaign['campaign_id']
-                if outreach_leads.find_one({'email': email_lower, 'campaign_id': cid}):
-                    continue
-                from datetime import timedelta
-                start_offset = timedelta(days=seq_idx * sequence_window)
-                _basket = {'sfw': 'A', 'cogentix': 'B', 'bimwave': 'C'}.get(biz, 'A')
-                outreach_leads.insert_one({
-                    'lead_id': enriched_id,
-                    'campaign_id': cid,
-                    'email': email_lower,
-                    'name': lead_data.get('name', ''),
-                    'first_name': lead_data.get('first_name') or (lead_data.get('name') or '').split()[0] if lead_data.get('name') else '',
-                    'company_name': lead_data.get('company_name') or lead_data.get('company', ''),
-                    'title': lead_data.get('title', ''),
-                    'company_industry': lead_data.get('company_industry', ''),
-                    'seniority_level': lead_data.get('seniority_level', ''),
-                    'classification_basket': 'D',
-                    'lead_service_type': {'sfw': 'data_services', 'cogentix': 'consumer_insights', 'bimwave': 'bimwave'}.get(biz, 'data_services'),
-                    'personalization_level': 'medium',
-                    'workflow_status': 'not_started' if seq_idx == 0 else 'pending_scheduled',
-                    'current_step': 0,
-                    'next_send_at': now + start_offset,
-                    'dual_fit': True,
-                    'dual_fit_sequence_index': seq_idx + 1,
-                    'enrolled_at': now,
-                    'created_at': now,
-                    'updated_at': now,
-                    # Carry forward for pre-send bounce-risk guard
-                    'email_source': lead_data.get('email_source'),
-                })
-            return
-
-        # Regular basket (A/B/C)
-        biz = BASKET_BUSINESS_MAP.get(basket)
-        if not biz:
-            return
-        campaign = campaigns_col.find_one({'business': biz, 'is_active': True})
-        if not campaign:
-            logger.debug(f"No active campaign for basket {basket} ({biz}) — skipping auto-enrollment")
-            return
-        cid = campaign['campaign_id']
-
-        # Already enrolled in THIS campaign? (the cross-campaign guard above
-        # already covers the other-brand case)
-        if outreach_leads.find_one({'email': email_lower, 'campaign_id': cid}):
-            return
-
-        now = datetime.utcnow()
-        outreach_leads.insert_one({
-            'lead_id': enriched_id,
-            'campaign_id': cid,
-            'email': email_lower,
-            'name': lead_data.get('name', ''),
-            'first_name': lead_data.get('first_name') or (lead_data.get('name') or '').split()[0] if lead_data.get('name') else '',
-            'company_name': lead_data.get('company_name') or lead_data.get('company', ''),
-            'title': lead_data.get('title', ''),
-            'company_industry': lead_data.get('company_industry', ''),
-            'seniority_level': lead_data.get('seniority_level', ''),
-            'classification_basket': basket,
-            'lead_service_type': {'A': 'data_services', 'B': 'consumer_insights', 'C': 'bimwave'}.get(basket, 'data_services'),
-            'personalization_level': 'medium',
-            'workflow_status': 'not_started',
-            'current_step': 0,
-            'next_send_at': now,
-            'enrolled_at': now,
-            'created_at': now,
-            'updated_at': now,
-            # Carry forward for pre-send bounce-risk guard
-            'email_source': lead_data.get('email_source'),
-        })
-        logger.info(f"Auto-enrolled {email_lower} into campaign {cid} (basket {basket})")
-
-    except Exception as e:
-        logger.debug(f"Auto-enrollment skipped for {email}: {e}")
-
-
 def _reject_non_person_email(normalized: Dict[str, Any]) -> Optional[str]:
     """Keep shared and automated mailboxes out of every lead source.
 
@@ -1095,7 +935,7 @@ def ingest_lead(
     5. Determine lead bracket
     6. insert_into_leads_raw
     7. ALWAYS run rule-based ICP basket classification + sync to leads_enriched
-    8. Auto-enroll into matching cold outreach campaign
+    (The cold mail bucket is decided later, by leads/campaign_buckets.py.)
     
     NOTE: AI classification (Gemini) is NO LONGER run at import time.
           It can still be triggered manually via bulk-classify.
@@ -1196,8 +1036,6 @@ def ingest_lead(
                     {'_id': existing['_id']},
                     {'$set': {'enriched_lead_id': enriched_id}}
                 )
-                # Auto-enroll into outreach if basket is A-D and has email
-                _auto_enroll_in_outreach(merged, enriched_id)
             
             result['success'] = True
             result['action'] = 'updated'
@@ -1229,8 +1067,6 @@ def ingest_lead(
                     {'_id': insert_result.inserted_id},
                     {'$set': {'enriched_lead_id': enriched_id}}
                 )
-                # Step 8: Auto-enroll into outreach if basket is A-D and has email
-                _auto_enroll_in_outreach(normalized, enriched_id)
 
             result['success'] = True
             result['action'] = 'inserted'
@@ -1720,15 +1556,6 @@ def ingest_leads_bulk(
             leads_raw.bulk_write(backfill, ordered=False)
         except BulkWriteError as e:
             logger.warning(f"bulk backfill partial failure: {e.details}")
-
-    # --- Auto-enroll qualifying leads (subset; client now cached) ----------
-    for i, d in enumerate(ok_docs):
-        if i in enriched_ids:
-            try:
-                _auto_enroll_in_outreach({**d, **enriched_docs[i]},
-                                         str(enriched_ids[i]))
-            except Exception as enroll_err:
-                logger.debug(f"bulk auto-enroll skipped: {enroll_err}")
 
     # --- Ingestion log: one insert_many ------------------------------------
     try:

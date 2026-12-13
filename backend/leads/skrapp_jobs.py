@@ -43,17 +43,11 @@ def _names(row: Dict[str, Any], lead: Dict[str, Any]):
     return first, last
 
 
-def _campaign_for(tdb, email: str, company: str, fallback_campaign: str) -> Optional[Dict[str, Any]]:
-    """The campaign this person's company fits; the bounced row's campaign when
-    the company is not typed yet (the send gate then holds it until it is)."""
-    from leads import company_fit as cf
-    doc = cf.lookup(company, email.split("@")[-1])
-    biz = {"mr_agency": "sfw", "brand": "cogentix", "aec": "bimwave"}.get((doc or {}).get("type"))
-    if biz:
-        return tdb["outreach_campaigns_v2"].find_one({"business": biz, "is_active": True})
-    if (doc or {}).get("type") == "other":
-        return None
-    return tdb["outreach_campaigns_v2"].find_one({"campaign_id": fallback_campaign, "is_active": True})
+def _campaign_for(tdb, lead: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The campaign of the record's ICP (leads/campaign_buckets.py); none without one."""
+    from leads.campaign_buckets import LABEL, parse_icp
+    biz = parse_icp(lead.get("business"))
+    return tdb["outreach_campaigns_v2"].find_one({"business": biz, "is_active": True}) if biz in LABEL else None
 
 
 def refind_bounced(client=None, limit: int = 20, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -102,8 +96,7 @@ def refind_bounced(client=None, limit: int = 20, now: Optional[datetime] = None)
         elif t["outreach_leads_v2"].find_one({"email": new}):
             rec.update(result="already_enrolled", candidate=new)
         else:
-            camp = _campaign_for(t, new, lead.get("company_name") or row.get("company_name") or "",
-                                 row.get("campaign_id"))
+            camp = _campaign_for(t, lead)
             if not camp:
                 rec.update(result="no_campaign", candidate=new)
             else:

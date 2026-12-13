@@ -4,10 +4,9 @@
  * Light theme matching app styling
  */
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { API_BASE_URL } from "../../../config";
-import Papa from "papaparse";
 import "./AILeads.css";
 import { buildApiUrl } from "../../../config"
 import { confirmAction, notify } from "../../../utils/notify"
@@ -56,73 +55,6 @@ const DESIGNATION_PRESETS = [
   "Founder", "Co-Founder", "Owner", "Partner", "Managing Director"
 ];
 
-// CSV Import fields - Full schema matching all lead fields (Issue 6 - all fields)
-const DB_FIELDS = [
-  { key: "name", label: "Full Name", required: false },
-  { key: "first_name", label: "First Name", required: false },
-  { key: "last_name", label: "Last Name", required: false },
-  { key: "email", label: "Email", required: true },  // Made mandatory per Issue 6
-  { key: "email_status", label: "Email Status", required: false },
-  { key: "title", label: "Job Title", required: false },
-  { key: "linkedin_url", label: "LinkedIn URL", required: false },
-  { key: "location", label: "Location", required: false },
-  { key: "added_on", label: "Added On", required: false },
-  { key: "profile_picture", label: "Profile Picture", required: false },
-  { key: "seniority_level", label: "Seniority Level", required: false },
-  { key: "buying_role", label: "Buying Role", required: false },
-  { key: "gender", label: "Gender", required: false },
-  { key: "company_name", label: "Company Name", required: false },
-  { key: "company_domain", label: "Company Domain", required: false },
-  { key: "company_website", label: "Company Website", required: false },
-  { key: "company_employee_count", label: "Company Employee Count", required: false },
-  { key: "company_employee_count_range", label: "Company Employee Count Range", required: false },
-  { key: "company_founded", label: "Company Founded", required: false },
-  { key: "company_industry", label: "Company Industry", required: false },
-  { key: "company_type", label: "Company Type", required: false },
-  { key: "company_headquarters", label: "Company Headquarters", required: false },
-  { key: "company_revenue_range", label: "Company Revenue Range", required: false },
-  { key: "company_linkedin_url", label: "Company LinkedIn URL", required: false },
-  { key: "company_crunchbase_url", label: "Company Crunchbase URL", required: false },
-  { key: "company_funding_rounds", label: "Company Funding Rounds", required: false },
-  { key: "company_last_funding_round_amount", label: "Company Last Funding Round Amount", required: false },
-  { key: "company_logo_url_primary", label: "Company Logo URL Primary", required: false },
-  { key: "company_logo_url_secondary", label: "Company Logo URL Secondary", required: false },
-  { key: "snippet", label: "Bio/Description", required: false },
-];
-
-const COLUMN_ALIASES = {
-  name: ["name", "full_name", "fullname", "full name", "contact_name"],
-  first_name: ["firstname", "first_name", "first", "given_name"],
-  last_name: ["lastname", "last_name", "last", "surname"],
-  email: ["email", "email_address", "e-mail", "mail", "work_email"],
-  email_status: ["email_status", "emailstatus", "email status", "status", "valid", "email_valid"],
-  title: ["title", "job_title", "jobtitle", "position", "role", "designation"],
-  linkedin_url: ["linkedin", "linkedin_url", "linkedinurl", "linkedin_profile", "profile_url", "linkedin url"],
-  location: ["location", "city", "country", "region", "geo", "address"],
-  added_on: ["added_on", "addedon", "added", "created", "created_at", "date_added", "import_date"],
-  profile_picture: ["profile_picture", "profilepicture", "photo", "avatar", "image", "picture", "photo_url"],
-  seniority_level: ["seniority_level", "senioritylevel", "seniority", "level", "job_level"],
-  buying_role: ["buying_role", "buyingrole", "buyer_role", "role_type"],
-  gender: ["gender", "sex"],
-  company_name: ["company", "company_name", "companyname", "organization", "employer", "company name"],
-  company_domain: ["company_domain", "companydomain", "domain", "website_domain"],
-  company_website: ["company_website", "companywebsite", "website", "company_url", "company website"],
-  company_employee_count: ["company_employee_count", "employees", "employee_count", "headcount", "size"],
-  company_employee_count_range: ["company_employee_count_range", "employee_range", "size_range", "company_size"],
-  company_founded: ["company_founded", "founded", "year_founded", "founded_year", "established"],
-  company_industry: ["company_industry", "industry", "sector", "vertical"],
-  company_type: ["company_type", "type", "business_type"],
-  company_headquarters: ["company_headquarters", "headquarters", "hq", "hq_location", "main_office"],
-  company_revenue_range: ["company_revenue_range", "revenue_range", "revenue", "annual_revenue"],
-  company_linkedin_url: ["company_linkedin_url", "company_linkedin", "company linkedin"],
-  company_crunchbase_url: ["company_crunchbase_url", "crunchbase", "crunchbase_url", "cb_url"],
-  company_funding_rounds: ["company_funding_rounds", "funding_rounds", "rounds", "funding"],
-  company_last_funding_round_amount: ["company_last_funding_round_amount", "last_funding", "funding_amount", "last_round"],
-  company_logo_url_primary: ["company_logo_url_primary", "logo", "logo_url", "company_logo", "primary_logo"],
-  company_logo_url_secondary: ["company_logo_url_secondary", "secondary_logo", "alt_logo"],
-  snippet: ["snippet", "bio", "description", "about", "summary", "headline"],
-};
-
 function AILeads() {
   const navigate = useNavigate();
   const sessionId = localStorage.getItem("session_id");
@@ -159,10 +91,6 @@ function AILeads() {
   // Import Modal State
   const [showImportModal, setShowImportModal] = useState(false);
   const [importMethod, setImportMethod] = useState("web-search");
-  const [importData, setImportData] = useState("");
-  const [csvFile, setCsvFile] = useState(null);
-  const [googleSearchQuery, setGoogleSearchQuery] = useState("");
-  const [googleSearchResults, setGoogleSearchResults] = useState(10);
   const [importing, setImporting] = useState(false);
   const [classifying, setClassifying] = useState(false);
   const [importError, setImportError] = useState("");
@@ -170,7 +98,6 @@ function AILeads() {
   // View Mode State - compact vs full table
   const [icpFilter, setIcpFilter] = useState("");
   const [icpOptions, setIcpOptions] = useState([]);
-  const [bulkIcpSegment, setBulkIcpSegment] = useState("");
 
   // Web Search Filters (enhanced with multi-select)
   const [webSearchDesignation, setWebSearchDesignation] = useState("");
@@ -183,20 +110,6 @@ function AILeads() {
   const [webSearchJobId, setWebSearchJobId] = useState(null); // Background job ID
   const [deletingAllLeads, setDeletingAllLeads] = useState(false);
   
-  // Legacy single-select for backward compatibility
-  const [webSearchCountry, setWebSearchCountry] = useState("");
-  const [webSearchSeniority, setWebSearchSeniority] = useState("");
-
-  // CSV Import State (from LeadsImport.jsx)
-  const [csvData, setCsvData] = useState([]);
-  const [csvColumns, setCsvColumns] = useState([]);
-  const [columnMapping, setColumnMapping] = useState({});
-  const [csvImportStep, setCsvImportStep] = useState(1); // 1=upload, 2=map, 3=preview
-  const fileInputRef = useRef(null);
-
-  // CSV background-job progress
-  const [csvImportProgress, setCsvImportProgress] = useState(null); // { status, total, imported, duplicates, percent }
-
   // Gmail Import State (Issue 7)
   const [gmailAccounts, setGmailAccounts] = useState([]);
   const [selectedGmailAccounts, setSelectedGmailAccounts] = useState([]);
@@ -212,10 +125,6 @@ function AILeads() {
   });
   const [gmailImportProgress, setGmailImportProgress] = useState(null);
 
-  // AI Discovery State (Google CSE + Claude)
-  const [discoveryStep, setDiscoveryStep] = useState(1); // 1=search, 2=preview contacts
-  const [discoveryIndustry, setDiscoveryIndustry] = useState("");
-
   // Search Control State (Global pause, circuit breaker, emergency stop)
   const [searchControl, setSearchControl] = useState({
     global_paused: false,
@@ -228,17 +137,6 @@ function AILeads() {
   });
   const [searchControlLoading, setSearchControlLoading] = useState(false);
   const [allJobs, setAllJobs] = useState([]);
-  const [discoveryLocation, setDiscoveryLocation] = useState("");
-  const [discoveryCriteria, setDiscoveryCriteria] = useState("");
-  const [discoveryDesignation, setDiscoveryDesignation] = useState("");
-  const [discoveredCompanies, setDiscoveredCompanies] = useState([]);
-  const [selectedCompanies, setSelectedCompanies] = useState([]);
-  const [discoveryContacts, setDiscoveryContacts] = useState([]);
-  const [selectedContacts, setSelectedContacts] = useState([]);
-  const [discoveryLoading, setDiscoveryLoading] = useState(false);
-  const [discoveryStatus, setDiscoveryStatus] = useState(null);
-  const [discoveryError, setDiscoveryError] = useState("");
-
   // Gmail segment options
   const GMAIL_SEGMENT_OPTIONS = [
     { id: "promotional", name: "Promotional" },
@@ -253,17 +151,6 @@ function AILeads() {
   ];
 
   // ============== FETCH DATA ==============
-
-  // Service type on UI is aligned to ICP segment labels.
-  // A lead can have multiple ICP tags — return the first match for legacy callers.
-  const getServiceType = (lead) => {
-    const tags = lead.icp_tags || (lead.icp_segment ? [lead.icp_segment] : []);
-    const first = (tags[0] || "").toLowerCase();
-    if (first === "bimwave") return "BIMwave";
-    if (first === "survey_fieldwork") return "SFW";
-    if (first === "cogentix") return "Cogentix";
-    return tags.length > 0 ? tags[0] : "Unknown";
-  };
 
   const fetchLeads = useCallback(async () => {
     try {
@@ -522,91 +409,6 @@ function AILeads() {
 
   // ============== IMPORT HANDLER ==============
 
-  // Helper: Auto-match CSV columns
-  const autoMatchColumns = (columns) => {
-    const mapping = {};
-    
-    // Helper to normalize strings for comparison
-    const normalize = (str) => str.toLowerCase().replace(/[\s\-\.]/g, "_").replace(/[^a-z0-9_]/g, "");
-    
-    columns.forEach((csvCol) => {
-      const normalizedCsv = normalize(csvCol);
-      for (const [dbField, aliases] of Object.entries(COLUMN_ALIASES)) {
-        // Normalize aliases too for comparison
-        const normalizedAliases = aliases.map(a => normalize(a));
-        if (normalizedAliases.some((alias) => normalizedCsv === alias || normalizedCsv.includes(alias) || alias.includes(normalizedCsv))) {
-          if (!mapping[dbField]) {
-            mapping[dbField] = csvCol;
-          }
-          break;
-        }
-      }
-    });
-    return mapping;
-  };
-
-  // Handle CSV file selection
-  const handleCsvFileSelect = async (file) => {
-    if (!file) return;
-    if (!file.name.endsWith(".csv")) {
-      setImportError("Please select a CSV file");
-      return;
-    }
-    setImportError("");
-    setCsvFile(file);
-
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: async (results) => {
-        if (results.errors.length > 0) {
-          setImportError("Error parsing CSV: " + results.errors[0].message);
-          return;
-        }
-        const columns = results.meta.fields || [];
-        setCsvColumns(columns);
-        setCsvData(results.data);
-        
-        // Try to load saved mapping first
-        let savedMapping = null;
-        try {
-          const res = await authFetch(buildApiUrl(`/leads/import/csv/mapping?columns=${encodeURIComponent(columns.join(","))}`), {
-            headers: { Authorization: sessionId },
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.mapping) {
-              savedMapping = data.mapping;
-            }
-          }
-        } catch (e) {
-          // could not load saved mapping, use auto-match
-        }
-        
-        // Use saved mapping if available, otherwise auto-match
-        const autoMapping = savedMapping || autoMatchColumns(columns);
-        setColumnMapping(autoMapping);
-        setCsvImportStep(2);
-      },
-      error: (err) => {
-        setImportError("Error reading file: " + err.message);
-      },
-    });
-  };
-
-  // Handle CSV column mapping change
-  const handleMappingChange = (dbField, csvColumn) => {
-    setColumnMapping((prev) => ({
-      ...prev,
-      [dbField]: csvColumn || undefined,
-    }));
-  };
-
-  // Get mapped fields count
-  const getMappedFieldsCount = () => {
-    return Object.values(columnMapping).filter(Boolean).length;
-  };
-
   const handleImport = async () => {
     setImporting(true);
     setImportError("");
@@ -631,111 +433,7 @@ function AILeads() {
     try {
       let res;
       
-      if (importMethod === "csv") {
-        // Enhanced CSV import with mapping
-        if (csvImportStep === 1) {
-          setImportError("Please select a CSV file first");
-          setImporting(false);
-          return;
-        }
-        if (!columnMapping.email) {
-          setImportError("Email field mapping is required");
-          setImporting(false);
-          return;
-        }
-
-        // Save column mapping for future use
-        try {
-          await authFetch(buildApiUrl(`/leads/import/csv/mapping`), {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: sessionId },
-            body: JSON.stringify({ 
-              filename: csvFile?.name || "default",
-              mapping: columnMapping,
-              columns: csvColumns
-            }),
-          });
-        } catch (e) {
-          // could not save mapping
-        }
-
-        // Map CSV data to expected format
-        const mappedData = csvData.map((row) => {
-          const newRow = {};
-          DB_FIELDS.forEach((field) => {
-            const csvCol = columnMapping[field.key];
-            if (csvCol && row[csvCol] !== undefined) {
-              newRow[field.key] = row[csvCol];
-            }
-          });
-          return newRow;
-        });
-
-        // Convert back to CSV
-        const csv = Papa.unparse(mappedData, { columns: DB_FIELDS.map(f => f.key) });
-        const blob = new Blob([csv], { type: "text/csv" });
-        const formData = new FormData();
-        formData.append("file", blob, "import.csv");
-        
-        res = await authFetch(buildApiUrl(`/leads/import/csv`), {
-          method: "POST",
-          headers: { Authorization: sessionId },
-          body: formData,
-        });
-
-        // Handle async background-job response for large CSVs
-        const csvResult = await parseResponse(res);
-        if (!res.ok) {
-          throw new Error(csvResult.detail || `Import failed (HTTP ${res.status})`);
-        }
-
-        if (csvResult.job_id) {
-          // Large file — backend is processing in background, poll for progress
-          setCsvImportProgress({ status: "running", total: csvResult.total, imported: 0, duplicates: 0, percent: 0 });
-
-          const csvPoll = setInterval(async () => {
-            try {
-              const statusRes = await authFetch(
-                buildApiUrl(`/leads/import/csv/status/${csvResult.job_id}`),
-                { headers: { Authorization: sessionId } }
-              );
-              if (statusRes.ok) {
-                const s = await statusRes.json();
-                setCsvImportProgress({
-                  status: s.status,
-                  total: s.total,
-                  imported: s.total_imported,
-                  duplicates: s.total_duplicates,
-                  percent: s.progress_percent,
-                });
-                if (["completed", "failed"].includes(s.status)) {
-                  clearInterval(csvPoll);
-                  fetchRawLeads();
-                  fetchStatistics();
-                  if (s.status === "completed") {
-                    notify(`✅ Import complete! Imported ${s.total_imported} leads (${s.total_duplicates} duplicates skipped).`);
-                  }
-                  resetImportModal();
-                }
-              }
-            } catch (e) {
-              console.error("CSV import poll error:", e);
-            }
-          }, 2000);
-
-          window.csvImportPollInterval = csvPoll;
-          return; // finally will set importing=false; polling drives the rest
-        }
-
-        // Small file — synchronous result already available
-        notify(csvResult.message || `Imported ${csvResult.imported} leads`);
-        resetImportModal();
-        fetchRawLeads();
-        fetchStatistics();
-        setImporting(false);
-        return;
-
-      } else if (importMethod === "web-search") {
+      if (importMethod === "web-search") {
         // New enhanced web search with multi-select - runs as background job
         const hasDesignation = webSearchDesignation.trim();
         const hasCountries = webSearchCountries.length > 0;
@@ -877,22 +575,11 @@ function AILeads() {
       window.webSearchPollInterval = null;
     }
     setShowImportModal(false);
-    setImportData("");
-    setCsvFile(null);
-    setCsvData([]);
-    setCsvColumns([]);
-    setColumnMapping({});
-    setCsvImportStep(1);
     setWebSearchDesignation("");
     setWebSearchCountries([]);
     setWebSearchSeniorities([]);
     setWebSearchProgress(null);
     setWebSearchJobId(null);
-    setCsvImportProgress(null);
-    if (window.csvImportPollInterval) {
-      clearInterval(window.csvImportPollInterval);
-      window.csvImportPollInterval = null;
-    }
     setImportError("");
     // Reset Gmail/Email state
     setSelectedGmailAccounts([]);
@@ -901,35 +588,6 @@ function AILeads() {
     setGmailImporting(false);
     setGmailImportProgress(null);
     setEnrichmentPhases({ basic: true, names: true, company: true, domain: true });
-  };
-
-  // Transfer lead to Vendor Leads
-  const handleTransferToVendorLeads = async (leadId) => {
-    if (!(await confirmAction("Transfer this lead to Vendor Leads for qualification?"))) {
-      return;
-    }
-    
-    try {
-      const res = await authFetch(buildApiUrl(`/vendor-leads/transfer-from-ai-database`), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: sessionId,
-        },
-        body: JSON.stringify({ lead_id: leadId }),
-      });
-      
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || "Transfer failed");
-      }
-      
-      const result = await res.json();
-      notify(`✅ Lead transferred to Vendor Leads successfully!`);
-      fetchLeads();
-    } catch (err) {
-      notify("Error: " + err.message);
-    }
   };
 
   // Bulk transfer selected leads to Contacts
@@ -991,35 +649,6 @@ function AILeads() {
       
       const result = await res.json();
       notify(`\u2705 ${result.transferred_count} lead(s) transferred to Vendor Leads!`);
-      setSelectedIds(new Set());
-      fetchLeads();
-    } catch (err) {
-      notify("Error: " + err.message);
-    }
-  };
-
-  // Bulk assign service type to selected leads
-  const handleBulkServiceType = async (serviceType) => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) {
-      notify("Please select leads first");
-      return;
-    }
-    try {
-      const res = await authFetch(buildApiUrl(`/leads/bulk-service-type`), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: sessionId,
-        },
-        body: JSON.stringify({ lead_ids: ids, service_type: serviceType }),
-      });
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || "Failed to update service type");
-      }
-      const result = await res.json();
-      notify(`\u2705 ${result.updated_count} lead(s) tagged as "${serviceType}"`);
       setSelectedIds(new Set());
       fetchLeads();
     } catch (err) {
@@ -1117,213 +746,7 @@ function AILeads() {
     }
   };
 
-  // ============== AI DISCOVERY HANDLERS ==============
-
-  const checkDiscoveryStatus = async () => {
-    try {
-      const res = await authFetch(buildApiUrl(`/leads/discover/status`), {
-        headers: { Authorization: sessionId }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setDiscoveryStatus(data);
-      }
-    } catch (err) {
-      console.error("Error checking discovery status:", err);
-    }
-  };
-
-  const handleDiscoverCompanies = async () => {
-    if (!discoveryIndustry || !discoveryDesignation) {
-      setDiscoveryError("Please enter both industry and designation");
-      return;
-    }
-    
-    setDiscoveryLoading(true);
-    setDiscoveryError("");
-    
-    try {
-      // Use new direct discovery endpoint - finds contacts directly without Google CSE
-      const res = await authFetch(buildApiUrl(`/leads/ai-database/discover-leads`), {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json", 
-          Authorization: sessionId 
-        },
-        body: JSON.stringify({
-          designation: discoveryDesignation,
-          industry: discoveryIndustry,
-          location: discoveryLocation || "USA",
-          count: 20,
-          criteria: discoveryCriteria
-        })
-      });
-      
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || "Discovery failed");
-      }
-      
-      const data = await res.json();
-      // Set discovered contacts directly and move to preview
-      setDiscoveryContacts(data.contacts || []);
-      setSelectedContacts(data.contacts || []); // Pre-select all
-      setDiscoveryStep(2);
-      
-      // Show success message
-      notify(`✅ Discovered ${data.contacts_found} contacts. ${data.leads_imported} leads auto-imported. Cost: ${data.cost_estimate}`);
-    } catch (err) {
-      setDiscoveryError(err.message);
-    } finally {
-      setDiscoveryLoading(false);
-    }
-  };
-
-  const toggleCompanySelection = (company) => {
-    setSelectedCompanies(prev => {
-      const exists = prev.find(c => c.name === company.name);
-      if (exists) {
-        return prev.filter(c => c.name !== company.name);
-      }
-      return [...prev, company];
-    });
-  };
-
-  const handleFindContacts = async () => {
-    if (selectedCompanies.length === 0) {
-      setDiscoveryError("Please select at least one company");
-      return;
-    }
-    if (!discoveryDesignation) {
-      setDiscoveryError("Please enter a target designation");
-      return;
-    }
-    
-    setDiscoveryLoading(true);
-    setDiscoveryError("");
-    
-    try {
-      const res = await authFetch(buildApiUrl(`/leads/discover/contacts`), {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json", 
-          Authorization: sessionId 
-        },
-        body: JSON.stringify({
-          companies: selectedCompanies.map(c => ({ name: c.name, description: c.description })),
-          designation: discoveryDesignation,
-          limit_per_company: 5
-        })
-      });
-      
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || "Contact search failed");
-      }
-      
-      const data = await res.json();
-      setDiscoveryContacts(data.contacts || []);
-      setDiscoveryStep(3);
-    } catch (err) {
-      setDiscoveryError(err.message);
-    } finally {
-      setDiscoveryLoading(false);
-    }
-  };
-
-  const toggleContactSelection = (contact) => {
-    setSelectedContacts(prev => {
-      const idx = prev.findIndex(c => c.linkedin_url === contact.linkedin_url);
-      if (idx > -1) {
-        return prev.filter((_, i) => i !== idx);
-      }
-      return [...prev, contact];
-    });
-  };
-
-  const toggleAllContacts = () => {
-    if (selectedContacts.length === discoveryContacts.length) {
-      setSelectedContacts([]);
-    } else {
-      setSelectedContacts([...discoveryContacts]);
-    }
-  };
-
-  const handleImportDiscoveredContacts = async () => {
-    if (selectedContacts.length === 0) {
-      setDiscoveryError("Please select at least one contact to import");
-      return;
-    }
-    
-    setDiscoveryLoading(true);
-    setDiscoveryError("");
-    
-    try {
-      const res = await authFetch(buildApiUrl(`/leads/discover/import`), {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json", 
-          Authorization: sessionId 
-        },
-        body: JSON.stringify({
-          contacts: selectedContacts
-        })
-      });
-      
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || "Import failed");
-      }
-      
-      const data = await res.json();
-      notify(`Successfully imported ${data.imported} contacts!`);
-      resetImportModal();
-      fetchLeads();
-      fetchRawLeads();
-      fetchStatistics();
-    } catch (err) {
-      setDiscoveryError(err.message);
-    } finally {
-      setDiscoveryLoading(false);
-    }
-  };
-
-  const resetDiscovery = () => {
-    setDiscoveryStep(1);
-    setDiscoveredCompanies([]);
-    setSelectedCompanies([]);
-    setDiscoveryContacts([]);
-    setSelectedContacts([]);
-    setDiscoveryError("");
-  };
-
   // ============== CLASSIFY HANDLER ==============
-
-  const handleClassify = async (leadIds = null) => {
-    setClassifying(true);
-    try {
-      // When leadIds is null, classify ALL pending leads (no batch_size limit)
-      const res = await authFetch(buildApiUrl(`/leads/classify`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: sessionId },
-        body: JSON.stringify({ lead_ids: leadIds }),
-      });
-
-      if (!res.ok) throw new Error("Classification failed");
-      const result = await res.json();
-      notify(result.message);
-
-      setTimeout(() => {
-        fetchLeads();
-        fetchRawLeads();
-        fetchStatistics();
-      }, 2000);
-    } catch (err) {
-      notify("Classification error: " + err.message);
-    } finally {
-      setClassifying(false);
-    }
-  };
 
   const handleBulkICP = async () => {
     setClassifying(true);
@@ -1404,13 +827,6 @@ function AILeads() {
 
   // ============== HELPER FUNCTIONS ==============
 
-  const getConfidenceClass = (score) => {
-    if (!score) return "low";
-    if (score >= 0.8) return "high";
-    if (score >= 0.5) return "medium";
-    return "low";
-  };
-
   // ============== RENDER ==============
 
   if (loading) {
@@ -1430,22 +846,25 @@ function AILeads() {
       <div className="page-header">
         <div className="header-left">
           <h1 className="cx-page-title">🤖 AI Database</h1>
-          <p className="subtitle">Import, classify, and manage LinkedIn leads with AI</p>
+          <p className="subtitle">Search the web or Gmail for new leads. Set the ICP on the Campaign page.</p>
         </div>
         <div className="header-actions">
           <button className="btn btn-outline" onClick={() => navigate(-1)}>
             ← Back
           </button>
-          <button className="btn btn-primary" onClick={() => setShowImportModal(true)}>
-            📥 Import Leads
+          <button className="btn btn-primary" onClick={() => navigate("/admin/campaign?tab=upload")}>
+            Upload CSV or Excel
+          </button>
+          <button className="btn btn-outline" onClick={() => setShowImportModal(true)}>
+            Find leads
           </button>
           <button
             className="btn btn-outline"
             onClick={() => handleBulkICP()}
             disabled={classifying}
-            title="Apply rule-based ICP basket scoring to all unclassified leads"
+            title="Score the leads that have no score yet. The result is a suggestion; the ICP column decides."
           >
-            {classifying ? "⏳ Working..." : "📊 Apply ICP Rules"}
+            {classifying ? "⏳ Working..." : "Suggest ICPs"}
           </button>
         </div>
       </div>
@@ -1454,81 +873,11 @@ function AILeads() {
       {selectedIds.size > 0 && (
         <div className="selection-bar">
           <span>{selectedIds.size} lead(s) selected</span>
-          <button 
-            className="btn btn-sm" 
-            onClick={() => {
-              // Use displayLeads instead of leads to match current tab's data source
-              const currentDisplayLeads = getDisplayLeads();
-              const selectedLeads = currentDisplayLeads.filter(l => selectedIds.has(l._id));
-              if (selectedLeads.length === 0) {
-                notify("No leads found. Please ensure selected leads are from the current tab.");
-                return;
-              }
-              navigate("/admin/campaign/workflow", {
-                state: { 
-                  contacts: selectedLeads,
-                  list: { name: "AI Database Leads" }
-                }
-              })
-            }}
-            style={{ backgroundColor: "#9333ea", color: "#fff", borderColor: "#9333ea" }}
-          >
-            🔄 Create Workflow
-          </button>
           <button className="btn btn-sm" onClick={handleBulkTransferToContacts} style={{ backgroundColor: "#e8910a", color: "#fff", borderColor: "#e8910a" }}>
             👤 Transfer to Contacts
           </button>
           <button className="btn btn-sm btn-success" onClick={handleBulkTransferToVendorLeads} style={{ backgroundColor: "#22c55e", borderColor: "#22c55e" }}>
             🎯 Transfer to Vendor Leads
-          </button>
-          <span style={{ borderLeft: "1px solid #d4cec3", height: "24px", margin: "0 4px" }}></span>
-          <span style={{ fontSize: "0.875rem", color: "#5c5c5c", whiteSpace: "nowrap" }}>Tag as:</span>
-          <button className="btn btn-sm" onClick={() => handleBulkServiceType("BIMwave")} style={{ backgroundColor: "#fdf4e7", color: "#d17f08", borderColor: "#fde68a", fontSize: "0.875rem", padding: "0.25rem 0.5rem" }}>
-            BIMwave
-          </button>
-          <button className="btn btn-sm" onClick={() => handleBulkServiceType("SFW")} style={{ backgroundColor: "#dcfce7", color: "#166534", borderColor: "#86efac", fontSize: "0.875rem", padding: "0.25rem 0.5rem" }}>
-            SFW
-          </button>
-          <button className="btn btn-sm" onClick={() => handleBulkServiceType("Cogentix")} style={{ backgroundColor: "#ede9fe", color: "#5b21b6", borderColor: "#c4b5fd", fontSize: "0.875rem", padding: "0.25rem 0.5rem" }}>
-            Cogentix
-          </button>
-          <span style={{ borderLeft: "1px solid #d4cec3", height: "24px", margin: "0 4px" }}></span>
-          <span style={{ fontSize: "0.875rem", color: "#5c5c5c", whiteSpace: "nowrap" }}>Tag ICP:</span>
-          <select
-            className="filter-select"
-            style={{ fontSize: "0.875rem", padding: "0.25rem 0.4rem", height: "auto" }}
-            value={bulkIcpSegment}
-            onChange={(e) => setBulkIcpSegment(e.target.value)}
-          >
-            <option value="">— pick segment —</option>
-            {icpOptions.map(icp => (
-              <option key={icp.slug} value={icp.slug}>{icp.name}</option>
-            ))}
-            <option value="unknown">Unknown</option>
-          </select>
-          <button
-            className="btn btn-sm"
-            disabled={!bulkIcpSegment}
-            style={{ backgroundColor: "#8b5cf6", color: "#fff", borderColor: "#7c3aed", fontSize: "0.875rem", padding: "0.25rem 0.5rem" }}
-            onClick={async () => {
-              if (!bulkIcpSegment) return;
-              const ids = Array.from(selectedIds);
-              try {
-                const res = await authFetch(buildApiUrl('/leads/bulk-icp-tag'), {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', Authorization: sessionId },
-                  body: JSON.stringify({ lead_ids: ids, icp_segment: bulkIcpSegment }),
-                });
-                const result = await res.json();
-                if (!res.ok) throw new Error(result.detail || 'Failed');
-                notify(`\u2705 ${result.updated_count} lead(s) tagged as "${bulkIcpSegment}"`);
-                setSelectedIds(new Set());
-                setBulkIcpSegment("");
-                fetchLeads();
-              } catch (err) { notify('Error: ' + err.message); }
-            }}
-          >
-            Apply
           </button>
           <button className="btn btn-sm btn-outline" onClick={() => setSelectedIds(new Set())}>
             ✕ Clear
@@ -1729,7 +1078,7 @@ function AILeads() {
         <div className="modal-overlay" onClick={() => resetImportModal()}>
           <div className="modal-box modal-large" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>📥 Import Leads</h2>
+              <h2>Find leads</h2>
               <button className="modal-close-btn" onClick={() => resetImportModal()}>×</button>
             </div>
 
@@ -1738,19 +1087,13 @@ function AILeads() {
               <div className="import-method-tabs">
                 <button 
                   className={`method-tab ${importMethod === "web-search" ? "active" : ""}`}
-                  onClick={() => { setImportMethod("web-search"); setCsvImportStep(1); }}
+                  onClick={() => { setImportMethod("web-search"); }}
                 >
                   🌐 Web Search
                 </button>
                 <button 
-                  className={`method-tab ${importMethod === "csv" ? "active" : ""}`}
-                  onClick={() => { setImportMethod("csv"); setCsvImportStep(1); }}
-                >
-                  📄 CSV Upload
-                </button>
-                <button 
                   className={`method-tab ${importMethod === "gmail" ? "active" : ""}`}
-                  onClick={() => { setImportMethod("gmail"); setCsvImportStep(1); fetchGmailAccounts(); fetchGmailSegments(); }}
+                  onClick={() => { setImportMethod("gmail"); fetchGmailAccounts(); fetchGmailSegments(); }}
                 >
                   📧 Gmail
                 </button>
@@ -2127,134 +1470,6 @@ function AILeads() {
                 </div>
               )}
 
-              {/* CSV Upload (Enhanced with column mapping) */}
-              {importMethod === "csv" && (
-                <div className="import-form">
-                  {csvImportStep === 1 && (
-                    <>
-                      <h3>📁 Upload CSV File</h3>
-                      <p className="form-hint">
-                        Upload a CSV file containing leads data. We'll help you map columns to the correct fields.
-                      </p>
-                      
-                      <div 
-                        className="file-upload-dropzone"
-                        onClick={() => fileInputRef.current?.click()}
-                        onDrop={(e) => { e.preventDefault(); handleCsvFileSelect(e.dataTransfer.files[0]); }}
-                        onDragOver={(e) => e.preventDefault()}
-                      >
-                        <div className="dropzone-icon">📤</div>
-                        <p>Drop your CSV file here, or click to browse</p>
-                        <span className="dropzone-hint">Supports .csv files up to 500MB</span>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept=".csv"
-                          style={{ display: "none" }}
-                          onChange={(e) => handleCsvFileSelect(e.target.files[0])}
-                        />
-                      </div>
-                    </>
-                  )}
-                  
-                  {csvImportStep === 2 && (
-                    <>
-                      <div className="csv-file-info">
-                        <span>📄 {csvFile?.name}</span>
-                        <span className="csv-stats">{csvData.length} rows, {csvColumns.length} columns</span>
-                        <button 
-                          className="btn btn-sm btn-outline"
-                          onClick={() => { setCsvFile(null); setCsvData([]); setCsvColumns([]); setCsvImportStep(1); }}
-                        >
-                          Change File
-                        </button>
-                      </div>
-                      
-                      <h3>🔗 Map Columns</h3>
-                      <p className="form-hint">
-                        Match your CSV columns to lead fields. We auto-matched {getMappedFieldsCount()} fields.
-                      </p>
-                      
-                      <div className="column-mapping-list">
-                        {DB_FIELDS.map((field) => (
-                          <div key={field.key} className="mapping-row">
-                            <label className="mapping-label">
-                              {field.label}
-                              {field.required && <span className="required">*</span>}
-                            </label>
-                            <select
-                              className={`mapping-select ${columnMapping[field.key] ? "mapped" : ""}`}
-                              value={columnMapping[field.key] || ""}
-                              onChange={(e) => handleMappingChange(field.key, e.target.value)}
-                            >
-                              <option value="">-- Select column --</option>
-                              {csvColumns.map((col) => (
-                                <option key={col} value={col}>{col}</option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                      </div>
-                      
-                      <div className="csv-preview-actions">
-                        <button 
-                          className="btn btn-outline"
-                          onClick={() => { setCsvFile(null); setCsvData([]); setCsvColumns([]); setCsvImportStep(1); }}
-                        >
-                          ◀ Back
-                        </button>
-                        <button 
-                          className="btn btn-primary"
-                          onClick={() => setCsvImportStep(3)}
-                          disabled={!columnMapping.email}
-                        >
-                          Preview ▶
-                        </button>
-                      </div>
-                    </>
-                  )}
-                  
-                  {csvImportStep === 3 && (
-                    <>
-                      <h3>👁️ Preview Import</h3>
-                      <p className="form-hint">
-                        Review the first 5 rows before importing. {csvData.length} leads will be imported.
-                      </p>
-                      
-                      <div className="preview-table-wrapper">
-                        <table className="preview-table">
-                          <thead>
-                            <tr>
-                              {DB_FIELDS.filter((f) => columnMapping[f.key]).map((field) => (
-                                <th key={field.key}>{field.label}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {csvData.slice(0, 5).map((row, idx) => (
-                              <tr key={idx}>
-                                {DB_FIELDS.filter((f) => columnMapping[f.key]).map((field) => (
-                                  <td key={field.key}>{row[columnMapping[field.key]] || "—"}</td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      
-                      <div className="csv-preview-actions">
-                        <button 
-                          className="btn btn-outline"
-                          onClick={() => setCsvImportStep(2)}
-                        >
-                          ◀ Back to Mapping
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
               {/* Gmail Import - Extract from MongoDB Emails */}
               {importMethod === "gmail" && (
                 <div className="import-form">
@@ -2367,36 +1582,12 @@ function AILeads() {
               )}
             </div>
 
-            {/* CSV background-job progress bar */}
-            {importMethod === "csv" && csvImportProgress && (
-              <div style={{ padding: "0.75rem 1.5rem", borderTop: "1px solid #e8e4dc" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.875rem", marginBottom: "0.35rem", color: "#4a4a4a" }}>
-                  <span>
-                    {csvImportProgress.status === "running" && "⏳ Processing…"}
-                    {csvImportProgress.status === "completed" && "✅ Done"}
-                    {csvImportProgress.status === "failed" && "❌ Failed"}
-                  </span>
-                  <span>
-                    {csvImportProgress.imported} imported · {csvImportProgress.duplicates} skipped · {csvImportProgress.percent}%
-                  </span>
-                </div>
-                <div style={{ height: "6px", backgroundColor: "#e8e4dc", borderRadius: "4px", overflow: "hidden" }}>
-                  <div style={{
-                    height: "100%",
-                    width: `${csvImportProgress.percent}%`,
-                    backgroundColor: csvImportProgress.status === "failed" ? "#dc2626" : "#22c55e",
-                    transition: "width 0.4s ease"
-                  }} />
-                </div>
-              </div>
-            )}
-
             <div className="modal-footer">
               <button className="btn btn-outline" onClick={() => resetImportModal()}>
                 Cancel
               </button>
               {importMethod !== "gmail" && (
-                <button className="btn btn-primary" onClick={handleImport} disabled={importing || (importMethod === "csv" && csvImportProgress?.status === "running")}>
+                <button className="btn btn-primary" onClick={handleImport} disabled={importing}>
                   {importing ? "⏳ Importing…" : "📥 Import Leads"}
                 </button>
               )}

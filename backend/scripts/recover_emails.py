@@ -257,7 +257,7 @@ def skrapp_verify(key: str, email: str) -> str:
 
 def apply_result(c: Dict[str, Any], lead_id: str, cohort: str, email: str, source: str) -> str:
     """Write a verified address and (re)enroll it. Returns the new state."""
-    from leads.canonical_ingestion import _auto_enroll_in_outreach
+    from leads import campaign_buckets
 
     t, ea = c["torpedo"], c["email_automation"]
     now = datetime.utcnow()
@@ -290,7 +290,7 @@ def apply_result(c: Dict[str, Any], lead_id: str, cohort: str, email: str, sourc
             "bounce_recovery_method": f"recover_emails:{source}",
             "bounce_recovery_status": "recovered", "updated_at": now}})
     else:
-        _auto_enroll_in_outreach({**enr, **stamp}, lead_id)
+        campaign_buckets.sync(c, ids=[enr["_id"]])
         res = t["outreach_leads_v2"].update_many(
             {"email": email, "workflow_status": "not_started"}, {"$set": gate})
         if not res.matched_count:

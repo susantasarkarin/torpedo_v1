@@ -278,12 +278,6 @@ class WebSearchRequest(BaseModel):
     industry: str = ""
 
 
-class GoogleSheetRequest(BaseModel):
-    spreadsheet_id: str
-    sheet_name: str = "Sheet1"
-    range_notation: str = "A:Z"
-
-
 # ============== JOB HELPER FUNCTIONS ==============
 
 def create_job(config: dict, target_count: int) -> str:

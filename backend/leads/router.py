@@ -3,7 +3,7 @@ AGENT 4 — BACKEND API ENGINEER
 FastAPI Router for Lead Management
 """
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, UploadFile, File, Form, Body, Depends
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Body, Depends
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from pydantic import BaseModel
@@ -28,10 +28,7 @@ from .service import (
     get_enriched_lead_by_id, get_lead_email_body, find_duplicate_emails, delete_duplicate_emails,
     leads_enriched_collection
 )
-from .ingestion import (
-    search_linkedin_leads, parse_csv_leads, import_from_google_sheet,
-    import_leads_from_source
-)
+from .ingestion import search_linkedin_leads
 from .imap_leads_service import (
     import_leads_from_emails, get_email_leads, get_segment_statistics,
     get_imap_accounts, add_imap_account, remove_imap_account,
@@ -396,12 +393,6 @@ class WebSearchRequest(BaseModel):
     country: str = ""
     seniority: str = ""
     industry: str = ""  # Single industry for backward compatibility
-
-
-class GoogleSheetRequest(BaseModel):
-    spreadsheet_id: str
-    sheet_name: str = "Sheet1"
-    range_notation: str = "A:Z"
 
 
 # ============== JOB HELPER FUNCTIONS ==============
@@ -1545,287 +1536,6 @@ async def import_from_google_search(
             "imported": result.imported,
             "duplicates": result.duplicates,
             "message": f"Found {len(leads)} leads, imported {result.imported}"
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# ============== CSV UPLOAD ENDPOINT ==============
-
-# Collection for storing CSV column mappings
-csv_mappings_collection = _jobs_db['csv_column_mappings']
-try:
-    csv_mappings_collection.create_index("columns_hash", unique=True)
-except Exception as e:
-    print(f"Warning: Could not create csv mappings index: {e}")
-
-
-class CSVMappingSaveRequest(BaseModel):
-    """Request to save a CSV column mapping"""
-    filename: Optional[str] = None
-    mapping: dict
-    columns: List[str]
-
-
-@router.post("/import/csv/mapping")
-async def save_csv_mapping(request: CSVMappingSaveRequest):
-    """
-    POST /leads/import/csv/mapping
-    Save a CSV column mapping for future use.
-    The mapping is keyed by a hash of the sorted column names.
-    """
-    try:
-        # Create a unique key based on sorted column names
-        sorted_columns = sorted([c.lower().strip() for c in request.columns])
-        columns_hash = hash(tuple(sorted_columns))
-        
-        mapping_doc = {
-            "columns_hash": str(columns_hash),
-            "columns": request.columns,
-            "mapping": request.mapping,
-            "filename": request.filename,
-            "updated_at": datetime.utcnow()
-        }
-        
-        csv_mappings_collection.update_one(
-            {"columns_hash": str(columns_hash)},
-            {"$set": mapping_doc},
-            upsert=True
-        )
-        
-        return {"success": True, "message": "Mapping saved for future use"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/import/csv/mapping")
-async def get_csv_mapping(columns: str = Query(..., description="Comma-separated list of CSV columns")):
-    """
-    GET /leads/import/csv/mapping?columns=col1,col2,col3
-    Get a saved CSV column mapping based on the column names.
-    Returns the best matching saved mapping.
-    """
-    try:
-        column_list = [c.strip() for c in columns.split(",") if c.strip()]
-        sorted_columns = sorted([c.lower() for c in column_list])
-        columns_hash = hash(tuple(sorted_columns))
-        
-        # Try exact match first
-        mapping = csv_mappings_collection.find_one({"columns_hash": str(columns_hash)})
-        
-        if mapping:
-            return {
-                "found": True,
-                "mapping": mapping.get("mapping", {}),
-                "filename": mapping.get("filename"),
-                "updated_at": mapping.get("updated_at")
-            }
-        
-        # If no exact match, try to find a partial match
-        # (columns that overlap significantly)
-        all_mappings = list(csv_mappings_collection.find().sort("updated_at", -1).limit(10))
-        
-        best_match = None
-        best_score = 0
-        
-        for m in all_mappings:
-            saved_cols = set([c.lower() for c in m.get("columns", [])])
-            current_cols = set(sorted_columns)
-            overlap = len(saved_cols.intersection(current_cols))
-            score = overlap / max(len(saved_cols), len(current_cols), 1)
-            
-            if score > 0.5 and score > best_score:  # At least 50% overlap
-                best_match = m
-                best_score = score
-        
-        if best_match:
-            return {
-                "found": True,
-                "mapping": best_match.get("mapping", {}),
-                "filename": best_match.get("filename"),
-                "partial_match": True,
-                "match_score": best_score
-            }
-        
-        return {"found": False, "mapping": None}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-_CSV_SYNC_THRESHOLD = 200  # rows — below this, process inline; above, run as background job
-
-
-def _process_csv_import_bg(job_id: str, lead_dicts: list):
-    """Background worker: import CSV leads in batches, updating job progress."""
-    BATCH = 200
-    total = len(lead_dicts)
-    imported_count = 0
-    duplicates_count = 0
-
-    try:
-        update_job(job_id, {"status": JobStatus.RUNNING, "started_at": datetime.utcnow()})
-
-        for i in range(0, total, BATCH):
-            batch_dicts = lead_dicts[i:i + BATCH]
-            try:
-                lead_inputs = [LeadInput(**d) for d in batch_dicts]
-                result = import_leads(lead_inputs)
-                imported_count += result.imported
-                duplicates_count += result.duplicates
-            except Exception as e:
-                add_job_error(job_id, f"Batch {i // BATCH + 1} error: {str(e)}")
-
-            web_search_jobs_collection.update_one(
-                {"job_id": job_id},
-                {"$set": {
-                    "total_found": i + len(batch_dicts),
-                    "total_imported": imported_count,
-                    "total_duplicates": duplicates_count,
-                    "last_update": datetime.utcnow()
-                }}
-            )
-
-        update_job(job_id, {
-            "status": JobStatus.COMPLETED,
-            "total_imported": imported_count,
-            "total_duplicates": duplicates_count,
-            "completed_at": datetime.utcnow()
-        })
-    except Exception as e:
-        update_job(job_id, {"status": "failed"})
-        add_job_error(job_id, f"Fatal error: {str(e)}")
-
-
-@router.get("/import/csv/status/{job_id}")
-async def get_csv_import_status(job_id: str):
-    """GET /leads/import/csv/status/{job_id} — poll progress of a CSV import job."""
-    job = web_search_jobs_collection.find_one({"job_id": job_id, "job_type": "csv_import"})
-    if not job:
-        raise HTTPException(status_code=404, detail="CSV import job not found")
-    target = max(job.get("target_count", 1), 1)
-    processed = job.get("total_imported", 0) + job.get("total_duplicates", 0)
-    return {
-        "job_id": job_id,
-        "status": job.get("status"),
-        "total": job.get("target_count", 0),
-        "total_imported": job.get("total_imported", 0),
-        "total_duplicates": job.get("total_duplicates", 0),
-        "progress_percent": round(processed / target * 100),
-        "errors": job.get("errors", []),
-    }
-
-
-@router.post("/import/csv")
-async def import_from_csv(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-    delimiter: str = Form(",")
-):
-    """
-    POST /leads/import/csv
-    Upload a CSV file containing leads.
-    Expected columns: name, title, linkedin_url, snippet
-    Small files (≤200 rows) are processed synchronously.
-    Larger files are processed as a background job; the response includes a job_id
-    that the client can poll via GET /leads/import/csv/status/{job_id}.
-    """
-    try:
-        # Read file content
-        content = await file.read()
-        max_upload_bytes = 500 * 1024 * 1024
-        if len(content) > max_upload_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail="CSV file is too large. Max allowed size is 500MB."
-            )
-        csv_content = content.decode("utf-8")
-
-        # Parse CSV
-        leads = parse_csv_leads(csv_content, delimiter)
-
-        if not leads:
-            return {"imported": 0, "message": "No valid leads found in CSV"}
-
-        # --- Small file: process synchronously ---
-        if len(leads) <= _CSV_SYNC_THRESHOLD:
-            lead_inputs = [LeadInput(**lead) for lead in leads]
-            result = import_leads(lead_inputs)
-            return {
-                "parsed": len(leads),
-                "imported": result.imported,
-                "duplicates": result.duplicates,
-                "errors": result.errors,
-                "message": f"Parsed {len(leads)} leads from CSV, imported {result.imported}"
-            }
-
-        # --- Large file: kick off background job and return immediately ---
-        job_id = str(uuid.uuid4())[:8]
-        job_doc = {
-            "job_id": job_id,
-            "job_type": "csv_import",
-            "status": JobStatus.PENDING,
-            "config": {"filename": file.filename or "upload.csv", "total": len(leads)},
-            "target_count": len(leads),
-            "total_found": len(leads),
-            "total_imported": 0,
-            "total_duplicates": 0,
-            "total_classified": 0,
-            "emails_found": 0,
-            "leads_today": 0,
-            "queries_used": 0,
-            "current_query": "",
-            "query_combinations": [],
-            "seen_urls": [],
-            "errors": [],
-            "created_at": datetime.utcnow(),
-            "started_at": None,
-            "last_update": None,
-            "completed_at": None,
-            "day_started": datetime.utcnow().date().isoformat()
-        }
-        web_search_jobs_collection.insert_one(job_doc)
-        background_tasks.add_task(_process_csv_import_bg, job_id, leads)
-
-        return {
-            "success": True,
-            "job_id": job_id,
-            "total": len(leads),
-            "message": f"Processing {len(leads)} leads in background. Poll /leads/import/csv/status/{job_id} for progress."
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# ============== GOOGLE SHEETS ENDPOINT ==============
-
-@router.post("/import/google-sheets")
-async def import_from_google_sheets(request: GoogleSheetRequest):
-    """
-    POST /leads/import/google-sheets
-    Import leads from a public Google Sheet.
-    Sheet must be set to "Anyone with link can view".
-    """
-    try:
-        leads = await import_from_google_sheet(
-            spreadsheet_id=request.spreadsheet_id,
-            sheet_name=request.sheet_name,
-            range_notation=request.range_notation
-        )
-        
-        if not leads:
-            return {"imported": 0, "message": "No valid leads found in sheet"}
-        
-        # Convert to LeadInput and import
-        lead_inputs = [LeadInput(**lead) for lead in leads]
-        result = import_leads(lead_inputs)
-        
-        return {
-            "parsed": len(leads),
-            "imported": result.imported,
-            "duplicates": result.duplicates,
-            "message": f"Imported {result.imported} leads from Google Sheet"
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3188,6 +2898,13 @@ async def update_lead_icp_endpoint(lead_id: str, data: dict = Body(...)):
         # vendors live in the Vendor module, not Sales > Leads
         from .vendor_module import move_company_leads
         moved = move_company_leads(leads_enriched_collection.database, name, domain)
+    # the ICP column decides the cold mail bucket, so it moves with the company
+    from . import campaign_buckets
+    ids = [d["_id"] for d in leads_enriched_collection.find(
+        {"$or": company_fit._company_ors(name, domain) + [{"_id": obj_id}]}, {"_id": 1})]
+    icp = {"A": "sfw", "B": "cogentix", "C": "bimwave", "E": campaign_buckets.NO_FIT}.get(segment)
+    if icp:
+        campaign_buckets.set_icp(leads_enriched_collection.database.client, ids, icp, by="lead page")
     return {"success": True, "segment": segment, "company": name or domain,
             "relationship": rel, "leads_updated": result.get("rebasketed", 0),
             "moved_to_vendor_leads": moved}
@@ -4351,56 +4068,6 @@ async def delete_icp_config(slug: str):
 
 # ============== BULK ICP TAG ==============
 
-class BulkIcpTagRequest(BaseModel):
-    lead_ids: List[str]
-    icp_segment: str
-
-
-@router.post("/bulk-icp-tag")
-async def bulk_tag_icp_segment(request: BulkIcpTagRequest):
-    """
-    POST /leads/bulk-icp-tag
-    Bulk assign icp_segment to selected leads in both leads_raw and leads_enriched.
-    Validates icp_segment against active ICP slugs (or allows 'unknown').
-    """
-    from .icp_config import get_all_icps
-    from bson import ObjectId
-
-    # Validate slug
-    valid_slugs = {icp["slug"] for icp in get_all_icps()} | {"unknown"}
-    if request.icp_segment not in valid_slugs:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid icp_segment '{request.icp_segment}'. Valid values: {sorted(valid_slugs)}"
-        )
-
-    object_ids = []
-    for lid in request.lead_ids:
-        try:
-            object_ids.append(ObjectId(lid))
-        except Exception:
-            pass
-
-    if not object_ids:
-        raise HTTPException(status_code=400, detail="No valid lead IDs provided")
-
-    enriched_result = leads_enriched_collection.update_many(
-        {"_id": {"$in": object_ids}},
-        {"$set": {"icp_segment": request.icp_segment, "updated_at": datetime.utcnow()}}
-    )
-    raw_result = _jobs_db["leads_raw"].update_many(
-        {"enriched_lead_id": {"$in": [str(oid) for oid in object_ids]}},
-        {"$set": {"icp_segment": request.icp_segment, "updated_at": datetime.utcnow()}}
-    )
-
-    return {
-        "success": True,
-        "enriched_updated": enriched_result.modified_count,
-        "raw_updated": raw_result.modified_count,
-        "message": f"Tagged {enriched_result.modified_count} lead(s) as ICP '{request.icp_segment}'",
-    }
-
-
 # ============== BULK BASKET RECLASSIFICATION ==============
 
 @router.post("/reclassify-baskets")
@@ -4466,8 +4133,8 @@ async def _run_reclassify_baskets_job():
 
         # Trigger cold outreach enrollment catch-up
         try:
-            from ..routers.cold_outreach_router import _sync_active_campaign_enrollment, get_db
-            _sync_active_campaign_enrollment(get_db())
+            from .campaign_buckets import sync as _bucket_sync
+            _bucket_sync()
             print("[ReclassifyBaskets] Triggered cold outreach enrollment sync")
         except Exception as enroll_err:
             print(f"[ReclassifyBaskets] Enrollment sync skipped: {enroll_err}")
@@ -4587,8 +4254,8 @@ async def _run_backfill_emails_job():
 
         # Trigger cold outreach enrollment for newly-emailed leads
         try:
-            from ..routers.cold_outreach_router import _sync_active_campaign_enrollment, get_db as _co_db
-            _sync_active_campaign_enrollment(_co_db())
+            from .campaign_buckets import sync as _bucket_sync
+            _bucket_sync()
             print("[BackfillEmails] Triggered cold outreach enrollment sync")
         except Exception as enroll_err:
             print(f"[BackfillEmails] Enrollment sync skipped: {enroll_err}")

@@ -607,8 +607,8 @@ def persist(lead: Dict[str, Any], result: Dict[str, Any],
     if result.get("proposed_bucket"):
         updates["outreach_bucket_proposed"] = result["proposed_bucket"]
 
-    # Map onto the existing basket vocabulary (A/B/C) used by
-    # canonical_ingestion._auto_enroll_in_outreach.
+    # The A/B/C basket is only a suggestion on the Campaign page; the record's
+    # ICP decides the cold mail bucket (leads/campaign_buckets.py).
     cfg = BUCKETS.get(bucket)
     if cfg:
         updates["classification_basket"] = cfg["basket"]

@@ -466,10 +466,7 @@ def classify_single_lead(raw_lead_id: str) -> Tuple[bool, Optional[str]]:
             _first = fresh.get("first_name") or ""
             _last = fresh.get("last_name") or ""
             if not _has_email and _domain and _first:
-                from .canonical_ingestion import (
-                    _discover_and_apply_email_pattern,
-                    _auto_enroll_in_outreach,
-                )
+                from .canonical_ingestion import _discover_and_apply_email_pattern
                 _lead_stub = {
                     "email": None,
                     "first_name": _first,
@@ -493,11 +490,6 @@ def classify_single_lead(raw_lead_id: str) -> Tuple[bool, Optional[str]]:
                         {"_id": ObjectId(raw_lead_id)},
                         {"$set": {"email": _lead_stub["email"]}},
                     )
-                    # Re-fetch the doc for enrollment
-                    fresh = leads_enriched_collection.find_one(_dedup_key) or {}
-                    enriched_id = enriched_id or str(fresh.get("_id", ""))
-                    if enriched_id:
-                        _auto_enroll_in_outreach(fresh, enriched_id)
         except Exception as _pat_err:
             logger.debug(f"Post-Gemini email pattern step failed (non-fatal): {_pat_err}")
         # ── END S3 GATE ─────────────────────────────────────────────────────
@@ -1265,6 +1257,8 @@ def get_enriched_lead_by_id(lead_id: str, include_emails: bool = True) -> Option
         
         # 1. Try leads_enriched first (primary collection for AI Database)
         lead = leads_enriched_collection.find_one({"_id": obj_id})
+        if not lead:  # a duplicate that was merged into another record: open that one
+            lead = leads_enriched_collection.find_one({"merged_ids": lead_id})
         if lead:
             source_collection = "leads_enriched"
         

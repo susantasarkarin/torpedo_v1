@@ -47,17 +47,17 @@ class _DB(dict):
         return self[k]
 
 
-def _setup(monkeypatch, found):
+def _setup(monkeypatch, found, icp="Survey Fieldwork"):
     t, ea = _DB(), _DB()
     t["outreach_leads_v2"] = _Col([{"_id": 1, "email": "old@acme.com", "workflow_status": "bounced",
                                     "campaign_id": "c-sfw", "name": "Priya Sharma", "company_name": "Acme"}])
     t["outreach_campaigns_v2"] = _Col([{"campaign_id": "c-sfw", "business": "sfw", "is_active": True}])
     client = {"torpedo": t, "email_automation": ea}
-    from leads import skrapp_client, icp_check, company_fit
+    ea["leads_enriched"] = _Col([{"_id": 7, "email": "old@acme.com", "business": icp, "name": "Priya Sharma"}])
+    from leads import skrapp_client, icp_check
     monkeypatch.setattr(skrapp_client, "email_credits_left", lambda c: 10)
     monkeypatch.setattr(skrapp_client, "find", lambda *a, **k: found)
     monkeypatch.setattr(icp_check, "known_dead", lambda c: {"old@acme.com", "dead@acme.com"})
-    monkeypatch.setattr(company_fit, "lookup", lambda *a, **k: {"type": "mr_agency"})
     return client, t
 
 
@@ -67,6 +67,12 @@ def test_new_valid_address_starts_fresh_outreach(monkeypatch):
     row = t["outreach_leads_v2"].inserted[0]
     assert row["email"] == "priya.sharma@acme.com" and row["current_step"] == 0
     assert row["sendable"] is True and row["replaces_bounced"] == "old@acme.com"
+
+
+def test_a_record_without_an_icp_is_not_put_anywhere(monkeypatch):
+    client, t = _setup(monkeypatch, {"status": "found", "email": "p.sharma@acme.com", "quality": "valid"}, icp="")
+    assert sj.refind_bounced(client, now=NOW) == {"no_campaign": 1}
+    assert not t["outreach_leads_v2"].inserted
 
 
 def test_dead_or_unverified_address_is_not_sent(monkeypatch):
