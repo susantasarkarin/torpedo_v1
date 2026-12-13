@@ -230,7 +230,7 @@ def collect(site: Dict[str, Any], gd: Callable, now, http=None, settings: Option
 
     # Open SEO audit issues for this site
     try:
-        pipeline = [{"$match": {"site": site["domain"], "status": {"$ne": "resolved"}}},
+        pipeline = [{"$match": {"site": site["domain"], "status": "open"}},
                     {"$group": {"_id": "$code", "n": {"$sum": 1}, "examples": {"$push": "$url"}}},
                     {"$sort": {"n": -1}}, {"$limit": 15}]
         out["seo_issues"] = [{"code": r["_id"], "count": r["n"], "examples": [u for u in r["examples"][:3] if u]}
@@ -503,8 +503,10 @@ def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_
         robots_txt = _fetch_robots(site["domain"])
     data["robots_txt"] = robots_txt
     if site_files is None:
-        site_files = {"llms.txt": _fetch_status(f"https://{site['domain']}/llms.txt") == 200,
-                      "robots.txt": bool(robots_txt)}
+        # None = the check itself failed: say nothing rather than report a missing file
+        found = {"llms.txt": _file_exists(f"https://{site['domain']}/llms.txt"),
+                 "robots.txt": True if robots_txt else _file_exists(f"https://{site['domain']}/robots.txt")}
+        site_files = {name: ok for name, ok in found.items() if ok is not None}
     data["site_files"] = site_files
     gaps = find_gaps(data)
     b = brief(site, data, gaps)
@@ -560,7 +562,9 @@ def pickup_queued(gd: Callable, now=None, *, ladder_run=None, max_age_days: int 
 def _fetch_robots(domain: str) -> str:
     import urllib.request
     try:
-        with urllib.request.urlopen(f"https://{domain}/robots.txt", timeout=10) as r:
+        # Cloudflare answers 403 to Python's own User-Agent
+        req = urllib.request.Request(f"https://{domain}/robots.txt", headers={"User-Agent": BROWSER_UA})
+        with urllib.request.urlopen(req, timeout=10) as r:
             return r.read(200_000).decode("utf-8", "replace")
     except Exception:
         return ""
@@ -577,6 +581,12 @@ def _fetch_status(url: str) -> Optional[int]:
         return e.code
     except Exception:
         return None
+
+
+def _file_exists(url: str) -> Optional[bool]:
+    """True / False only when the server says so; None when it blocked us or did not answer."""
+    status = _fetch_status(url)
+    return True if status == 200 else False if status in (404, 410) else None
 
 
 def decide(gd: Callable, proposal_id: str, action: str, user: str, *, ladder_run=None) -> Dict[str, Any]:
