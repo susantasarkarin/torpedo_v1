@@ -1,5 +1,5 @@
 /**
- * Public client page for a survey dashboard: /quotas/:slug + passcode.
+ * Public client page for a survey dashboard: /quotas/:slug, opened by link without a login.
  * Shows the quota table only; the API never sends responses to it.
  */
 import { useEffect, useState } from "react";
@@ -9,24 +9,12 @@ import { formatDateTime } from "../../utils/format";
 import { publicFetch } from "../../utils/api";
 
 const REFRESH_MS = 5 * 60 * 1000;
-
-async function fetchQuotas(slug, passcode) {
-  const res = await publicFetch(`/api/quota-view/${encodeURIComponent(slug)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ passcode }),
-  });
-  if (res.ok) return res.json();
-  throw new Error(res.status === 401 ? "Wrong passcode, or this page is closed." : "The page could not be loaded. Please try again.");
-}
+const RETRY_MS = 5000; // the server is away for a few seconds when Torpedo is updated
 
 export default function ClientQuotaPage() {
   const { slug } = useParams();
-  const [passcode, setPasscode] = useState("");
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const opened = !!data;
 
   useEffect(() => {
     const robots = document.createElement("meta");
@@ -41,49 +29,44 @@ export default function ClientQuotaPage() {
   }, [data]);
 
   useEffect(() => {
-    if (!opened) return undefined;
-    const timer = setInterval(() => {
-      if (!document.hidden) fetchQuotas(slug, passcode).then((d) => { setData(d); setError(""); }, (e) => setError(e.message));
-    }, REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [opened, slug, passcode]);
+    let timer;
+    let active = true;
+    const load = async () => {
+      let next = REFRESH_MS;
+      try {
+        const res = await publicFetch(`/api/quota-view/${encodeURIComponent(slug)}`);
+        if (!active) return;
+        if (res.status === 404) {
+          setData(null);
+          setError("This page is closed. Please ask for a new link.");
+          return;
+        }
+        if (!res.ok) throw new Error();
+        const body = await res.json();
+        if (!active) return;
+        setData(body);
+        setError("");
+      } catch {
+        if (!active) return;
+        setError("The latest numbers could not be loaded. Trying again…");
+        next = RETRY_MS;
+      }
+      timer = setTimeout(load, next);
+    };
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [slug]);
 
-  const open = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      setData(await fetchQuotas(slug, passcode));
-    } catch (err) {
-      setError(err.message);
-    }
-    setBusy(false);
-  };
-
-  if (!opened) {
-    return (
-      <main className="sdb-client">
-        <h1>Survey quotas</h1>
-        <form className="sdb-form" onSubmit={open}>
-          <label>
-            Passcode
-            <input type="password" autoComplete="current-password" required value={passcode} onChange={(e) => setPasscode(e.target.value)} />
-          </label>
-          <button className="sdb-btn sdb-btn-main" disabled={busy}>{busy ? "Opening…" : "Open"}</button>
-        </form>
-        {error && <p className="sdb-error" role="alert">{error}</p>}
-      </main>
-    );
-  }
   return (
     <main className="sdb-client">
       <div className="sdb-head">
         <div>
-          <h1>{data.name}</h1>
-          <p className="sdb-muted">{data.total.total.toLocaleString("en-IN")} completed surveys. Updated {formatDateTime(data.updatedAt, "never")}.</p>
+          <h1>{data ? data.name : "Survey quotas"}</h1>
+          {data && <p className="sdb-muted">{data.total.total.toLocaleString("en-IN")} completed surveys. Updated {formatDateTime(data.updatedAt, "never")}.</p>}
+          {!data && !error && <p className="sdb-muted" role="status">Loading…</p>}
         </div>
       </div>
-      <QuotaTable data={data} />
+      {data && <QuotaTable data={data} />}
       {error && <p className="sdb-error" role="alert">{error}</p>}
     </main>
   );
