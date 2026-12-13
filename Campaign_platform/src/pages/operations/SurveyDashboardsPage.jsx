@@ -20,7 +20,8 @@ async function request(path, options = {}) {
   const res = await authFetch(buildApiUrl(BASE + path), options);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${res.status})`);
+    const message = body.error || body.detail; // main.py's error handler sends {error}
+    throw new Error(typeof message === "string" ? message : `Request failed (${res.status})`);
   }
   return res;
 }
