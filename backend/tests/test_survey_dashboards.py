@@ -212,7 +212,8 @@ def test_excel_upload(world):
 PLAN = {"cities": ["Pune", "Bangalore"], "sections": [
     {"title": "Frequency", "field": "frequency", "groups": [
         {"label": "Once a week", "plan": 30},
-        {"label": "Monthly", "plan": 50, "answers": ["Once in 15 days", "Once a month"]}]},
+        {"label": "Monthly", "plan": 50, "answers": ["Once in 15 days", "Once a month"]}],
+     "also": [["Once every week", "Once a week"]]},
     {"title": "Male", "field": "occupation", "gender": "Male", "groups": [
         {"label": "White Collar", "plan": 24, "answers": ["Officers/executives- junior", "Skilled workers"]}]}]}
 
@@ -227,7 +228,7 @@ def test_planned_quotas(world):
     plan(url)
     key = key_for(world, url)
     for i, (city, gender, job, often) in enumerate([
-            ("Bengaluru", "Male", "Officers / Executives - Junior", "Once a week"),
+            ("Bengaluru", "Male", "Officers / Executives - Junior", "Once every week"),
             ("Pune", "Male", "Astronaut", "Once a month"),
             ("Pune", "Female", "Skilled workers", ""),
             ("Delhi", "Male", "Skilled workers", "Once in 15 days")]):
