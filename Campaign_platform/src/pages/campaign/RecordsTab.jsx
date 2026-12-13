@@ -4,16 +4,16 @@ import { LeadStatusBadge } from "../../components/leads/LeadTable"
 import Button from "../../components/ui/Button"
 import { L, Pager, Row, Th } from "../../components/ui/ListTable"
 import { confirmAction, notify } from "../../utils/notify"
-import { BRANDS, COUNTRIES, WAITING, download, get, leads, n, post, toVendorLeads } from "./campaignApi"
+import { BRANDS, COUNTRIES, WAITING, download, get, n, post, toContacts, toVendorLeads } from "./campaignApi"
 import Place from "./Place"
 
 const brand = Object.fromEntries(BRANDS)
 const MORE = [["lead_status", "Any reply status", ["Positive", "Needs Human", "Neutral", "Negative"]],
   ["seniority", "Any seniority", ["C-Level", "VP", "Director", "Manager", "IC"]], ["location", "Any country", COUNTRIES]]
 
-export default function RecordsTab({ summary, onChanged, startIn = "" }) {
+export default function RecordsTab({ summary, onChanged }) {
   const navigate = useNavigate()
-  const [filter, setFilter] = useState({ bucket: startIn, q: "", reason: "", status: "", lead_status: "", seniority: "", location: "", page: 1, limit: 50 })
+  const [filter, setFilter] = useState({ bucket: "", q: "", reason: "", status: "", lead_status: "", seniority: "", location: "", page: 1, limit: 50 })
   const [typed, setTyped] = useState("")
   const [data, setData] = useState(null)
   const [error, setError] = useState("")
@@ -61,10 +61,10 @@ export default function RecordsTab({ summary, onChanged, startIn = "" }) {
     } catch (e) { notify(e.message, "error") }
     setBusy("")
   }
-  const toContacts = async ids => {
+  const allToContacts = async ids => {
     let done = 0
     for (const id of ids) {
-      try { await leads(`/${id}/move-to-contacts`, { stage: "discovery_call" }); done++ } catch { /* counted as not moved */ }
+      try { await toContacts(id); done++ } catch { /* counted as not moved */ }
     }
     return done
   }
@@ -80,9 +80,6 @@ export default function RecordsTab({ summary, onChanged, startIn = "" }) {
   const statuses = Object.entries(summary?.statuses?.[filter.bucket] || {}).sort((x, y) => y[1] - x[1])
   const allChosen = rows.length > 0 && rows.every(r => chosen.has(r._id))
   const toggle = id => setChosen(s => { const t = new Set(s); if (!t.delete(id)) t.add(id); return t })
-  // the old automatic score's suggestion, offered only when every chosen record has the same one
-  const hints = new Set(rows.filter(r => chosen.has(r._id)).map(r => r.suggested_icp))
-  const hint = hints.size === 1 ? [...hints][0] : null
 
   return (
     <>
@@ -136,12 +133,12 @@ export default function RecordsTab({ summary, onChanged, startIn = "" }) {
             <strong>{n(chosen.size)} chosen</strong>
             <span>Set ICP to</span>
             {BRANDS.map(([k, label]) => (
-              <Button key={k} size="xs" variant={hint === k ? "primary" : "secondary"} disabled={busy === "icp"}
-                      onClick={() => setIcp([...chosen], k)}>{label}{hint === k ? " (suggested)" : ""}</Button>
+              <Button key={k} size="xs" variant="secondary" disabled={busy === "icp"}
+                      onClick={() => setIcp([...chosen], k)}>{label}</Button>
             ))}
             <Button size="xs" variant="secondary" disabled={busy === "icp"} onClick={() => setIcp([...chosen], "No fit")}>No fit</Button>
             <span className="cmp-gap">Move to</span>
-            <Button size="xs" variant="secondary" disabled={Boolean(busy)} onClick={() => move("Contacts", toContacts)}>Contacts</Button>
+            <Button size="xs" variant="secondary" disabled={Boolean(busy)} onClick={() => move("Contacts", allToContacts)}>Contacts</Button>
             <Button size="xs" variant="secondary" disabled={Boolean(busy)}
                     onClick={() => move("Vendor Leads", async ids => (await toVendorLeads(ids)).transferred_count)}>Vendor Leads</Button>
             <Button size="xs" variant="ghost" onClick={() => setChosen(new Set())}>Clear</Button>
@@ -169,7 +166,7 @@ export default function RecordsTab({ summary, onChanged, startIn = "" }) {
                   <td style={L.td}><div style={L.first}>{r.name || "No name"}</div><div className="cmp-sub">{r.title}</div></td>
                   <td style={L.td}>{r.email || <span className="cmp-sub">None</span>}<div className="cmp-sub">{r.email && (r.email_status || "Unknown")}</div></td>
                   <td style={L.td}>{r.company_name || <span className="cmp-sub">Unknown</span>}<div className="cmp-sub">{r.company_industry}</div></td>
-                  <td style={L.td}>{r.business || <span className="cmp-sub">{r.suggested_icp ? `Suggested: ${brand[r.suggested_icp]}` : "Not set"}</span>}</td>
+                  <td style={L.td}>{r.business || <span className="cmp-sub">Not set</span>}</td>
                   <td style={L.td}><Place bucket={r.campaign_bucket} note={r.campaign_status || r.campaign_reason} labels={summary?.labels} /></td>
                   <td style={L.td}><LeadStatusBadge lead={r} onUpdated={(id, lead_status) => setData(d => ({ ...d,
                     records: d.records.map(x => x._id === id ? { ...x, lead_status } : x) }))} /></td>

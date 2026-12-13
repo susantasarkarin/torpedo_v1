@@ -154,7 +154,7 @@ function Leads() {
           >
             {importingRfqs ? "Importing…" : "⬇ Import from RFQs"}
           </button>
-          <button className="btn btn-primary" onClick={() => navigate("/admin/campaign")}>
+          <button className="btn btn-primary" onClick={() => navigate("/admin/campaign?tab=records")}>
             Open Campaign records
           </button>
         </div>

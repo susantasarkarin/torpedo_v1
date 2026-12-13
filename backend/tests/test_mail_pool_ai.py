@@ -140,54 +140,19 @@ def test_throttle_leaves_unmarked():
 # Inbound sender is never a cold-outreach target
 # ============================================================
 
-def test_inbound_sender_routes_to_warm_not_cold():
-    fake_leads = {"L1": {"_id": "L1", "email": "ravi@acme.in"}}
-
-    class FakeLeadsRaw:
-        def find_one(self, q): return fake_leads.get(q["_id"])
-        def update_one(self, q, u, upsert=False):
-            fake_leads.setdefault(q["_id"], {"_id": q["_id"]}).update(u.get("$set", {}))
-
-    warm = MagicMock()
-    gdb = MagicMock(); gdb.__getitem__.return_value = warm
-    with patch("leads.bucket_classifier.classify_lead",
-               return_value={"bucket": "SFW", "confidence": 0.9,
-                             "reason": "x", "method": "cheap"}), \
-         patch("leads.bucket_classifier.persist", return_value=True), \
-         patch("leads.bucket_classifier.leads_raw", FakeLeadsRaw()), \
-         patch("leads.outreach_qualification.qualify") as qualify, \
-         patch.object(m, "_get_db", return_value=gdb):
-        route = m._run_icp_and_route("L1", "ravi@acme.in", is_inbound=True,
-                                     source_email_id="e1")
-    assert route == "warm"
-    assert fake_leads["L1"]["cold_outreach_blocked"] is True
-    assert fake_leads["L1"]["outreach_route"] == "warm"
-    qualify.assert_not_called()          # inbound never runs cold gates
-    warm.update_one.assert_called()      # warm-queue record written
+def test_a_person_who_writes_to_us_goes_to_the_warm_queue():
+    gdb = {"leads_raw": MagicMock(), m.WARM_QUEUE_COLLECTION: MagicMock()}
+    with patch.object(m, "_get_db", return_value=gdb):
+        assert m._route_mail_lead("L1", "ravi@acme.in", True, "e1") == "warm"
+    marks = gdb["leads_raw"].update_one.call_args[0][1]["$set"]
+    assert marks["cold_outreach_blocked"] is True and marks["outreach_route"] == "warm"
+    gdb[m.WARM_QUEUE_COLLECTION].update_one.assert_called_once()
 
 
-def test_outbound_lead_runs_cold_qualification():
-    from leads.outreach_qualification import QualificationResult
-    fake_leads = {"L2": {"_id": "L2", "email": "cold@prospect.com"}}
-
-    class FakeLeadsRaw:
-        def find_one(self, q): return fake_leads.get(q["_id"])
-        def update_one(self, q, u, upsert=False):
-            fake_leads.setdefault(q["_id"], {"_id": q["_id"]}).update(u.get("$set", {}))
-
-    gdb = MagicMock()
-    with patch("leads.bucket_classifier.classify_lead",
-               return_value={"bucket": "SFW", "confidence": 0.9,
-                             "reason": "x", "method": "cheap"}), \
-         patch("leads.bucket_classifier.persist", return_value=True), \
-         patch("leads.bucket_classifier.leads_raw", FakeLeadsRaw()), \
-         patch("leads.outreach_qualification.qualify",
-               return_value=QualificationResult(True, "qualified", bucket="SFW")), \
-         patch.object(m, "_get_db", return_value=gdb):
-        route = m._run_icp_and_route("L2", "cold@prospect.com", is_inbound=False,
-                                     source_email_id="e2")
-    assert route == "cold"
-    assert fake_leads["L2"]["outreach_route"] == "cold"
+def test_anyone_else_waits_for_an_icp():
+    with patch.object(m, "_get_db") as db:
+        assert m._route_mail_lead("L2", "cold@prospect.com", False, "e2") is None
+    db.assert_not_called()
 
 
 # ============================================================

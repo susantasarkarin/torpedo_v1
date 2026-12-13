@@ -321,7 +321,7 @@ function App() {
         {/* Sales Routes */}
         <Route path="sales" element={<LazyPage><SalesDashboard /></LazyPage>} />
         <Route path="sales/leads" element={<LazyPage><Leads /></LazyPage>} />
-        <Route path="sales/leads/import" element={<Navigate to="/admin/campaign?tab=upload" replace />} />
+        <Route path="sales/leads/import" element={<Navigate to="/admin/campaign" replace />} />
         <Route path="sales/contacts" element={<LazyPage><Contacts /></LazyPage>} />
         <Route path="sales/contacts/import" element={<LazyPage><ContactsImport /></LazyPage>} />
         <Route path="sales/companies/:companyName" element={<LazyPage><CompanyDetail /></LazyPage>} />
@@ -337,8 +337,8 @@ function App() {
             The old /admin/sales/campaign/* and /admin/sales/outreach URLs
             (bookmarks, Command Centre links) redirect here. */}
         <Route path="campaign" element={<LazyPage><Campaign /></LazyPage>} />
-        <Route path="campaign/list" element={<Navigate to="/admin/campaign" replace />} />
-        <Route path="campaign/ai-leads" element={<Navigate to="/admin/campaign" replace />} />
+        <Route path="campaign/list" element={<Navigate to="/admin/campaign?tab=records" replace />} />
+        <Route path="campaign/ai-leads" element={<Navigate to="/admin/campaign?tab=records" replace />} />
         <Route path="campaign/records/:leadId" element={<LazyPage><AILeadDetail /></LazyPage>} />
         <Route path="campaign/ai-leads/:leadId" element={<LegacyLeadRedirect />} />
         <Route path="campaign/email-patterns" element={<Navigate to="/admin/campaign" replace />} />

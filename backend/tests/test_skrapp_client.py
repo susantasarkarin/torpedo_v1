@@ -7,7 +7,6 @@ firstName/lastName/domain; quality.status valid|invalid|catch-all|unknown;
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from leads import email_builder as eb
 from leads import skrapp_client as sk
 
 NOW = datetime(2026, 10, 15, 6, 0)
@@ -97,36 +96,7 @@ def test_monthly_limit_and_key_rotation(monkeypatch):
     get.assert_not_called()
 
 
-def test_builder_uses_only_a_valid_skrapp_address(monkeypatch):
-    monkeypatch.setenv("SKRAPP_API_KEY_1", "k")
-    for quality, status, has_email in (("valid", "built", True), ("catch-all", "skrapp_unverified", False),
-                                        ("unknown", "skrapp_unverified", False)):
-        c = _client()
-        body = {"email": "jane.doe@acme.com", "pattern": "{first}.{last}", "quality": {"status": quality}}
-        with patch.object(sk.requests, "get", return_value=_resp(200, body)):
-            out = eb.skrapp_address(c, "jane", "doe", "acme.com", NOW, bounced=set())
-        assert out["rec"]["status"] == status
-        assert ("email" in out["set_fields"]) is has_email
-    assert out_set_source(c) == "skrapp"
-
-
 def out_set_source(c):
     return c["email_automation"]["email_patterns"].find_one({"domain": "acme.com"})["source"]
 
 
-def test_builder_never_takes_a_bounced_or_off_domain_skrapp_address(monkeypatch):
-    monkeypatch.setenv("SKRAPP_API_KEY_1", "k")
-    body = {"email": "jane.doe@acme.com", "quality": {"status": "valid"}}
-    with patch.object(sk.requests, "get", return_value=_resp(200, body)):
-        assert eb.skrapp_address(_client(), "jane", "doe", "acme.com", NOW,
-                                 bounced={"jane.doe@acme.com"})["rec"]["status"] == "bounced_before"
-    body = {"email": "jane.doe@other.com", "quality": {"status": "valid"}}
-    with patch.object(sk.requests, "get", return_value=_resp(200, body)):
-        assert eb.skrapp_address(_client(), "jane", "doe", "acme.com", NOW, bounced=set())["rec"]["status"] == "ai_doubt"
-
-
-def test_waiting_on_skrapp_retries_tomorrow(monkeypatch):
-    for k in ("SKRAPP_API_KEY", "SKRAPP_API_KEY_1", "SKRAPP_API_KEY_2", "SKRAPP_API_KEY_3"):
-        monkeypatch.delenv(k, raising=False)
-    out = eb.skrapp_address(_client(), "jane", "doe", "acme.com", NOW, bounced=set())
-    assert out["rec"] == {"status": "no_structure", "why": "skrapp_not_configured"}

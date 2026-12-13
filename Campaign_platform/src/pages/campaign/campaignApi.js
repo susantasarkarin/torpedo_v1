@@ -17,9 +17,8 @@ export const get = async (path, params) => read(await authFetch(url(path, params
 export const post = async (path, data) => read(await authFetch(url(path), {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }))
 
-/** The lead routes outside /campaign-records; sends `data` when it is given. */
-export const leads = async (path, data, method = "POST") => read(await authFetch(buildApiUrl(`/leads${path}`),
-  data ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) } : undefined))
+export const toContacts = async id => read(await authFetch(buildApiUrl(`/leads/${id}/move-to-contacts`), {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stage: "discovery_call" }) }))
 export const toVendorLeads = async ids => read(await authFetch(buildApiUrl("/vendor-leads/bulk-transfer-from-ai-database"), {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lead_ids: ids }) }))
 
@@ -61,7 +60,6 @@ export async function follow(jobId, onPercent) {
 
 export const n = v => Number(v || 0).toLocaleString("en-IN")
 export const BRANDS = [["sfw", "Survey Fieldwork"], ["cogentix", "Cogentix Research"], ["bimwave", "BIMwave"]]
-export const SENIORITY = ["Owner", "Founder", "CXO", "Partner", "VP", "Director", "Manager", "Senior", "Entry"]
 export const COUNTRIES = ["Argentina", "Australia", "Austria", "Belgium", "Brazil", "Canada", "Chile", "China", "Colombia", "Denmark",
   "Egypt", "Finland", "France", "Germany", "Hong Kong", "India", "Indonesia", "Ireland", "Israel", "Italy", "Japan", "Kenya",
   "Malaysia", "Mexico", "Netherlands", "New Zealand", "Nigeria", "Norway", "Peru", "Philippines", "Poland", "Portugal",

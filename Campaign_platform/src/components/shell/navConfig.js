@@ -19,7 +19,7 @@ export const MODULES = [
       {
         label: "Campaign",
         items: [
-          { label: "Records & Buckets", icon: "🗂️", to: "/admin/campaign", exact: true, also: ["/admin/campaign/records"] },
+          { label: "Upload & Records", icon: "🗂️", to: "/admin/campaign", exact: true, also: ["/admin/campaign/records"] },
           { label: "Cold Outreach", icon: "📨", to: "/admin/campaign/outreach" },
         ],
       },

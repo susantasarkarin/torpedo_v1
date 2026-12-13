@@ -221,36 +221,3 @@ def email_credits_left(client) -> Optional[int]:
         return None
 
 
-def list_leads(client):
-    """Every lead in every Skrapp list on the account (free): dicts with
-    name, first_n, last_n, email, email_status, title, company, domain,
-    company_industry, linkedin_url, location, list_id, list_name."""
-    ks = keys(client)
-    if not ks:
-        return
-    h = {"X-Access-Key": ks[0]}
-    lists, page = [], 1
-    while True:
-        r = requests.get(LISTS_URL, params={"page": page, "pageSize": 100}, headers=h, timeout=30)
-        d = r.json() or {}
-        batch = d.get("data") if isinstance(d, dict) else d
-        if not batch:
-            break
-        lists += batch
-        if isinstance(d, dict) and len(lists) >= int(d.get("total_count") or 0):
-            break
-        page += 1
-    for lst in lists:
-        start = None
-        while True:
-            params = {"size": 500}
-            if start:
-                params["start"] = start
-            r = requests.get(f"https://api.skrapp.io/api/v2/list/{lst['id']}/leads", params=params,
-                             headers=h, timeout=60)
-            d = r.json() or {}
-            for lead in d.get("data") or []:
-                yield {**lead, "list_id": lst["id"], "list_name": lst.get("name")}
-            start = d.get("next_start")
-            if not start or not d.get("data"):
-                break

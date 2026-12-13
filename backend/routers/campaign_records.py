@@ -29,9 +29,8 @@ router = APIRouter(prefix="/api/campaign-records", tags=["campaign-records"], de
 
 BUCKETS = list(cb.LABEL) + list(cb.WAITING)
 SHOWN = ("name", "email", "email_status", "title", "company_name", "company_domain", "company_industry", "location",
-         "linkedin_url", "business", "campaign_bucket", "campaign_reason", "campaign_status", "classification_basket",
+         "linkedin_url", "business", "campaign_bucket", "campaign_reason", "campaign_status",
          "source", "created_at", "lead_status", "seniority_level")
-SUGGEST = {v: k for k, v in cb.BASKET.items()}
 EXPORT = [("Record ID", "_id"), ("First name", "first_name"), ("Last name", "last_name"), ("Full name", "name"),
           ("Email", "email"), ("Email status", "email_status"), ("Other emails", "email_alternatives"),
           ("Job title", "title"), ("Company", "company_name"), ("Company domain", "company_domain"),
@@ -109,8 +108,6 @@ def records(bucket: str = "", q: str = "", reason: str = "", status: str = "", l
     rows = []
     for d in col.find(query, {f: 1 for f in SHOWN}).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * limit).limit(limit):
         d["_id"] = str(d["_id"])
-        # only a hint for a person to accept; nothing uses it to choose a bucket
-        d["suggested_icp"] = SUGGEST.get(d.pop("classification_basket", None)) if not d.get("business") else None
         rows.append(d)
     return {"records": rows, "total": total, "page": page, "pages": max((total + limit - 1) // limit, 1)}
 

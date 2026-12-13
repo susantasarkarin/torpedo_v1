@@ -28,7 +28,7 @@ def gate(email: str, business: str, company: str, title: str, client=None) -> Tu
         return "stop", f"the record's ICP is {icp_label(icp)}"
     # the owner chose the bucket, so the company's type is taken as right; a
     # client, vendor or competitor, or a job that never buys, still stops it
-    doc = cf.lookup(company, email.split("@")[-1], client=client, queue_if_unknown=False) or {}
+    doc = cf.lookup(company, email.split("@")[-1], client=client) or {}
     verdict, why = cf.decide({**doc, "type": cf.TYPE_FOR_BUSINESS.get(business)}, business, title)
     return ("send", "ICP matches") if verdict == "fit" else ("stop", why)
 

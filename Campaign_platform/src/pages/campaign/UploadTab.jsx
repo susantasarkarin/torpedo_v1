@@ -92,12 +92,17 @@ export default function UploadTab({ onDone, onShowRecords }) {
         <div className={`cmp-drop${over ? " over" : ""}`} onDragOver={e => { e.preventDefault(); setOver(true) }}
              onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); open(e.dataTransfer.files[0]) }}>
           <h2>{state === "reading" ? `Reading ${file?.name}…` : "Drop a CSV or Excel file here"}</h2>
-          <p>Columns are matched for you. Nothing is saved until you have checked the result.</p>
+          <p>Nothing is saved until you have checked the result.</p>
           <input ref={input} type="file" accept=".csv,.tsv,.xlsx,.xlsm" hidden aria-label="CSV or Excel file"
                  onChange={e => { open(e.target.files[0]); e.target.value = "" }} />
           <Button loading={state === "reading"} onClick={() => input.current.click()}>Choose a file</Button>
         </div>
         {error && <p className="cmp-error" role="alert">{error}</p>}
+        <ol className="cmp-steps">
+          <li><strong>Columns</strong>Each column is matched to the right field. You can change any match.</li>
+          <li><strong>Duplicates</strong>A person repeated in the file, or already stored, is kept once.</li>
+          <li><strong>Cold mail bucket</strong>The ICP column puts each record with Survey Fieldwork, Cogentix Research or BIMwave.</li>
+        </ol>
       </div>
     )
   }
@@ -117,7 +122,7 @@ export default function UploadTab({ onDone, onShowRecords }) {
         <button type="button" onClick={() => change({})}>Retry</button>}</p>}
 
       <section className="cmp-card">
-        <h2>1. Check the columns</h2>
+        <h2>1. Columns</h2>
         {missing && <p className="cmp-error">Choose the Email or LinkedIn profile column, so each person can be recognised.</p>}
         <div className="cmp-cols">
           {view.fields.map(f => {
@@ -138,7 +143,25 @@ export default function UploadTab({ onDone, onShowRecords }) {
 
       {s && <>
         <section className="cmp-card">
-          <h2>2. Check the ICP</h2>
+          <h2>2. Duplicates</h2>
+          <div className="cmp-figs">
+            <Figure label="new" value={s.new} />
+            <Figure label="already stored" value={s.already_stored} note={`${n(s.updated)} will be updated`} />
+            <Figure label="repeated in the file" value={s.repeated_in_file} note="Joined into one" />
+            <Figure label="not usable" value={s.skipped} note={Object.entries(s.skipped_why).map(([w, c]) => `${w}: ${n(c)}`).join(". ")} />
+          </div>
+          {s.already_stored > 0 && (
+            <fieldset className="cmp-choice" disabled={locked}>
+              <legend>For records already stored</legend>
+              <label><input type="radio" name="replace" checked={!choice.replace} onChange={() => change({ replace: false })} /> Fill empty fields only</label>
+              <label><input type="radio" name="replace" checked={choice.replace} onChange={() => change({ replace: true })} /> Replace with what is in the file</label>
+              <small>Either way, the ICP in the file is used.</small>
+            </fieldset>
+          )}
+        </section>
+
+        <section className="cmp-card">
+          <h2>3. Cold mail bucket, by ICP</h2>
           {view.icp_blank > 0 && (
             <label className="cmp-line">
               <span>{n(view.icp_blank)} records have no ICP in the file. Put them in</span>
@@ -160,24 +183,6 @@ export default function UploadTab({ onDone, onShowRecords }) {
             </label>
           ))}
           {!view.icp_blank && !unknown.length && <p className="cmp-sub">Every record has an ICP Torpedo knows.</p>}
-        </section>
-
-        <section className="cmp-card">
-          <h2>3. Check the result</h2>
-          <div className="cmp-figs">
-            <Figure label="new" value={s.new} />
-            <Figure label="already stored" value={s.already_stored} note={`${n(s.updated)} will be updated`} />
-            <Figure label="repeated in the file" value={s.repeated_in_file} note="Joined into one" />
-            <Figure label="not usable" value={s.skipped} note={Object.entries(s.skipped_why).map(([w, c]) => `${w}: ${n(c)}`).join(". ")} />
-          </div>
-          {s.already_stored > 0 && (
-            <fieldset className="cmp-choice" disabled={locked}>
-              <legend>For records already stored</legend>
-              <label><input type="radio" name="replace" checked={!choice.replace} onChange={() => change({ replace: false })} /> Fill empty fields only</label>
-              <label><input type="radio" name="replace" checked={choice.replace} onChange={() => change({ replace: true })} /> Replace with what is in the file</label>
-              <small>Either way, the ICP in the file is used.</small>
-            </fieldset>
-          )}
           <Where buckets={s.buckets} labels={labels} title="Where they will go" />
           <div style={L.scroll}>
             <table style={L.table}>

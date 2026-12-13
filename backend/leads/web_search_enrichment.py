@@ -8,7 +8,6 @@ governed Claude gateway (web_search tool + JSON extraction).
 Three consumers import from here and were ALL silently broken while this
 module was missing (per-call ImportError, swallowed as "no data"):
 
-  - background_job_scheduler.background_enrich_leads  -> enrich_company_with_websearch
   - routers/operations.py (Potential Clients UI)      -> all helpers below
   - tasks/enrichment_tasks.py (Celery)                -> enrich / get_unenriched_companies
 

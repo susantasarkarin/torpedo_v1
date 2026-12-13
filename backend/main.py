@@ -892,73 +892,6 @@ except Exception as e:
         f"loaded application. Original error: {e}"
     ) from e
 
-# Email Patterns Discovery router
-try:
-    from routers import email_patterns as email_patterns_router
-    
-    app.include_router(email_patterns_router.router)
-    print("✅ Email Patterns router included")
-except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
-    raise RuntimeError(
-        f"Router mount failed: Email Patterns router. Refusing to start a partially "
-        f"loaded application. Original error: {e}"
-    ) from e
-
-# Company Cache router
-try:
-    from routers import company_cache as company_cache_router
-    
-    app.include_router(company_cache_router.router)
-    print("✅ Company Cache router included")
-except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
-    raise RuntimeError(
-        f"Router mount failed: Company Cache router. Refusing to start a partially "
-        f"loaded application. Original error: {e}"
-    ) from e
-
-# Lead Generation Agents router
-try:
-    from leads.agent_router import router as agent_router
-    app.include_router(agent_router)
-    print("✅ Lead Generation Agents router included")
-except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
-    raise RuntimeError(
-        f"Router mount failed: Lead Agents router. Refusing to start a partially "
-        f"loaded application. Original error: {e}"
-    ) from e
-
-# Multi-Agent System router (Phase 3-6 agents + Orchestrator)
-try:
-    from leads.multi_agent_router import router as multi_agent_router
-    
-    app.include_router(multi_agent_router)
-    print("✅ Multi-Agent System router included")
-except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
-    raise RuntimeError(
-        f"Router mount failed: Multi-Agent System router. Refusing to start a partially "
-        f"loaded application. Original error: {e}"
-    ) from e
-
 # Automation System router (Autonomous lead routing, email optimization, schedule optimization)
 try:
     app.include_router(automation_router.router)
@@ -993,23 +926,6 @@ except Exception as e:
     # previous release still serving is a strictly better outcome.
     raise RuntimeError(
         f"Router mount failed: Panel router. Refusing to start a partially "
-        f"loaded application. Original error: {e}"
-    ) from e
-
-# Clay-Level Features router (List building, enrichment, workbooks)
-try:
-    from leads.clay_routes import router as clay_routes
-    
-    app.include_router(clay_routes)
-    print("✅ Clay-Level Features router included")
-except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
-    raise RuntimeError(
-        f"Router mount failed: Clay router. Refusing to start a partially "
         f"loaded application. Original error: {e}"
     ) from e
 
@@ -1952,16 +1868,6 @@ async def startup_event():
     # window to actually build them.
     audit_indexes_async()
 
-    # Initialize Clay-Level Features
-    try:
-        from leads.clay_init import initialize_clay_features
-        
-        await initialize_clay_features()
-    except Exception as e:
-        print(f"⚠️ Clay initialization error: {e}")
-        import traceback
-        traceback.print_exc()
-    
     # Auto-subscribe to Cint webhook on startup
     try:
         from app.models.cint import OpportunitiesSubscriptionConfig, OpportunitiesSubscriptionFilter
@@ -2029,56 +1935,16 @@ async def startup_event():
     except Exception as e:
         print(f"⚠️ Could not start Email Sync workers: {e}")
     
-    # Initialize background job scheduler for continuous lead generation
-    # This handles automatic resumption of paused web search jobs, daily limit resets, etc.
+    # Mail, vendor and panel background jobs (background_job_scheduler.py)
     try:
         from background_job_scheduler import initialize_scheduler
         
         initialize_scheduler()
-        print("✅ Background job scheduler initialized (auto-resume web search jobs every 5 min)")
+        print("✅ Background job scheduler initialized")
     except Exception as e:
         print(f"⚠️ Could not initialize background job scheduler: {e}")
         import traceback
         traceback.print_exc()
-    
-    # Resume incomplete web search jobs (if auto-resume is enabled)
-    try:
-        from leads.router import (
-            get_incomplete_jobs, run_web_search_job, update_job, JobStatus,
-            get_global_search_control
-        )
-        import asyncio
-        
-        # Check if auto-resume is disabled or global search is paused
-        search_control = get_global_search_control()
-        auto_resume_disabled = search_control.get("auto_resume_disabled", False)
-        global_paused = search_control.get("paused", False)
-        circuit_open = search_control.get("circuit_breaker_open", False)
-        
-        incomplete_jobs = get_incomplete_jobs()
-        
-        if auto_resume_disabled:
-            print(f"⏸️ Web search auto-resume is DISABLED. {len(incomplete_jobs)} jobs not resumed.")
-            print("   Enable with: POST /leads/import/web-search/control/enable-auto-resume")
-        elif global_paused:
-            print(f"⏸️ Global web search is PAUSED. {len(incomplete_jobs)} jobs not resumed.")
-            print(f"   Reason: {search_control.get('paused_reason', 'Unknown')}")
-            print("   Resume with: POST /leads/import/web-search/control/resume")
-        elif circuit_open:
-            print(f"🔴 Circuit breaker OPEN (too many API errors). {len(incomplete_jobs)} jobs not resumed.")
-            print("   Reset with: POST /leads/import/web-search/control/resume")
-        elif incomplete_jobs:
-            print(f"🔄 Found {len(incomplete_jobs)} incomplete web search jobs to resume...")
-            for job in incomplete_jobs:
-                job_id = job["job_id"]
-                print(f"   Resuming job {job_id} (status: {job['status']}, imported: {job['total_imported']}/{job['target_count']})")
-                # Schedule the job to run
-                asyncio.create_task(run_web_search_job(job_id))
-            print(f"✅ Resumed {len(incomplete_jobs)} web search jobs")
-        else:
-            print("ℹ️ No incomplete web search jobs to resume")
-    except Exception as e:
-        print(f"⚠️ Could not check/resume web search jobs: {e}")
     
     if cpx_service is not None:
         try:
@@ -2832,18 +2698,6 @@ async def startup_event():
                               max_instances=1, coalesce=True, replace_existing=True)
             print("✅ Daily gone-quiet sweep scheduled (04:00 UTC)")
 
-            def _email_builder_job():
-                try:
-                    from leads.email_builder import run as build_emails
-                    build_emails(limit=60)
-                except Exception as e:
-                    print(f"[EmailBuilder] Error: {e}")
-
-            scheduler.add_job(_email_builder_job, IntervalTrigger(seconds=1200),
-                              id="lead_email_builder", name="Lead emails from bounce-free structures + AI check",
-                              max_instances=1, coalesce=True, replace_existing=True)
-            print("✅ Lead email builder scheduled (20 min)")
-
             def _company_role_ai_job():
                 try:
                     from sales.company_role_ai import run as check_company_roles
@@ -2855,28 +2709,6 @@ async def startup_event():
                               id="company_role_ai", name="AI company check: client or vendor, from its mail",
                               max_instances=1, coalesce=True, replace_existing=True)
             print("✅ AI company check scheduled (30 min)")
-
-            def _company_fit_job():
-                try:
-                    from leads.company_fit import run as type_companies
-                    type_companies(limit=30)
-                except Exception as e:
-                    print(f"[CompanyFit] Error: {e}")
-
-            scheduler.add_job(_company_fit_job, IntervalTrigger(seconds=300),
-                              id="company_fit", name="Company industry: website, LinkedIn via Google, AI",
-                              max_instances=1, coalesce=True, replace_existing=True)
-
-            def _company_queue_job():
-                try:
-                    from leads.company_fit import queue_all
-                    print(f"[CompanyFit] queued {queue_all()}")
-                except Exception as e:
-                    print(f"[CompanyFit] queue error: {e}")
-
-            scheduler.add_job(_company_queue_job, IntervalTrigger(hours=6), next_run_time=datetime.now(),
-                              id="company_fit_queue", name="Queue every mailed/mailable company",
-                              max_instances=1, coalesce=True, replace_existing=True)
 
             def _structure_learn_job():
                 try:
@@ -2903,19 +2735,6 @@ async def startup_event():
                               id="skrapp_refind", name="Bounced people: new verified address via Skrapp",
                               max_instances=1, coalesce=True, replace_existing=True)
 
-            def _skrapp_lists_job():
-                try:
-                    from leads.skrapp_jobs import import_lists
-                    print(f"[SkrappLists] {import_lists()}")
-                except Exception as e:
-                    print(f"[SkrappLists] Error: {e}")
-
-            scheduler.add_job(_skrapp_lists_job, IntervalTrigger(hours=24), next_run_time=datetime.now(),
-                              id="skrapp_lists", name="Valid contacts from Skrapp lists -> fresh outreach",
-                              max_instances=1, coalesce=True, replace_existing=True)
-
-            print("✅ Company industry (5 min), company queue (6 h) scheduled")
-
             def _inhouse_verify_job():
                 try:
                     from db import get_client
@@ -2929,18 +2748,6 @@ async def startup_event():
                               id="inhouse_verify", name="Outreach addresses: in-house verdict -> sendable",
                               max_instances=1, coalesce=True, replace_existing=True)
             print("✅ In-house address verification scheduled (03:00 UTC)")
-
-            def _backlog_drain_job():
-                try:
-                    from leads.backlog_drain import drain
-                    drain(limit=40)
-                except Exception as e:
-                    print(f"[BacklogDrain] Error: {e}")
-
-            scheduler.add_job(_backlog_drain_job, IntervalTrigger(seconds=1800),
-                              id="lead_backlog_drain", name="Search results the model never reached -> leads",
-                              max_instances=1, coalesce=True, replace_existing=True)
-            print("✅ Search-result backlog drain scheduled (30 min)")
 
             def _mail_segregation_job():
                 try:
@@ -3057,7 +2864,7 @@ async def startup_event():
     print(f"🚀 {APP_NAME} v{APP_VERSION} STARTED SUCCESSFULLY")
     print("=" * 60)
     print("📋 REGISTERED ROUTERS:")
-    print("   • /leads         - Lead management & AI classification")
+    print("   • /leads         - Leads, contacts and the lead page")
     print("   • /finance       - Finance module (invoices, vendors)")
     print("   • /settings      - Application settings")
     print("   • /gmail         - Gmail API integration")
@@ -3107,14 +2914,6 @@ async def shutdown_event():
         print("✅ Background job scheduler shutdown complete")
     except Exception as e:
         print(f"⚠️ Could not shutdown background job scheduler: {e}")
-    
-    # Shutdown Clay features
-    try:
-        from leads.clay_init import shutdown_clay_features
-        
-        await shutdown_clay_features()
-    except Exception as e:
-        print(f"⚠️ Clay shutdown error: {e}")
     
     if scheduler.running:
         scheduler.shutdown()

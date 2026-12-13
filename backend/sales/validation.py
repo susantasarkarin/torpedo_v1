@@ -105,7 +105,7 @@ def check_csv_pipeline(csv_bytes: Optional[bytes] = None) -> Dict[str, Any]:
             return {"ok": True, "rows_parsed": len(rows), "rows_with_email": len(valid_rows)}
 
         # No file provided — just health check the import function
-        from leads.service import import_leads  # noqa: F401
+        from leads.campaign_upload import run  # noqa: F401
         return {"ok": True, "note": "CSV import function reachable"}
     except Exception as e:
         logger.error(f"[Validation] CSV pipeline check failed: {e}")
