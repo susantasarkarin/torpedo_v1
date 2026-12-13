@@ -8,7 +8,7 @@
 
 export const MODULES = [
   // Campaign is its own module (was the first group of Sales until
-  // 2026-12-01). It holds only Cold Outreach since 2026-12-13.
+  // 2026-12-01). It holds Lead Import and Cold Outreach.
   {
     key: "campaign",
     label: "Campaign",
@@ -18,6 +18,7 @@ export const MODULES = [
       {
         label: "Campaign",
         items: [
+          { label: "Lead Import", icon: "📥", to: "/admin/campaign/import" },
           { label: "Cold Outreach", icon: "📨", to: "/admin/campaign/outreach" },
         ],
       },

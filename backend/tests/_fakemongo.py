@@ -1,8 +1,13 @@
 """Tiny in-memory stand-in for the pymongo calls the platform_core modules use.
-Supports equality, $in, $ne, $gte, $nin, dotted keys, $set/$inc updates,
-find().sort().limit(), count_documents and a $match/$group aggregate."""
+Supports equality, $in, $ne, $gte, $nin, $and, $nor, $regex, dotted keys,
+$set/$inc/$addToSet updates, upsert (a second doc with the same _id raises
+DuplicateKeyError), find().sort().skip().limit(), count_documents and a
+$match/$group aggregate."""
 import copy
+import re
+
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 
 
 def _get(doc, dotted):
@@ -20,12 +25,24 @@ def _match(doc, q):
             if not any(_match(doc, sub) for sub in cond):
                 return False
             continue
+        if k == "$and":
+            if not all(_match(doc, sub) for sub in cond):
+                return False
+            continue
+        if k == "$nor":
+            if any(_match(doc, sub) for sub in cond):
+                return False
+            continue
         v = _get(doc, k)
         if isinstance(cond, dict) and any(c.startswith("$") for c in cond):
             for op, arg in cond.items():
-                if op == "$in" and v not in arg:
+                got = v if isinstance(v, list) else [v]  # Mongo: an array matches when any element does
+                if op == "$in" and not any(x in arg for x in got):
                     return False
-                if op == "$nin" and v in arg:
+                if op == "$nin" and any(x in arg for x in got):
+                    return False
+                if op == "$regex" and not any(isinstance(x, str) and re.search(
+                        arg, x, re.I if "i" in cond.get("$options", "") else 0) for x in got):
                     return False
                 if op == "$ne" and v == arg:
                     return False
@@ -56,10 +73,16 @@ class _Cursor(list):
     def limit(self, n):
         return _Cursor(self[:n])
 
+    def skip(self, n):
+        return _Cursor(self[n:])
+
 
 class _Res:
-    def __init__(self, i):
+    def __init__(self, i=None, matched=0, upserted=None):
         self.inserted_id = i
+        self.matched_count = matched
+        self.modified_count = matched
+        self.upserted_id = upserted
 
 
 class FakeCollection:
@@ -87,24 +110,23 @@ class FakeCollection:
         return sum(1 for d in self.docs if _match(d, q))
 
     def update_many(self, q, upd):
+        n = 0
         for d in self.docs:
             if _match(d, q):
+                n += 1
                 for k, v in (upd.get("$set") or {}).items():
                     self._set_path(d, k, v)
                 for k in (upd.get("$unset") or {}):
                     self._unset_path(d, k)
+                for k, v in (upd.get("$addToSet") or {}).items():
+                    if v not in d.setdefault(k, []):
+                        d[k].append(v)
+        return _Res(matched=n)
 
     def bulk_write(self, ops, ordered=True):
         for op in ops:
             if hasattr(op, "_filter"):
-                upd = dict(op._doc)
-                add = upd.pop("$addToSet", None)
-                self.update_one(op._filter, upd, upsert=bool(getattr(op, "_upsert", False)))
-                for d in self.docs:
-                    if add and _match(d, op._filter):
-                        for k, v in add.items():
-                            if v not in d.setdefault(k, []):
-                                d[k].append(v)
+                self.update_one(op._filter, dict(op._doc), upsert=bool(getattr(op, "_upsert", False)))
             else:
                 self.insert_one(op._doc)
 
@@ -148,15 +170,23 @@ class FakeCollection:
                     d[k] = d.get(k, 0) + v
                 for k, v in (upd.get("$push") or {}).items():
                     d.setdefault(k, []).append(v)
-                return
+                for k, v in (upd.get("$addToSet") or {}).items():
+                    if v not in d.setdefault(k, []):
+                        d[k].append(v)
+                return _Res(matched=1)
         if upsert:
-            base = {k: v for k, v in q.items() if not isinstance(v, dict)}
+            base = {k: v for k, v in q.items() if not isinstance(v, (dict, list))}
+            if "_id" in base and any(d.get("_id") == base["_id"] for d in self.docs):
+                raise DuplicateKeyError("E11000 duplicate key")
             base.update(upd.get("$setOnInsert") or {})
             for k, v in (upd.get("$set") or {}).items():
                 self._set_path(base, k, v)
             for k, v in (upd.get("$inc") or {}).items():
                 base[k] = base.get(k, 0) + v
-            self.insert_one(base)
+            for k, v in (upd.get("$addToSet") or {}).items():
+                base[k] = [v]
+            return _Res(upserted=self.insert_one(base).inserted_id)
+        return _Res()
 
     def aggregate(self, pipeline):
         docs = list(self.docs)

@@ -81,18 +81,7 @@ LEAD_STAGES = ["lead_generation", "outreach"]
 # Contacts section: Active deals from discovery call onwards (moved from Leads)
 CONTACT_STAGES = ["discovery_call", "presentation", "rfq_pricing", "negotiation", "won", "lost", "onboarding", "project_execution", "payment", "retention"]
 
-# Table column key -> field it sorts on. A whitelist, so a request can never
-# sort on an arbitrary path.
-SORT_FIELDS = {
-    "lead": "name", "email": "email", "company": "company_name",
-    "icp": "classification_basket", "fit": "fit_tier", "persona": "persona_label",
-    "reply": "mail_pool.last_contact_at", "status": "lead_status", "stage": "stage",
-    "title": "title", "seniority": "seniority_level", "department": "department",
-    "industry": "company_industry", "source": "source", "email_status": "email_status",
-    "location": "location", "country": "country", "phone": "phone",
-    "domain": "company_domain", "website": "company_website", "linkedin": "linkedin_url",
-    "created": "created_at", "updated": "updated_at", "classified": "classified_at",
-}
+from .lead_query import SORT_FIELDS, apply_lead_status, apply_search, fetch_page, hidden_clause  # noqa: E402,F401
 
 
 def lead_view_clause(view: str) -> dict:
@@ -149,8 +138,7 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
     # A record superseded by the same person's newer one
     # (scripts/merge_moved_people.py) is not shown either.
     # Junk (scripts/junk_cleanup.py: bounced, never replied, never staged) is not shown either.
-    query = {"transferred_to_vendor_leads": {"$ne": True}, "superseded_by": {"$exists": False},
-             "junk": {"$exists": False}}
+    query = hidden_clause()
 
     view = getattr(filters, "view", None) or ("leads" if filters.qualified_only else None)
     if view in ("leads", "contacts", "ai_database"):
@@ -251,60 +239,12 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
         
         query["source"] = {"$in": expanded_sources}
     
-    if filters.search:
-        query.setdefault("$and", []).append({"$or": [
-            {"name": {"$regex": filters.search, "$options": "i"}},
-            {"title": {"$regex": filters.search, "$options": "i"}},
-            {"industry": {"$regex": filters.search, "$options": "i"}},
-            {"company_name": {"$regex": filters.search, "$options": "i"}},
-            {"company_domain": {"$regex": filters.search, "$options": "i"}},
-            {"email": {"$regex": filters.search, "$options": "i"}},
-        ]})
+    apply_search(query, filters.search)
 
-    # Match what the Sales > Leads badge shows: a lead nobody has set a status
-    # on reads as "Nurture" when it sits in basket E, otherwise "Neutral".
-    if getattr(filters, "lead_status", None):
-        unset = {"lead_status": {"$in": [None, ""]}}
-        if filters.lead_status == "Nurture":
-            query.setdefault("$and", []).extend([unset, {"classification_basket": "E"},
-                                                  {"company_relationship": {"$ne": "vendor"}}])
-        elif filters.lead_status == "Neutral":
-            query.setdefault("$and", []).append({"$or": [
-                {"lead_status": "Neutral"},
-                {"$and": [unset, {"classification_basket": {"$ne": "E"}}]},
-                {"$and": [unset, {"company_relationship": "vendor"}]},
-            ]})
-        else:
-            query["lead_status"] = filters.lead_status
+    apply_lead_status(query, getattr(filters, "lead_status", None))
 
-    total = leads_enriched_collection.count_documents(query)
-
-    skip = (filters.page - 1) * filters.limit
-    sort_field = SORT_FIELDS.get(getattr(filters, "sort_by", None) or "")
-    if sort_field:
-        # Blank values ("", null, missing, "Unknown") sort last in both
-        # directions — otherwise A→Z on Company opens on a page of blanks.
-        direction = ASCENDING if filters.sort_order == "asc" else DESCENDING
-        leads = list(leads_enriched_collection.aggregate([
-            {"$match": query},
-            {"$addFields": {"_blank": {"$cond": [
-                {"$in": [{"$ifNull": [f"${sort_field}", ""]}, ["", "Unknown"]]}, 1, 0]}}},
-            {"$sort": {"_blank": ASCENDING, sort_field: direction, "_id": direction}},
-            {"$skip": skip},
-            {"$limit": filters.limit},
-            {"$project": {"_blank": 0}},
-        ], allowDiskUse=True, collation={"locale": "en", "strength": 1}))
-    else:
-        leads = list(leads_enriched_collection.find(query)
-                     .sort("classified_at", DESCENDING)
-                     .skip(skip)
-                     .limit(filters.limit))
-    
-    # Convert ObjectId to string
-    for lead in leads:
-        lead["_id"] = str(lead["_id"])
-    
-    return leads, total
+    return fetch_page(leads_enriched_collection, query, getattr(filters, "sort_by", None),
+                      getattr(filters, "sort_order", None), filters.page, filters.limit)
 
 
 # ============== CAMPAIGN ATTACHMENT SERVICE ==============

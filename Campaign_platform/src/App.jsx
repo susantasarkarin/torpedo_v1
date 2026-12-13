@@ -62,6 +62,7 @@ const RFQReviewQueue = lazy(() => import("./pages/sales/RFQReviewQueue"))
 const RFQEstimate = lazy(() => import("./pages/sales/RFQEstimate"))
 const Accounts = lazy(() => import("./pages/sales/Accounts"))
 const ColdOutreach = lazy(() => import("./pages/sales/Outreach"))
+const LeadImport = lazy(() => import("./pages/leadImport/LeadImportPage"))
 const AILeadDetail = lazy(() => import("./pages/sales/campaign/AILeadDetail"))
 const SalesDashboard = lazy(() => import("./pages/sales/SalesDashboard"))
 
@@ -340,6 +341,7 @@ function App() {
         <Route path="campaign/records/:leadId" element={<LegacyLeadRedirect />} />
         <Route path="campaign/ai-leads/:leadId" element={<LegacyLeadRedirect />} />
         <Route path="campaign/outreach" element={<LazyPage><ColdOutreach /></LazyPage>} />
+        <Route path="campaign/import" element={<LazyPage><LeadImport /></LazyPage>} />
         <Route path="campaign/*" element={<Navigate to="/admin/campaign/outreach" replace />} />
         <Route path="sales/campaign/*" element={<LegacyCampaignRedirect />} />
         <Route path="sales/outreach" element={<LegacyCampaignRedirect />} />

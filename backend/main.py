@@ -1285,6 +1285,9 @@ try:
     from routers import kpi_dashboard as kpi_dashboard_router
     app.include_router(kpi_dashboard_router.router)
     print("✅ KPI dashboard router included")
+    from routers import lead_import as lead_import_router
+    app.include_router(lead_import_router.router)
+    print("✅ Lead Import router included")
 except Exception as e:
     raise RuntimeError(
         f"Router mount failed: Platform router. Refusing to start a partially "
@@ -2701,6 +2704,21 @@ async def startup_event():
             scheduler.add_job(_skrapp_refind_job, IntervalTrigger(hours=1),
                               id="skrapp_refind", name="Bounced people: new verified address via Skrapp",
                               max_instances=1, coalesce=True, replace_existing=True)
+
+            def _skrapp_pull_job():
+                try:
+                    from leads.skrapp_pull import pull
+                    r = pull()
+                    if r.get("new") or r.get("error"):
+                        print(f"[SkrappPull] {r}")
+                except Exception as e:
+                    print(f"[SkrappPull] Error: {e}")
+
+            # new people from the Skrapp lists into Lead Import (free endpoints only)
+            if os.getenv("SKRAPP_PULL_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"):
+                scheduler.add_job(_skrapp_pull_job, IntervalTrigger(minutes=5),
+                                  id="skrapp_list_pull", name="Lead Import: new people from the Skrapp lists",
+                                  max_instances=1, coalesce=True, replace_existing=True)
 
             def _inhouse_verify_job():
                 try:

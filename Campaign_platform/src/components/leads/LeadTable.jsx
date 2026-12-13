@@ -194,6 +194,47 @@ export function IcpCell({ lead, onUpdated }) {
   )
 }
 
+export const BUSINESS_CHOICES = [
+  { value: "sfw", label: "Survey Fieldwork" },
+  { value: "cogentix", label: "Cogentix Research" },
+  { value: "bimwave", label: "BIMwave" },
+]
+
+// The business unit a person belongs to ("" = not set). `onChange(lead, value)`
+// saves it and may return a promise; the select follows lead.business_unit, so
+// a page that puts the old value back on failure rolls the select back too.
+export function BusinessCell({ lead, onChange }) {
+  const [saving, setSaving] = useState(false)
+  const handleChange = async (e) => {
+    e.stopPropagation()
+    setSaving(true)
+    try { await onChange(lead, e.target.value) } finally { setSaving(false) }
+  }
+  return (
+    <div style={{ display: "inline-block", maxWidth: "100%" }} onClick={e => e.stopPropagation()}>
+      <select
+        value={lead.business_unit || ""}
+        onChange={handleChange}
+        disabled={saving}
+        aria-label={`Business unit for ${lead.name || lead.email || "this person"}`}
+        style={{ ...pill(lead.business_unit ? BUSINESS_STYLE : LEAD_STATUS_STYLE.Neutral), padding: "2px 6px",
+          fontWeight: 600, cursor: "pointer", appearance: "auto" }}
+      >
+        <option value="">Not set</option>
+        {BUSINESS_CHOICES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+      </select>
+    </div>
+  )
+}
+const BUSINESS_STYLE = { bg: "#fdf4e7", color: "#8a4f05", border: "#fde68a" }
+
+// A column a page adds itself (it is not in LEAD_COLUMNS, so no other page
+// offers it): pass it in `columns` where it should sit.
+export const businessColumn = (onChange) => ({
+  key: "business", label: "Business unit", width: 190, sortable: false,
+  render: (lead) => <BusinessCell lead={lead} onChange={onChange} />,
+})
+
 // The built-in columns. A page passes keys from here, or its own
 // { key, label, width, render } objects, in the order it wants them.
 export const LEAD_COLUMNS = {
