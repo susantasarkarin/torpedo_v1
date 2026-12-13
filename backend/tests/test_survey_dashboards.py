@@ -275,23 +275,20 @@ def test_age_groups_can_change(world):
         assert world.put(url, json={"ageBands": bad}).status_code == 400
 
 
-def test_client_sees_counts_only(world):
+def test_client_link_shows_counts_only_without_a_login(world):
     url = make(world)
     upload(world, url)
-    access = world.post(url + "/client-access").json()
-    view = "/api/quota-view/" + access["clientPath"].split("/")[-1]
-    r = world.post(view, json={"passcode": access["passcode"]})
+    link = world.post(url + "/client-access").json()["clientPath"].split("/")[-1]
+    r = world.get("/api/quota-view/" + link)
     assert set(r.json()) == {"name", "genders", "ages", "total", "cities", "sections", "updatedAt"}
     assert r.json()["total"]["total"] == 4 and "1.1.1.1" not in r.text
-    for body in ({"passcode": "wrong"}, {}, {"passcode": None}):
-        assert world.post(view, json=body).status_code == 401
-    assert world.post("/api/quota-view/unknown", json={"passcode": access["passcode"]}).status_code == 401
-    assert access["passcode"] not in world.get("/api/survey-dashboards").text
-    again = world.post(url + "/client-access").json()  # a new pair replaces the old one
-    assert world.post(view, json={"passcode": access["passcode"]}).status_code == 401
+    assert r.headers["cache-control"] == "no-store"
+    assert world.get("/api/quota-view/unknown").status_code == 404
+    again = world.post(url + "/client-access").json()["clientPath"].split("/")[-1]  # a new link replaces the old one
+    assert again != link and world.get("/api/quota-view/" + link).status_code == 404
+    assert world.get("/api/quota-view/" + again).status_code == 200
     world.delete(url + "/client-access")
-    closed = "/api/quota-view/" + again["clientPath"].split("/")[-1]
-    assert world.post(closed, json={"passcode": again["passcode"]}).status_code == 401
+    assert world.get("/api/quota-view/" + again).status_code == 404
 
 
 def test_team_endpoints_need_a_login(world):

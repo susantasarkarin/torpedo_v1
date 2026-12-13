@@ -17,7 +17,6 @@ put dots in them.
 """
 import csv
 import hashlib
-import hmac
 import io
 import json
 import logging
@@ -207,7 +206,7 @@ def load_file(dash: Dict[str, Any], source: Iterable[Tuple[int, List[str]]], gd=
 # --- live responses (webhook) ---------------------------------------------------
 
 def _digest(secret: str) -> str:
-    # Both secrets below are random (70+ bits), not chosen by a person, so a plain hash is enough.
+    # The webhook key is random, not chosen by a person, so a plain hash is enough.
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
@@ -428,26 +427,23 @@ def csv_lines(dash: Dict[str, Any], completed_only: bool, gd=None) -> Iterator[s
 
 
 # --- client access ------------------------------------------------------------
-# The client page shows the counts only: never responses, statuses or downloads.
+# Anyone with the link sees the counts, no login (owner, 2026-12-13): never responses, statuses or downloads.
+# The link is random and can be replaced or closed.
 
-def open_client_access(dash: Dict[str, Any], gd=None) -> Dict[str, str]:
-    """New link + passcode; any earlier pair stops working. The passcode is only ever returned here."""
-    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
-    passcode = "-".join("".join(secrets.choice(alphabet) for _ in range(5)) for _ in range(3))
+def open_client_access(dash: Dict[str, Any], gd=None) -> str:
+    """A new link's slug; any earlier link stops working."""
     slug = secrets.token_urlsafe(9)
-    dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"client": {
-        "slug": slug, "passcode_hash": _digest(passcode), "created_at": datetime.utcnow()}}})
-    return {"slug": slug, "passcode": passcode}
+    dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"client": {"slug": slug, "created_at": datetime.utcnow()}}})
+    return slug
 
 
 def close_client_access(dash: Dict[str, Any], gd=None) -> None:
     dashboards(gd).update_one({"_id": dash["_id"]}, {"$unset": {"client": ""}})
 
 
-def client_summary(slug: str, passcode: str, gd=None) -> Optional[Dict[str, Any]]:
+def client_summary(slug: str, gd=None) -> Optional[Dict[str, Any]]:
     dash = dashboards(gd).find_one({"client.slug": slug}) if slug else None
-    stored = ((dash or {}).get("client") or {}).get("passcode_hash") or ""
-    if not hmac.compare_digest(stored, _digest(passcode)):
+    if not dash:
         return None
     full = summary(dash, gd)
     return {k: full[k] for k in ("name", "genders", "ages", "total", "cities", "sections", "updatedAt")}

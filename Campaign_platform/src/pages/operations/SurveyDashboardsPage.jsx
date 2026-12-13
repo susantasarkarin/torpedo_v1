@@ -135,34 +135,19 @@ function WebhookPanel({ dashboard, webhookKey, busy, onNewKey, onHide }) {
   );
 }
 
-function ClientPanel({ dashboard, access, busy, onOpen, onClose, onHide }) {
-  const url = (path) => window.location.origin + path;
+function ClientPanel({ dashboard, busy, onOpen, onClose, onHide }) {
+  const url = dashboard.clientPath && window.location.origin + dashboard.clientPath;
   return (
     <div className="sdb-card">
       <h2>Client page</h2>
-      <p className="sdb-muted">The client sees the quota table only. They cannot see or download responses.</p>
-      {access ? (
-        <>
-          <dl className="sdb-copy">
-            <dt>Link</dt><dd>{url(access.clientPath)}</dd>
-            <dt>Passcode</dt><dd>{access.passcode}</dd>
-          </dl>
-          <p className="sdb-muted">Copy the passcode now. It is not shown again.</p>
-        </>
-      ) : dashboard.clientPath ? (
-        <dl className="sdb-copy"><dt>Link</dt><dd>{url(dashboard.clientPath)}</dd></dl>
-      ) : null}
+      <p className="sdb-muted">Anyone with the link sees the quota table, without a password. They cannot see or download responses.</p>
+      {url && <dl className="sdb-copy"><dt>Link</dt><dd><a href={url} target="_blank" rel="noreferrer">{url}</a></dd></dl>}
       <div className="sdb-actions" style={{ marginTop: 16 }}>
-        {access && (
-          <button className="sdb-btn sdb-btn-main"
-            onClick={() => copy(`${url(access.clientPath)}\nPasscode: ${access.passcode}`, "Link and passcode")}>
-            Copy link and passcode
-          </button>
-        )}
-        <button className="sdb-btn" disabled={busy} onClick={onOpen}>
-          {dashboard.clientPath ? "Replace link and passcode" : "Create link and passcode"}
+        {url && <button className="sdb-btn sdb-btn-main" onClick={() => copy(url, "Link")}>Copy link</button>}
+        <button className={`sdb-btn ${url ? "" : "sdb-btn-main"}`} disabled={busy} onClick={onOpen}>
+          {url ? "Replace link" : "Create link"}
         </button>
-        {dashboard.clientPath && <button className="sdb-btn sdb-btn-danger" disabled={busy} onClick={onClose}>Close client page</button>}
+        {url && <button className="sdb-btn sdb-btn-danger" disabled={busy} onClick={onClose}>Close client page</button>}
         <button className="sdb-btn" onClick={onHide}>Hide</button>
       </div>
     </div>
@@ -174,7 +159,7 @@ export default function SurveyDashboardsPage() {
   const [selected, setSelected] = useState(null);
   const [data, setData] = useState(null);
   const [panel, setPanel] = useState(null); // "new" | "settings" | "webhook" | "client"
-  const [shown, setShown] = useState({}); // secrets shown once: {key} or {access}
+  const [shown, setShown] = useState({}); // the webhook key, shown once: {key}
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const fileInput = useRef(null);
@@ -250,12 +235,12 @@ export default function SurveyDashboardsPage() {
     run("Creating key…", async () => setShown({ key: (await json(`/${selected}/webhook-key`, "POST")).key }));
   };
   const openClient = () => {
-    if (current.clientPath && !window.confirm("The current link and passcode will stop working. Continue?")) return;
-    run("Creating link…", async () => setShown({ access: await json(`/${selected}/client-access`, "POST") }));
+    if (current.clientPath && !window.confirm("The current link will stop working. Continue?")) return;
+    run("Creating link…", async () => json(`/${selected}/client-access`, "POST"));
   };
   const closeClient = () => {
     if (!window.confirm("The client will no longer be able to open the page. Continue?")) return;
-    run("Closing…", async () => { await json(`/${selected}/client-access`, "DELETE"); setShown({}); });
+    run("Closing…", async () => json(`/${selected}/client-access`, "DELETE"));
   };
 
   const unmatched = Object.entries(data?.unmatched || {}).map(([s, n]) => `${s} (${fmt(n)})`).join("; ");
@@ -287,7 +272,7 @@ export default function SurveyDashboardsPage() {
         <WebhookPanel dashboard={current} webhookKey={shown.key} busy={!!busy} onNewKey={newKey} onHide={() => openPanel(null)} />
       )}
       {panel === "client" && current && (
-        <ClientPanel dashboard={current} access={shown.access} busy={!!busy} onOpen={openClient} onClose={closeClient}
+        <ClientPanel dashboard={current} busy={!!busy} onOpen={openClient} onClose={closeClient}
           onHide={() => openPanel(null)} />
       )}
 
