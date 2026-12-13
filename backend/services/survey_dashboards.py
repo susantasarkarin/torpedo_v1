@@ -1,6 +1,6 @@
 """
-Survey dashboards (2026-12-13): completes by quota. Total + cities down the side,
-gender and age across the top.
+Survey dashboards (2026-12-13): completes by quota. Total + cities across the top,
+age and gender down the side.
 
 Responses arrive two ways, matched on the survey tool's response ID:
   live   Zoho Survey's webhook sends the quota answers of each response as it comes in.
@@ -35,7 +35,7 @@ DB = "email_automation"
 DASHBOARDS = "survey_dashboards"
 ROWS = "survey_dashboard_rows"
 
-QUOTA_FIELDS = ("city", "age", "gender", "status")
+QUOTA_FIELDS = ("city", "age", "gender", "status", "occupation", "frequency")
 # A column is found by how its header starts, so its position can change between waves.
 DEFAULT_COLUMNS = {"city": "QS1.", "age": "QS3.", "gender": "QS5.", "status": "Response Status",
                    "response_id": "Response ID"}
@@ -43,6 +43,7 @@ DEFAULT_AGE_BANDS = "18-24, 25-34, 35-44, 45+"
 DEFAULT_COMPLETED = "Complete"
 NO_ANSWER = "Other / blank"
 LIVE_HEADER = ["Response ID", "City", "Age", "Gender", "Response Status"]  # download before any file is uploaded
+CITY_ALSO = {"bangalore": "bengaluru"}
 
 
 class DashboardError(ValueError):
@@ -65,6 +66,11 @@ def rows(gd=None):
 
 def get(dashboard_id: str, gd=None) -> Optional[Dict[str, Any]]:
     return dashboards(gd).find_one({"_id": ObjectId(dashboard_id)}) if ObjectId.is_valid(dashboard_id) else None
+
+
+def fields(dash: Dict[str, Any]) -> List[str]:
+    """Quota answers this survey uses. Occupation and frequency only when a column is set for them."""
+    return [k for k in QUOTA_FIELDS if k in dash["columns"]]
 
 
 def ensure_indexes(gd=None) -> None:
@@ -104,6 +110,9 @@ def clean_settings(body: Dict[str, Any], current: Optional[Dict[str, Any]] = Non
     sent, columns = body.get("columns") or {}, {}
     for key, default in DEFAULT_COLUMNS.items():
         columns[key] = str(sent.get(key) or (cur.get("columns") or {}).get(key) or default).strip()
+    for key in QUOTA_FIELDS:
+        if key not in DEFAULT_COLUMNS and (cur.get("columns") or {}).get(key):
+            columns[key] = str(sent.get(key) or cur["columns"][key]).strip()
     out["columns"] = columns
     out["completed"] = str(body.get("completed") or cur.get("completed") or DEFAULT_COMPLETED).strip()
     out["count_no_status"] = bool(body.get("countNoStatus", cur.get("count_no_status", False)))
@@ -182,7 +191,7 @@ def load_file(dash: Dict[str, Any], source: Iterable[Tuple[int, List[str]]], gd=
         if _id in seen:
             _id += f":{n}"
         matched += (existing.get(_id) or {}).get("src") == "live"
-        save(_id, n, values, {k: cell(k) for k in QUOTA_FIELDS})
+        save(_id, n, values, {k: cell(k) for k in fields(dash)})
     if not seen:
         raise DashboardError("This file has no responses, so nothing was changed")
     responses = len(seen)
@@ -263,12 +272,12 @@ def receive(key: str, raw: bytes, gd=None) -> Optional[Dict[str, Any]]:
     did = str(dash["_id"])
     rows(gd).update_one(
         {"_id": f"{did}:{response_id}"},
-        {"$set": {"q": {k: _text(sent.get(k)) for k in QUOTA_FIELDS}, "h": None, "received_at": now},
+        {"$set": {"q": {k: _text(sent.get(k)) for k in fields(dash)}, "h": None, "received_at": now},
          # a response already loaded from a file keeps its full data and its place
          "$setOnInsert": {"dashboard_id": did, "src": "live", "n": int(now.timestamp() * 1000), "v": [], "rid": response_id}},
         upsert=True)
     dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {
-        "last_live_at": now, "last_live_error": None, "live_missing": [k for k in QUOTA_FIELDS if k not in sent]}})
+        "last_live_at": now, "last_live_error": None, "live_missing": [k for k in fields(dash) if k not in sent]}})
     return {"received": True}
 
 
@@ -293,14 +302,61 @@ def last_update(dash: Dict[str, Any]) -> Optional[datetime]:
     return max((d for d in (dash.get("last_live_at"), dash.get("last_file_at")) if d), default=None)
 
 
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _planned_city(city: str, planned: List[str]) -> str:
+    """The planned city this answer means ("Bengaluru" is Bangalore), or the answer itself."""
+    low = city.lower()
+    return next((p for p in planned if low.startswith((p.lower(), CITY_ALSO.get(p.lower(), p.lower())))), city)
+
+
+def _sections(dash: Dict[str, Any], columns: List[Dict[str, Any]], answers: List[Dict[Any, int]]) -> List[Dict[str, Any]]:
+    """The planned quotas as table rows: each answer, then its group in bold with the plan.
+    `answers` holds, per column, {(section number, answer label): completes}."""
+    out = []
+    for i, section in enumerate(dash["quotas"]["sections"]):
+        lines = []
+        for g in section["groups"]:
+            labels = g.get("answers") or []
+            lines += [{"label": a, "counts": [c.get((i, a), 0) for c in answers]} for a in labels]
+            lines.append({"label": g["label"], "group": True, "plans": [g["plan"] * c["plannedCities"] or None for c in columns],
+                          "counts": [sum(c.get((i, a), 0) for a in labels or [g["label"]]) for c in answers]})
+        blank = [c.get((i, NO_ANSWER), 0) for c in answers]
+        if any(blank) or not section.get("gender"):
+            lines.append({"label": NO_ANSWER, "counts": blank})
+        out.append({"title": section["title"], "rows": lines})
+    return out
+
+
 def summary(dash: Dict[str, Any], gd=None) -> Dict[str, Any]:
+    """Completes by quota. `quotas` on the dashboard (optional) holds the plan per city:
+    {cities: [..], sections: [{title, field, gender?, groups: [{label, plan, answers?}]}]};
+    a group without answers is itself the answer."""
+    quotas = dash.get("quotas") or {"cities": [], "sections": []}
+    known = [{_plain(a): a for g in sec["groups"] for a in g.get("answers") or [g["label"]]} for sec in quotas["sections"]]
+    unmatched: Dict[str, int] = {}
+
     def line(label):
         return {"label": label, "total": 0, "gender": {}, "age": {}}
+
+    def quota_answers(q):
+        for i, sec in enumerate(quotas["sections"]):
+            if sec.get("gender") and sec["gender"].lower() != q["gender"].lower():
+                continue
+            text = q.get(sec["field"]) or ""
+            label = known[i].get(_plain(text), NO_ANSWER)
+            if text and label == NO_ANSWER:
+                add(unmatched, f"{sec['title']}: {text}")
+            yield i, label
 
     def add(counts, key):
         counts[key] = counts.get(key, 0) + 1
 
-    total, cities, not_counted, responses, live_only = line("Total"), {}, {}, 0, 0
+    total, not_counted, responses, live_only = line("Total"), {}, 0, 0
+    cities = {c.lower(): line(c) for c in quotas["cities"]}
+    answers: Dict[str, Dict[Any, int]] = {"": {}}  # by city, "" = total
     for r in rows(gd).find({"dashboard_id": str(dash["_id"]), "n": {"$gt": 1}}, {"q": 1, "src": 1}):
         q = r["q"]
         responses += 1
@@ -308,7 +364,10 @@ def summary(dash: Dict[str, Any], gd=None) -> Dict[str, Any]:
         if not is_completed(q["status"], dash):
             add(not_counted, q["status"] or "No status")
             continue
-        city = q["city"] or NO_ANSWER
+        city = _planned_city(q["city"], quotas["cities"]) or NO_ANSWER
+        for key in quota_answers(q):
+            add(answers[""], key)
+            add(answers.setdefault(city.lower(), {}), key)
         for row in (total, cities.setdefault(city.lower(), line(city))):
             row["total"] += 1
             add(row["gender"], q["gender"] or NO_ANSWER)
@@ -316,9 +375,22 @@ def summary(dash: Dict[str, Any], gd=None) -> Dict[str, Any]:
     genders = ["Male", "Female"] + sorted((g for g in total["gender"] if g not in ("Male", "Female")),
                                           key=lambda g: (g == NO_ANSWER, g))
     ages = [b["label"] for b in dash["age_bands"]] + ([NO_ANSWER] if NO_ANSWER in total["age"] else [])
-    return {"name": dash["name"], "responses": responses, "liveOnly": live_only, "genders": genders, "ages": ages,
+    order = [c.lower() for c in quotas["cities"]]
+    found = sorted(cities.values(), key=lambda c: (
+        order.index(c["label"].lower()) if c["label"].lower() in order else len(order),
+        c["label"] == NO_ANSWER, -c["total"], c["label"].lower()))
+    sections = []
+    if quotas["sections"]:
+        per_city = sum(g["plan"] for g in next(s for s in quotas["sections"] if not s.get("gender"))["groups"])
+        for c in found:
+            c["plannedCities"] = int(c["label"].lower() in order)
+        total["plannedCities"] = len(order)
+        sections = _sections(dash, [total] + found, [answers[""]] + [answers.get(c["label"].lower(), {}) for c in found])
+        for c in [total] + found:
+            c["plan"] = per_city * c.pop("plannedCities") or None
+    return {"name": dash["name"], "sections": sections, "unmatched": unmatched, "responses": responses, "liveOnly": live_only, "genders": genders, "ages": ages,
             "total": total, "notCounted": not_counted, "updatedAt": iso(last_update(dash)),
-            "cities": sorted(cities.values(), key=lambda c: (c["label"] == NO_ANSWER, -c["total"], c["label"].lower()))}
+            "cities": found}
 
 
 def csv_lines(dash: Dict[str, Any], completed_only: bool, gd=None) -> Iterator[str]:
@@ -326,16 +398,17 @@ def csv_lines(dash: Dict[str, Any], completed_only: bool, gd=None) -> Iterator[s
     Starts with a BOM so Excel reads it as UTF-8."""
     col, did = rows(gd), str(dash["_id"])
     stored = col.find_one({"_id": f"{did}:header"})
-    header = stored["v"] if stored else LIVE_HEADER
+    live_header = LIVE_HEADER + [k.capitalize() for k in fields(dash) if k not in DEFAULT_COLUMNS]
+    header = stored["v"] if stored else live_header
     position = None
     if stored:
         try:
             position = column_positions(header, dash["columns"])
         except DashboardError:  # the column settings were changed after the upload
-            header = header + LIVE_HEADER
+            header = header + live_header
     if position is None:
-        start = len(header) - len(LIVE_HEADER)
-        position = {k: start + i for i, k in enumerate(("response_id",) + QUOTA_FIELDS)}
+        start = len(header) - len(live_header)
+        position = {k: start + i for i, k in enumerate(["response_id"] + fields(dash))}
 
     def line(values):
         buf = io.StringIO()
@@ -377,4 +450,4 @@ def client_summary(slug: str, passcode: str, gd=None) -> Optional[Dict[str, Any]
     if not hmac.compare_digest(stored, _digest(passcode)):
         return None
     full = summary(dash, gd)
-    return {k: full[k] for k in ("name", "genders", "ages", "total", "cities", "updatedAt")}
+    return {k: full[k] for k in ("name", "genders", "ages", "total", "cities", "sections", "updatedAt")}

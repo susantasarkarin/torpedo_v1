@@ -207,6 +207,64 @@ def test_excel_upload(world):
     assert world.get(url + "/summary").json()["total"]["age"] == {"18-24": 2, "25-34": 1}
 
 
+# --- planned quotas ----------------------------------------------------------------
+
+PLAN = {"cities": ["Pune", "Bangalore"], "sections": [
+    {"title": "Frequency", "field": "frequency", "groups": [
+        {"label": "Once a week", "plan": 30},
+        {"label": "Monthly", "plan": 50, "answers": ["Once in 15 days", "Once a month"]}]},
+    {"title": "Male", "field": "occupation", "gender": "Male", "groups": [
+        {"label": "White Collar", "plan": 24, "answers": ["Officers/executives- junior", "Skilled workers"]}]}]}
+
+
+def plan(url):
+    S.dashboards().update_one({"_id": S.get(url.split("/")[-1])["_id"]}, {"$set": {
+        "quotas": PLAN, "columns": {**S.DEFAULT_COLUMNS, "occupation": "QN3a.", "frequency": "QS11."}}})
+
+
+def test_planned_quotas(world):
+    url = make(world)
+    plan(url)
+    key = key_for(world, url)
+    for i, (city, gender, job, often) in enumerate([
+            ("Bengaluru", "Male", "Officers / Executives - Junior", "Once a week"),
+            ("Pune", "Male", "Astronaut", "Once a month"),
+            ("Pune", "Female", "Skilled workers", ""),
+            ("Delhi", "Male", "Skilled workers", "Once in 15 days")]):
+        world.post(HOOK, json={**LIVE, "responseId": str(i), "city": city, "gender": gender, "occupation": job,
+                               "frequency": often}, headers=key)
+    s = world.get(url + "/summary").json()
+    assert [(c["label"], c["total"], c["plan"]) for c in [s["total"]] + s["cities"]] == [
+        ("Total", 4, 160), ("Pune", 2, 80), ("Bangalore", 1, 80), ("Delhi", 1, None)]
+    often, male = s["sections"]
+    assert often["rows"] == [
+        {"label": "Once a week", "group": True, "plans": [60, 30, 30, None], "counts": [1, 0, 1, 0]},
+        {"label": "Once in 15 days", "counts": [1, 0, 0, 1]},
+        {"label": "Once a month", "counts": [1, 1, 0, 0]},
+        {"label": "Monthly", "group": True, "plans": [100, 50, 50, None], "counts": [2, 1, 0, 1]},
+        {"label": S.NO_ANSWER, "counts": [1, 1, 0, 0]}]
+    assert male["rows"][2:] == [
+        {"label": "White Collar", "group": True, "plans": [48, 24, 24, None], "counts": [2, 0, 1, 1]},
+        {"label": S.NO_ANSWER, "counts": [1, 1, 0, 0]}]
+    assert s["unmatched"] == {"Male: Astronaut": 1}
+
+
+def test_planned_quotas_keep_their_columns_and_download(world):
+    url = make(world)
+    plan(url)
+    assert world.put(url, json={"name": "New", "columns": S.DEFAULT_COLUMNS}).json()["columns"]["frequency"] == "QS11."
+    key = key_for(world, url)
+    world.post(HOOK, json={**LIVE, "occupation": "Student", "frequency": "Once a week"}, headers=key)
+    assert read_csv(world.get(url + "/download")) == [
+        S.LIVE_HEADER + ["Occupation", "Frequency"], ["201", "Delhi", "40", "Male", "Completed", "Student", "Once a week"]]
+    world.post(HOOK, json=LIVE, headers=key)
+    assert world.get("/api/survey-dashboards").json()["dashboards"][0]["liveMissing"] == ["occupation", "frequency"]
+    header = HEADER + ["QN3a.  Your current occupation is", "QS11a. How frequently", "QS11. How often"]
+    assert upload(world, url, [r + ["Student", "x", "Once a week"] for r in DATA], header).status_code == 200
+    s = world.get(url + "/summary").json()
+    assert s["sections"][0]["rows"][0]["counts"][0] == 4
+
+
 # --- settings and access ------------------------------------------------------------
 
 def test_age_groups_can_change(world):
@@ -223,7 +281,7 @@ def test_client_sees_counts_only(world):
     access = world.post(url + "/client-access").json()
     view = "/api/quota-view/" + access["clientPath"].split("/")[-1]
     r = world.post(view, json={"passcode": access["passcode"]})
-    assert set(r.json()) == {"name", "genders", "ages", "total", "cities", "updatedAt"}
+    assert set(r.json()) == {"name", "genders", "ages", "total", "cities", "sections", "updatedAt"}
     assert r.json()["total"]["total"] == 4 and "1.1.1.1" not in r.text
     for body in ({"passcode": "wrong"}, {}, {"passcode": None}):
         assert world.post(view, json=body).status_code == 401
