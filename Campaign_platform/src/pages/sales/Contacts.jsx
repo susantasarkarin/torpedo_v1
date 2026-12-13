@@ -1,6 +1,6 @@
 /**
  * Contacts Page - Sales Pipeline
- * Redesigned to match AI Database styling
+ * Same styling as Sales > Leads
  */
 "use client"
 import { useEffect, useMemo, useState } from "react"
@@ -456,7 +456,7 @@ function Contacts() {
         leads={paginatedContacts}
         columns={contactColumns}
         storageKey="sales_contacts_col_widths"
-        onRowClick={contact => navigate(`/admin/campaign/ai-leads/${contact._id}`)}
+        onRowClick={contact => navigate(`/admin/sales/leads/${contact._id}`)}
         onStatusUpdated={(id, status) => setContacts(prev => prev.map(c => c._id === id ? { ...c, lead_status: status } : c))}
         selection={{
           isSelected: id => selectedIds.includes(id),

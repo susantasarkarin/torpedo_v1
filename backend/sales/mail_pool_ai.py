@@ -329,65 +329,39 @@ def _has_emailed_us(email: str) -> bool:
         return False
 
 
-def _run_icp_and_route(lead_id: str, email: str, is_inbound: bool,
-                       source_email_id: Any) -> Optional[str]:
-    """
-    Hand a freshly-ingested mail lead to the ICP pipeline:
-      1. bucket_classifier (cheap first pass, smart escalation) -> bucket
-      2. route:
-         - inbound correspondent -> WARM queue, never cold outreach
-         - otherwise -> standard cold-outreach qualification gates
-    Returns the route ("warm" | "cold" | "not_qualified" | None). Never raises.
-    """
+def _route_mail_lead(lead_id: str, email: str, is_inbound: bool,
+                     source_email_id: Any) -> Optional[str]:
+    """A person who writes to us is never cold-mailed: they go to the warm queue
+    for a human ("warm"). Anyone else waits for an ICP like every other record
+    (leads/icp_check.py). Never raises."""
+    if not is_inbound:
+        return None
     try:
-        from leads.bucket_classifier import classify_lead, persist, leads_raw
-        from leads.outreach_qualification import qualify
         from bson import ObjectId
-
+        leads_raw = _get_db("email_automation")["leads_raw"]
         try:
             oid = ObjectId(lead_id)
         except Exception:
             oid = lead_id
-        lead = leads_raw.find_one({"_id": oid})
-        if not lead:
-            return None
-
-        # ICP bucket classification (SFW / Cogentix / BIM / REJECT / REVIEW).
-        result = classify_lead(lead)
-        persist(lead, result)
-        lead = leads_raw.find_one({"_id": oid}) or lead
-
         now = datetime.utcnow()
-        if is_inbound:
-            # Never cold-outreach an existing correspondent. Block cold
-            # enrollment and route to the warm queue for a human.
-            leads_raw.update_one({"_id": oid}, {"$set": {
+        if not leads_raw.update_one({"_id": oid}, {"$set": {
                 "cold_outreach_blocked": True,
                 "cold_block_reason": "inbound_correspondent",
                 "outreach_route": "warm",
-                "warm_flagged_at": now,
-            }})
-            _get_db("email_automation")[WARM_QUEUE_COLLECTION].update_one(
-                {"email": email},
-                {"$set": {"email": email, "lead_id": str(oid),
-                          "outreach_bucket": result.get("bucket"),
-                          "reason": "inbound_correspondent",
-                          "source_email_id": str(source_email_id),
-                          "status": "pending_human_followup",
-                          "flagged_at": now}},
-                upsert=True)
-            logger.info("[mail-ai] lead %s -> WARM queue (inbound correspondent)", oid)
-            return "warm"
-
-        # Outbound-eligible: apply the standard cold-outreach gates.
-        q = qualify(lead)
-        leads_raw.update_one({"_id": oid}, {"$set": {
-            "outreach_route": "cold" if q.qualified else "not_qualified",
-            "outreach_qualification_reason": q.reason,
-        }})
-        return "cold" if q.qualified else "not_qualified"
+                "warm_flagged_at": now}}).matched_count:
+            return None
+        _get_db("email_automation")[WARM_QUEUE_COLLECTION].update_one(
+            {"email": email},
+            {"$set": {"email": email, "lead_id": str(oid),
+                      "reason": "inbound_correspondent",
+                      "source_email_id": str(source_email_id),
+                      "status": "pending_human_followup",
+                      "flagged_at": now}},
+            upsert=True)
+        logger.info("[mail-ai] lead %s -> WARM queue (inbound correspondent)", oid)
+        return "warm"
     except Exception as e:
-        logger.warning("[mail-ai] ICP routing failed for lead %s: %s", lead_id, e)
+        logger.warning("[mail-ai] routing failed for lead %s: %s", lead_id, e)
         return None
 
 
@@ -436,7 +410,7 @@ def _ingest_contacts(analysis: Dict[str, Any], email_doc: Dict[str, Any]) -> int
       - "vendor"                       -> vendor_leads (Vendor > Leads)
       - everything else (rfq/client_inquiry/reply/promotional/transactional/
         other) -> canonical ingestion -> leads_raw/leads_enriched
-        (Sales > Leads), then ICP bucket classification + outreach routing.
+        (Sales > Leads); people who write to us go to the warm queue.
     The email's own sender is always an inbound correspondent (warm, never
     cold) on the sales path; other extracted contacts are checked against
     the pool.
@@ -478,8 +452,7 @@ def _ingest_contacts(analysis: Dict[str, Any], email_doc: Dict[str, Any]) -> int
                 lead_id = r.get("lead_id")
                 if lead_id:
                     is_inbound = (contact_email == sender_email) or _has_emailed_us(contact_email)
-                    _run_icp_and_route(lead_id, contact_email, is_inbound,
-                                       email_doc.get("_id"))
+                    _route_mail_lead(lead_id, contact_email, is_inbound, email_doc.get("_id"))
             except Exception as ce:
                 logger.debug(f"[mail-ai] contact ingest/route skipped: {ce}")
     except Exception as e:

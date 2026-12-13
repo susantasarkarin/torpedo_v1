@@ -8,19 +8,16 @@
 
 export const MODULES = [
   // Campaign is its own module (was the first group of Sales until
-  // 2026-12-01): a record starts in the AI Database, becomes a Sales Lead
-  // once there is two-way mail, and a Contact from the discovery call on.
+  // 2026-12-01). It holds only Cold Outreach since 2026-12-13.
   {
     key: "campaign",
     label: "Campaign",
     icon: "🎯",
-    root: "/admin/campaign",
+    root: "/admin/campaign/outreach",
     groups: [
       {
         label: "Campaign",
         items: [
-          { label: "Records & Buckets", icon: "🗂️", to: "/admin/campaign", exact: true },
-          { label: "AI Database", icon: "🤖", to: "/admin/campaign/ai-leads" },
           { label: "Cold Outreach", icon: "📨", to: "/admin/campaign/outreach" },
         ],
       },

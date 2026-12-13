@@ -27,7 +27,6 @@ celery_app = Celery(
         'backend.tasks.sales_tasks',
         'backend.tasks.traffic_tasks',
         'backend.tasks.outreach_tasks',
-        'backend.tasks.lead_agent_tasks',
         'backend.tasks.enrichment_tasks',
         'backend.tasks.linkedin_tasks',
         'backend.tasks.cint_survey_scoring',
@@ -35,7 +34,6 @@ celery_app = Celery(
         'backend.tasks.crm_spine_tasks',
         'backend.tasks.yield_tasks',
         'backend.tasks.mail_pool_ai_tasks',
-        'backend.tasks.lead_bucket_tasks',
         'backend.tasks.intelligence_agent_tasks',
         'backend.app.tasks.outreach_tasks',
         'backend.campaigns.send_queue',
@@ -175,20 +173,6 @@ celery_app.conf.update(
         # single switch is on -- see sales/mail_ai_switch.py. Paused 2026-09-19:
         # the legacy scan timed out on ~all real calls and, worse, fabricated RFQs.
         **mail_ai_beat_entries(),
-        'lead-bucket-classification': {
-            # Every 30 min: AI profile-classify newly-generated leads into
-            # SFW/COGENTIX_RESEARCH/BIM/REJECT (leads/bucket_classifier.py).
-            # Previously had NO scheduled job at all — leads only got
-            # classified when someone ran the script by hand, so new leads
-            # from the cold-outreach pipeline never picked up an
-            # outreach_bucket. Query is newest-first (see bucket_classifier.
-            # run()), so new leads clear within one run; the pre-existing
-            # backlog drains in the remaining per-run capacity.
-            'task': 'backend.tasks.lead_bucket_tasks.classify_lead_bucket_batch',
-            'schedule': 1800.0,
-            'kwargs': {'limit': 50},
-            'options': {'queue': 'ai_processing'},
-        },
         'yield-abandoned-session-sweep': {
             # Hourly: count never-returned Cint redirects as abandoned
             # entrants so conversion reflects wasted clicks and the

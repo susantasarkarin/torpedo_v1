@@ -37,20 +37,20 @@ def _get_pooled_client():
     return get_client()
 
 
-# AI classifier for conversation summaries (lazy import to avoid circular imports)
-_ai_classifier_module = None
+# mail summaries for conversation summaries (lazy import to avoid circular imports)
+_summaries_module = None
 
-def get_ai_classifier():
-    """Lazy import of AI classifier to avoid circular imports"""
-    global _ai_classifier_module
-    if _ai_classifier_module is None:
+def get_mail_summaries():
+    """Lazy import of mail summaries to avoid circular imports"""
+    global _summaries_module
+    if _summaries_module is None:
         try:
-            from . import ai_classifier as ai_module
-            _ai_classifier_module = ai_module
+            from . import mail_summaries as ai_module
+            _summaries_module = ai_module
         except ImportError as e:
-            logger.warning(f"Could not import AI classifier: {e}")
-            _ai_classifier_module = False  # Mark as unavailable
-    return _ai_classifier_module if _ai_classifier_module else None
+            logger.warning(f"Could not import mail summaries: {e}")
+            _summaries_module = False  # Mark as unavailable
+    return _summaries_module if _summaries_module else None
 
 load_dotenv()
 
@@ -1439,12 +1439,12 @@ def process_email_for_lead(email_data: Dict[str, Any], inbox: str) -> Dict[str, 
         
         # Trigger AI conversation summary update (async)
         try:
-            ai_classifier = get_ai_classifier()
-            if ai_classifier and hasattr(ai_classifier, 'update_lead_conversation_summary'):
+            summaries = get_mail_summaries()
+            if summaries and hasattr(summaries, 'update_lead_conversation_summary'):
                 # Only update summary for leads with multiple emails (for efficiency)
                 lead = email_leads_collection.find_one({"email": contact_email})
                 if lead and len(lead.get("email_threads", [])) > 0:
-                    ai_classifier.update_lead_conversation_summary(contact_email)
+                    summaries.update_lead_conversation_summary(contact_email)
         except Exception as ai_error:
             logger.warning(f"AI summary update skipped for {contact_email}: {ai_error}")
         

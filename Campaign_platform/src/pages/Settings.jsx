@@ -3,7 +3,6 @@
 import { useState, useEffect } from "react"
 import { API_BASE_URL, buildApiUrl } from "../config"
 import { confirmAction } from "../utils/notify"
-import { formatDate } from "../utils/format"
 import { authFetch } from "../utils/api"
 // Temporarily disabled for debugging
 import "./Settings.css"
@@ -99,15 +98,6 @@ function Settings() {
 
   // Cost Analytics state
 
-  // AI Prompts state
-  const [aiPrompts, setAiPrompts] = useState([])
-  const [aiPromptsLoading, setAiPromptsLoading] = useState(false)
-  const [editingPrompt, setEditingPrompt] = useState(null)
-  const [testPromptResult, setTestPromptResult] = useState(null)
-  const [testingPrompt, setTestingPrompt] = useState(false)
-  const [savingPrompt, setSavingPrompt] = useState(false)
-
-  // AI Database state
 
   // AI Config (Business Unit) state
   const [buUnits, setBuUnits] = useState([])
@@ -208,108 +198,6 @@ function Settings() {
     setRateLimits(prev => ({ ...prev, [key]: value }))
   }
 
-
-
-  // ============== AI PROMPTS FUNCTIONS ==============
-
-  const loadAiPrompts = async () => {
-    setAiPromptsLoading(true)
-    try {
-      const token = getAuthToken()
-      const res = await authFetch(buildApiUrl(`/settings/ai-prompts`), {
-        headers: { Authorization: token }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setAiPrompts(data.prompts || [])
-      } else {
-        console.error("Failed to load AI prompts:", res.status)
-      }
-    } catch (error) {
-      console.error("Error loading AI prompts:", error)
-    } finally {
-      setAiPromptsLoading(false)
-    }
-  }
-
-  const openPromptEditor = (prompt) => {
-    setEditingPrompt({ ...prompt })
-    setTestPromptResult(null)
-  }
-
-  const closePromptEditor = () => {
-    setEditingPrompt(null)
-    setTestPromptResult(null)
-  }
-
-  const handlePromptChange = (field, value) => {
-    setEditingPrompt(prev => ({ ...prev, [field]: value }))
-  }
-
-  const savePrompt = async () => {
-    if (!editingPrompt) return
-    setSavingPrompt(true)
-    try {
-      const token = getAuthToken()
-      const res = await authFetch(buildApiUrl(`/settings/ai-prompts/${editingPrompt.prompt_key}`), {
-        method: "PUT",
-        headers: {
-          Authorization: token,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          system_prompt: editingPrompt.system_prompt,
-          user_prompt_template: editingPrompt.user_prompt_template,
-          name: editingPrompt.name,
-          description: editingPrompt.description
-        })
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setMessage({ type: "success", text: `Prompt saved as version ${data.version}` })
-        loadAiPrompts()
-        closePromptEditor()
-      } else {
-        const error = await res.json()
-        setMessage({ type: "error", text: getErrorMessage(error, "Failed to save prompt") })
-      }
-    } catch (error) {
-      setMessage({ type: "error", text: error.message })
-    } finally {
-      setSavingPrompt(false)
-    }
-  }
-
-  const testPrompt = async () => {
-    if (!editingPrompt) return
-    setTestingPrompt(true)
-    setTestPromptResult(null)
-    try {
-      const token = getAuthToken()
-      const res = await authFetch(buildApiUrl(`/settings/ai-prompts/${editingPrompt.prompt_key}/test`), {
-        method: "POST",
-        headers: {
-          Authorization: token,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          system_prompt: editingPrompt.system_prompt,
-          user_prompt_template: editingPrompt.user_prompt_template
-        })
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setTestPromptResult(data)
-      } else {
-        const error = await res.json()
-        setTestPromptResult({ success: false, error: getErrorMessage(error) })
-      }
-    } catch (error) {
-      setTestPromptResult({ success: false, error: error.message })
-    } finally {
-      setTestingPrompt(false)
-    }
-  }
 
 
   // ============== AI DATABASE FUNCTIONS ==============
@@ -1303,90 +1191,6 @@ function Settings() {
                 </div>
               </div>
             </div>
-          </div>
-        )}
-
-        {activeTab === "ai-prompts" && (
-          <div className="settings-section">
-            <h2>🤖 AI Prompt Management</h2>
-            <p className="section-description">
-              Customize system prompts for various AI agents
-            </p>
-
-            <div className="settings-grid">
-              {aiPromptsLoading ? (
-                <p>Loading prompts…</p>
-              ) : aiPrompts.length === 0 ? (
-                <p>No prompts found. Create one using the backend API or initialize defaults.</p>
-              ) : (
-                aiPrompts.map(prompt => (
-                  <div key={prompt.id} className="settings-group">
-                    <div className="group-header" style={{ marginBottom: '1rem' }}>
-                      <h3>{prompt.name}</h3>
-                      <button
-                        className="save-button-small"
-                        onClick={() => openPromptEditor(prompt)}
-                      >
-                        Edit Prompt
-                      </button>
-                    </div>
-                    <p style={{ marginBottom: '0.5rem' }}><strong>Agent:</strong> {prompt.agent_type}</p>
-                    <p style={{ color: '#5c5c5c', fontSize: '0.9rem' }}>{prompt.description}</p>
-                    <div style={{ marginTop: '0.5rem', fontSize: '0.875rem', color: '#6f6f6f' }}>
-                      Version: {prompt.version} • Updated: {formatDate(prompt.updated_at)}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {editingPrompt && (
-              <div className="settings-modal-overlay">
-                <div className="settings-modal">
-                  <h3>Edit Prompt: {editingPrompt.name}</h3>
-
-                  <div className="setting-row">
-                    <label>Description</label>
-                    <input
-                      type="text"
-                      value={editingPrompt.description}
-                      onChange={e => handlePromptChange('description', e.target.value)}
-                    />
-                  </div>
-
-                  <div className="setting-row">
-                    <label>System Prompt / Content</label>
-                    <textarea
-                      rows={15}
-                      value={editingPrompt.content}
-                      onChange={e => handlePromptChange('content', e.target.value)}
-                      style={{ fontFamily: 'monospace', fontSize: '0.9rem', width: '100%' }}
-                    />
-                  </div>
-
-                  <div className="settings-actions" style={{ justifyContent: 'space-between' }}>
-                    <button className="refresh-button" onClick={closePromptEditor}>Cancel</button>
-                    <div style={{ display: 'flex', gap: '1rem' }}>
-                      <button className="save-button" onClick={testPrompt} style={{ backgroundColor: '#8b5cf6' }}>
-                        {testingPrompt ? "Testing..." : "🧪 Test Prompt"}
-                      </button>
-                      <button className="save-button" onClick={savePrompt} disabled={savingPrompt}>
-                        {savingPrompt ? "Saving…" : "💾 Save Changes"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {testPromptResult && (
-                    <div style={{ marginTop: '1rem', padding: '1rem', background: '#faf9f7', borderRadius: '4px', maxHeight: '200px', overflow: 'auto' }}>
-                      <strong>Test Result:</strong>
-                      <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(testPromptResult, null, 2)}</pre>
-                    </div>
-                  )}
-
-                </div>
-              </div>
-            )}
-
           </div>
         )}
       </div>

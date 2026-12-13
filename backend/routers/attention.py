@@ -67,13 +67,6 @@ def _leads(c, now) -> List[Dict[str, Any]]:
                              "/admin/crm/tasks", "high", f"Review and send in Gmail — {detail}"))
     except Exception as e:
         logger.debug("attention: reengagement summary skipped: %s", e)
-    q = {"email_build.status": {"$in": ["ai_doubt", "domain_doubt"]}}
-    n = le.count_documents(q)
-    if n:
-        ex = [f"{d.get('name')} ({d.get('company_name') or ''}): {(d.get('email_build') or {}).get('candidate')}"
-              for d in le.find(q, {"name": 1, "company_name": 1, "email_build.candidate": 1}).limit(3)]
-        out.append(_item("lead_email_doubt", "Lead emails the AI doubted", n, "/admin/sales/leads", "normal",
-                         "Built from the company's pattern, but the check was not sure -- confirm or fix", ex))
     q = {"nurture.status": "paused_new_reply"}
     n = le.count_documents(q)
     if n:
@@ -183,17 +176,6 @@ def _automation(c, now) -> List[Dict[str, Any]]:
                     f"{verdicts.get('inhouse:' + v, 0)} {v}" for v in ("valid", "likely", "risky", "unknown", "invalid"))
             out.append(_item("outreach_no_sendable", "Active campaigns have no verified leads to send to", 1,
                              "/admin/campaign/outreach", "high", detail))
-    st = c["email_automation"]["scheduler_state"].find_one({"_id": "google_cse_state"}) or {}
-    if st.get("paused_until") and st["paused_until"] > now:
-        out.append(_item("leadgen_paused", "Lead search is paused", 1, "/admin/campaign/ai-leads", "normal",
-                         f"Until {st['paused_until']:%Y-%m-%d %H:%M} UTC — {(st.get('paused_reason') or '')[:120]}"))
-    try:
-        stash = c["email_automation"]["extraction_backlog"].count_documents({"status": "pending"})
-    except Exception:
-        stash = 0
-    if stash:
-        out.append(_item("leadgen_stash", "Search results waiting for the model", stash,
-                         "/admin/campaign/ai-leads", "low", "Retried automatically"))
     n = c["torpedo_gmail"]["email_metadata"].count_documents({"ai_tier1_status": "pending_ai"})
     if n:
         out.append(_item("mailpool_backlog", "Mail waiting for the model to sort", n, "/admin/mail-pool", "low",

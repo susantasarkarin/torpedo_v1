@@ -1433,7 +1433,7 @@ try:
         get_import_progress,
         imap_accounts_collection
     )
-    from leads.ai_classifier import update_lead_conversation_summary
+    from leads.mail_summaries import update_lead_conversation_summary
     IDLE_AVAILABLE = True
 except ImportError as e:
     logger.warning(f"IDLE service import error: {e}")
@@ -2557,7 +2557,7 @@ async def get_mail_pool_email_detail(
         ai_summary = email_doc.get("ai_summary", "")
         if not ai_summary and cleaned_body and len(cleaned_body.strip()) > 50:
             try:
-                from leads.ai_classifier import generate_single_email_summary
+                from leads.mail_summaries import generate_single_email_summary
                 subject = email_doc.get("subject", "")
                 ai_summary = generate_single_email_summary(
                     subject=subject,

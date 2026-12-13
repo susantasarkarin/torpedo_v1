@@ -1,5 +1,5 @@
 """
-Skrapp for bounced people and for the contacts already sitting in Skrapp lists
+Skrapp for bounced people
 (owner, 2026-10-22: "use skrapp.io to find company details, mail id's which
 has bounced, lead enrichment. if you get new mail ids or fresh ids then you
 need to consider it as a fresh outreach").
@@ -9,16 +9,12 @@ refind_bounced  a person whose address bounced is looked up again by name +
                 the lead and starts a NEW outreach row from step 1 -- the old
                 row stays bounced. 1 email credit per address found; nothing is
                 asked while the account has no credits (checked first, free).
-import_lists    every lead in every Skrapp list on the account (free) whose
-                address Skrapp marked "valid" and that we have never had becomes
-                a lead through the normal ingestion -- company check, basket,
-                enrollment -- and its row is sendable: fresh outreach.
-
-Company details come from Skrapp's free company card in leads/company_fit.py.
 """
 import logging
+import re
+import unicodedata
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -37,15 +33,32 @@ def _client():
     return get_client()
 
 
+def _ascii(s: str) -> str:
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
+
+
+def lead_names(lead: Dict[str, Any]) -> Tuple[str, str]:
+    """('jyoti', 'halder') from the lead. Initials and bracketed nicknames are
+    dropped: 'A L Jagannath (Jaggi)' -> ('jagannath', '')."""
+    from app.services.email_structure import split_name
+    name = re.sub(r"\b(dr|mr|mrs|ms|miss|prof|er|ca|phd|mba|cfa|pmp|jr|sr|ii|iii)\b\.?", " ",
+                  _ascii(lead.get("name") or ""), flags=re.I)
+    first, last = split_name(name)
+    if not first:
+        f = re.sub(r"[^a-z]", "", _ascii(lead.get("first_name") or "").lower())
+        l = re.sub(r"[^a-z]", "", _ascii(lead.get("last_name") or "").lower())
+        first, last = (f, l) if len(f) > 1 else ("", "")
+    return first, last
+
+
 def _names(row: Dict[str, Any], lead: Dict[str, Any]):
-    from leads.email_builder import lead_names
     first, last = lead_names({**row, **{k: v for k, v in lead.items() if v}})
     return first, last
 
 
 def _campaign_for(tdb, lead: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The campaign of the record's ICP (leads/campaign_buckets.py); none without one."""
-    from leads.campaign_buckets import LABEL, parse_icp
+    """The campaign of the record's ICP (leads/icp_check.py); none without one."""
+    from leads.icp_check import LABEL, parse_icp
     biz = parse_icp(lead.get("business"))
     return tdb["outreach_campaigns_v2"].find_one({"business": biz, "is_active": True}) if biz in LABEL else None
 
@@ -126,43 +139,3 @@ def refind_bounced(client=None, limit: int = 20, now: Optional[datetime] = None)
     return stats
 
 
-def import_lists(client=None, now: Optional[datetime] = None) -> Dict[str, Any]:
-    from leads import skrapp_client
-    from leads.canonical_ingestion import ingest_lead
-    from leads.icp_check import known_dead
-    client = client or _client()
-    now = now or datetime.utcnow()
-    t, ea = client["torpedo"], client["email_automation"]
-    dead = known_dead(client)
-    have = {e.lower() for e in ea["leads_enriched"].distinct("email") if e}
-    have |= {e.lower() for e in t["outreach_leads_v2"].distinct("email") if e}
-    stats: Dict[str, int] = {}
-    for lead in skrapp_client.list_leads(client):
-        email = (lead.get("email") or "").strip().lower()
-        if not email or (lead.get("email_status") or "").lower() != "valid":
-            stats["not_valid"] = stats.get("not_valid", 0) + 1
-            continue
-        if email in have or email in dead:
-            stats["already_known"] = stats.get("already_known", 0) + 1
-            continue
-        li = lead.get("linkedin_url") or ""
-        payload = {"email": email, "first_name": lead.get("first_n") or "", "last_name": lead.get("last_n") or "",
-                   "name": lead.get("name") or "", "company": lead.get("company") or "",
-                   "company_domain": lead.get("domain") or "", "title": lead.get("title") or "",
-                   "linkedin_url": ("https://www.linkedin.com/" + li.lstrip("/")) if li and "linkedin.com" not in li else li,
-                   "location": lead.get("location") or ""}
-        res = ingest_lead(payload, "csv", f"skrapp_list:{lead.get('list_name') or lead.get('list_id')}")
-        if not res.get("success") or res.get("action") == "skipped":
-            stats["ingest_skipped"] = stats.get("ingest_skipped", 0) + 1
-            continue
-        have.add(email)
-        ea["leads_enriched"].update_one({"email": email}, {"$set": {
-            "email_source": "skrapp_list", "email_status": "Valid", "email_pattern_confidence": 0.9,
-            "company_industry": lead.get("company_industry") or None, "updated_at": now}})
-        # rows the normal enrollment created for it are fresh outreach: sendable
-        t["outreach_leads_v2"].update_many({"email": email, "workflow_status": "not_started"}, {"$set": {
-            "sendable": True, "verification_status": "skrapp_list:valid", "verified_at": now,
-            "email_source": "skrapp_list"}})
-        stats["imported"] = stats.get("imported", 0) + 1
-    logger.info("[SkrappLists] %s", stats)
-    return stats

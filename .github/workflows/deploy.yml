@@ -78,7 +78,7 @@ jobs:
             pip install -r /var/www/campaign_platform/backend/requirements-outreach.txt
 
             restart() {
-              sudo systemctl restart torpedo-backend torpedo-sales-worker                 torpedo-linkedin-worker torpedo-linkedin-beat                 torpedo-panel-worker torpedo-lead-gen-mcp
+              sudo systemctl restart torpedo-backend torpedo-sales-worker                 torpedo-linkedin-worker torpedo-linkedin-beat                 torpedo-panel-worker
             }
             restart
 

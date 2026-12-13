@@ -42,6 +42,23 @@ except Exception as e:
     logger.warning(f"Could not create linkedin_url index: {e}")
 
 
+def merged_into(leads, email: Any = None, linkedin_url: Any = None, raw_lead_id: Any = None):
+    """The kept record's _id when this is a copy that was merged away, else None.
+    Every path that copies leads_raw into leads_enriched asks this first, so a
+    merged copy neither comes back nor overwrites the record that was kept."""
+    if raw_lead_id and (d := leads.find_one({"merged_raw_ids": str(raw_lead_id)}, {"_id": 1})):
+        return d["_id"]
+    email, url = str(email or "").strip().lower(), str(linkedin_url or "").strip()
+    if email:
+        if d := leads.find_one({"merged_emails": email}, {"_id": 1}):
+            return d["_id"]
+        if leads.find_one({"email": email}, {"_id": 1}):
+            return None
+    if url and (d := leads.find_one({"merged_linkedin": url}, {"_id": 1})):
+        return d["_id"]
+    return None
+
+
 def log_ingestion_event(email: str, source: str, action: str, lead_id: str = None, error: str = None):
     """Log ingestion events for monitoring and debugging."""
     try:
@@ -346,8 +363,7 @@ def _build_enriched_doc(lead_data: Dict[str, Any], raw_lead_id: str) -> Dict[str
         try:
             from leads.company_fit import lookup as _company_lookup
             _ct = _company_lookup(enriched_doc.get('company_name') or '',
-                                  enriched_doc.get('company_domain') or '',
-                                  mailable=bool(lead_data.get('email')))
+                                  enriched_doc.get('company_domain') or '')
             if _ct and _ct.get('type'):
                 basket_input['company_icp_type'] = _ct['type']
                 enriched_doc['company_icp_type'] = _ct['type']
@@ -376,6 +392,10 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             logger.warning("sync_to_enriched: lead has neither email nor linkedin_url - skipping")
             return None
 
+        _kept = merged_into(leads_enriched, _email, _linkedin, raw_lead_id)
+        if _kept:
+            return str(_kept)
+
         enriched_doc = _build_enriched_doc(lead_data, raw_lead_id)
         # Owner-reviewed company role (see _apply_company_role); only when set,
         # so an update never wipes a label or block already on the record.
@@ -396,14 +416,6 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
             dedup_filter = {'_id': existing_by_linkedin['_id']}
         elif _email:
             dedup_filter = {'email': _email}
-            # another address of a person whose duplicate records were merged
-            # (leads/campaign_duplicates.py): update that person, keep their address
-            if not leads_enriched.find_one(dedup_filter, {'_id': 1}):
-                _merged = leads_enriched.find_one({'merged_emails': _email}, {'_id': 1})
-                if _merged:
-                    dedup_filter = {'_id': _merged['_id']}
-                    for _k in ('email', 'email_status', 'email_source', 'email_pattern_confidence'):
-                        enriched_doc.pop(_k, None)
         else:
             dedup_filter = {'linkedin_url': _linkedin}
 
@@ -426,7 +438,6 @@ def sync_to_enriched(lead_data: Dict[str, Any], raw_lead_id: str) -> Optional[st
     except Exception as e:
         logger.error(f"Failed to sync to leads_enriched: {e}")
         return None
-
 
 
 def compute_icp_basket(lead: Dict[str, Any]) -> Dict[str, Any]:
@@ -669,134 +680,10 @@ def compute_icp_basket(lead: Dict[str, Any]) -> Dict[str, Any]:
 # AI CLASSIFICATION (Wrapper)
 # =============================================================================
 
-def classify_lead_ai(lead: Dict[str, Any]) -> Tuple[str, float, Optional[Dict[str, Any]]]:
-    """
-    Call AI classification for a lead.
-    Returns (classification, confidence, full_result_dict).
-    
-    The full_result_dict contains all enrichment fields:
-    - seniority_level, department, persona, buying_role, gender
-    - company_size, region, inferred_location
-    - company_name, company_domain, company_website, etc.
-    """
-    try:
-        from .ai_classifier import classify_lead as ai_classify, LeadRaw
-        
-        # Build LeadRaw object for classifier
-        lead_obj = LeadRaw(
-            name=lead.get('name') or '',
-            title=lead.get('title') or '',
-            linkedin_url=lead.get('linkedin_url') or '',
-            snippet=lead.get('source_detail') or '',
-            source=lead.get('source') or 'unknown',
-            location=lead.get('location'),
-            email=lead.get('email'),
-            company_name=lead.get('company'),
-        )
-        
-        result, log = ai_classify(lead_obj, source='ingestion')
-        
-        if result:
-            # Map classifier output to simple classification
-            # The classifier returns persona/department - we simplify to client/vendor/irrelevant
-            persona = getattr(result, 'persona', None)
-            if persona and persona.value in ('Decision Maker', 'Champion', 'Influencer'):
-                classification = 'client'
-            elif persona and persona.value == 'Blocker':
-                classification = 'vendor'
-            else:
-                classification = 'unknown'
-            
-            # Extract all enrichment fields from the AI result
-            full_result = {
-                'first_name': result.first_name,
-                'last_name': result.last_name,
-                'predicted_email': result.predicted_email,
-                'seniority_level': result.seniority_level.value if result.seniority_level else None,
-                'department': result.department.value if result.department else None,
-                'persona': result.persona.value if result.persona else None,
-                'buying_role': result.buying_role.value if result.buying_role else None,
-                'gender': result.gender.value if result.gender else None,
-                'company_size': result.company_size.value if result.company_size else None,
-                'region': result.region.value if result.region else None,
-                'inferred_location': result.inferred_location,
-                'company_name': result.company_name,
-                'company_domain': result.company_domain,
-                'company_website': result.company_website,
-                'company_employee_count': result.company_employee_count,
-                'company_employee_count_range': result.company_employee_count_range,
-                'company_founded': result.company_founded,
-                'company_industry': result.company_industry,
-                'company_type': result.company_type,
-                'company_headquarters': result.company_headquarters,
-                'company_revenue_range': result.company_revenue_range,
-                'company_linkedin_url': result.company_linkedin_url,
-                'confidence_score': result.confidence_score,
-            }
-            
-            return classification, result.confidence_score, full_result
-        
-        return 'unknown', 0.0, None
-        
-    except Exception as e:
-        logger.error(f"AI classification failed: {e}")
-        return 'unknown', 0.0, None
-
 
 # =============================================================================
 # MAIN INGESTION FUNCTION
 # =============================================================================
-
-def _strip_guessed_email_if_unverified(normalized: Dict[str, Any]) -> None:
-    """
-    For websearch leads: strip the email if the domain has no CSV-verified
-    email pattern.  This prevents Google-Search-guessed emails from entering
-    the system.  The email field is set to None and email_status to
-    'pending_pattern' so pattern discovery (CSV / Skrapp) can fill it later.
-    """
-    email = normalized.get('email')
-    if not email:
-        return
-
-    # An unparseable or template value is strictly worse than an unverified
-    # guess, but this used to `return` on it — "no domain" was read as "nothing
-    # to check" rather than "this is not an email", so the guard that exists to
-    # strip guesses waved through the most broken values of all. That is how
-    # 192 leads ended up with a literal `firstname.lastname` or a bare local
-    # part like `hunter.evans` in the email field.
-    from .system_addresses import is_malformed_address, is_placeholder_address
-
-    if is_malformed_address(email) or is_placeholder_address(email):
-        logger.info(f"Stripping non-address email {email!r} (unusable value)")
-        normalized['email'] = None
-        normalized['email_status'] = 'pending_pattern'
-        normalized['guessed_email'] = email
-        return
-
-    domain = email.split('@')[1]
-
-    try:
-        from .email_pattern_system import get_pattern_system
-        ps = get_pattern_system()
-        existing = ps.patterns_collection.find_one(
-            {"domain": domain},
-            {"confidence": 1, "high_bounce_risk": 1},
-        )
-        if existing:
-            # Strip if domain has known bounce problems regardless of confidence
-            if existing.get("high_bounce_risk"):
-                pass  # Fall through to strip
-            elif existing.get("confidence", 0) >= 0.65:
-                return  # Good pattern — keep the email
-    except Exception:
-        pass  # If pattern system unavailable, strip to be safe
-
-    # No verified pattern — strip the guessed email
-    logger.info(f"Stripping guessed email {email} (no verified pattern for {domain})")
-    normalized['email'] = None
-    normalized['email_status'] = 'pending_pattern'
-    # Preserve the guessed email for reference
-    normalized['guessed_email'] = email
 
 
 def _store_csv_email_pattern(normalized: Dict[str, Any]) -> None:
@@ -821,52 +708,6 @@ def _store_csv_email_pattern(normalized: Dict[str, Any]) -> None:
             logger.debug(f"CSV email pattern stored for {domain}: {pattern.get('pattern')}")
     except Exception as e:
         logger.debug(f"CSV pattern analysis skipped for {domain}: {e}")
-
-
-def _discover_and_apply_email_pattern(normalized: Dict[str, Any]) -> None:
-    """
-    For leads without an email: run the full tiered EmailPatternSystem
-    (DB pattern -> CSV-derived pattern -> website scrape -> Skrapp -> Hunter
-    -> Claude web search for this specific person -> last-resort
-    firstname.lastname guess) and record whatever confidence comes back.
-
-    This used to construct "{first}.{last}@{domain}" directly with no
-    EmailPatternSystem involvement at all whenever Skrapp had no result —
-    bypassing render_pattern_email's malformed/placeholder guards AND never
-    writing email_pattern_confidence, so the outreach qualification gate
-    (which rejects confidence < 0.5) had nothing to check and every blind
-    guess from this path — called from 6 places including the bulk backfill
-    endpoints — passed straight through as "verified enough".
-    """
-    domain = normalized.get('company_domain')
-    if not domain or domain in PERSONAL_EMAIL_PROVIDERS:
-        return
-    if normalized.get('email') or not normalized.get('first_name'):
-        return
-
-    try:
-        from .email_pattern_system import get_pattern_system
-        ps = get_pattern_system()
-        first = normalized.get('first_name') or ''
-        last = normalized.get('last_name') or ''
-
-        built_email, confidence, source = ps.build_email_with_source(
-            first, last, domain, company_name=normalized.get('company_name', ''),
-        )
-        if built_email:
-            normalized['email'] = built_email
-            normalized['email_status'] = 'Predicted'
-            normalized['email_pattern_confidence'] = confidence
-            normalized['email_source'] = source
-
-        # Propagate a confidently-discovered domain-wide pattern to other
-        # leads at the same company that are still missing an email.
-        pattern_doc = ps._lookup_database(domain)
-        if pattern_doc and pattern_doc.get('confidence', 0) >= 0.5:
-            ps.apply_pattern_to_domain_leads(domain, pattern_doc['pattern'])
-
-    except Exception as e:
-        logger.debug(f"Email pattern discovery skipped for {domain}: {e}")
 
 
 _torpedo_db_cached = None
@@ -935,10 +776,8 @@ def ingest_lead(
     5. Determine lead bracket
     6. insert_into_leads_raw
     7. ALWAYS run rule-based ICP basket classification + sync to leads_enriched
-    (The cold mail bucket is decided later, by leads/campaign_buckets.py.)
     
     NOTE: AI classification (Gemini) is NO LONGER run at import time.
-          It can still be triggered manually via bulk-classify.
     
     Args:
         payload: Raw lead data from source
@@ -992,9 +831,6 @@ def ingest_lead(
         if source == 'csv' and normalized.get('email'):
             _store_csv_email_pattern(normalized)
 
-        # Step 2b: For websearch leads — strip guessed emails unless verified
-        if source == 'websearch' and normalized.get('email'):
-            _strip_guessed_email_if_unverified(normalized)
 
     except ValueError as e:
         result['error'] = str(e)
@@ -1049,10 +885,6 @@ def ingest_lead(
                 normalized['enrichment_status'] = 'needed'
             else:
                 normalized['enrichment_status'] = 'skipped'
-
-            # Step 4: Discover email pattern via Skrapp if lead has no email
-            if not normalized.get('email') and normalized.get('company_domain'):
-                _discover_and_apply_email_pattern(normalized)
 
             # Step 5: Determine lead bracket
             normalized['lead_bracket'] = determine_lead_bracket(normalized)
@@ -1121,52 +953,6 @@ def ingest_lead(
         logger.error(f"Lead ingestion failed: {e}")
     
     return result
-
-
-def ingest_leads_batch(
-    payloads: List[Dict[str, Any]],
-    source: str,
-    source_detail: str,
-    skip_classification: bool = False,
-    icp_segment: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Batch ingestion for multiple leads.
-    
-    Returns:
-        {
-            'total': int,
-            'inserted': int,
-            'updated': int,
-            'skipped': int,
-            'errors': int,
-            'results': List[dict]
-        }
-    """
-    results = {
-        'total': len(payloads),
-        'inserted': 0,
-        'updated': 0,
-        'skipped': 0,
-        'errors': 0,
-        'results': []
-    }
-    
-    for payload in payloads:
-        result = ingest_lead(payload, source, source_detail, skip_classification, icp_segment=icp_segment)
-        results['results'].append(result)
-        
-        if result['action'] == 'inserted':
-            results['inserted'] += 1
-        elif result['action'] == 'updated':
-            results['updated'] += 1
-        elif result['action'] == 'skipped':
-            results['skipped'] += 1
-        
-        if result['error']:
-            results['errors'] += 1
-    
-    return results
 
 
 # =============================================================================
@@ -1436,8 +1222,6 @@ def ingest_leads_bulk(
             if _reject_non_person_email(normalized):
                 out['skipped'] += 1
                 continue
-            if source == 'websearch' and normalized.get('email'):
-                _strip_guessed_email_if_unverified(normalized)
             pairs.append((normalized, payload, detail))
         except ValueError as e:
             out['errors'] += 1

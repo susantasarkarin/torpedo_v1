@@ -30,19 +30,6 @@ def test_search_hint_adds_to_real_evidence():
     assert basket(icp_segment="bimwave", icp_source="search", company_industry="Construction") == "C"
 
 
-@pytest.mark.parametrize("text,expected", [
-    ("Ipsos | LinkedIn ... Industry: Market Research · Company size 10,001+", "mr_agency"),
-    ("Arup | Industry: Civil Engineering", "aec"),
-    ("Hindustan Unilever | Industry: Consumer Goods", "brand"),
-    ("Infosys | Industry: IT Services and IT Consulting", "other"),
-    ("We are an architecture practice delivering BIM coordination", "aec"),
-    ("Global market research company helping brands understand consumers", "mr_agency"),
-    ("Welcome to our page", None),
-])
-def test_type_from_linkedin_text(text, expected):
-    assert cf.type_from_text(text)[0] == expected
-
-
 def test_seed_names_match_whole_words_only():
     assert cf.seed_type("Ipsos India Pvt Ltd") == "mr_agency"
     assert cf.seed_type("", "kantar.com") == "mr_agency"
@@ -66,14 +53,6 @@ def test_company_key_ignores_platform_domains():
 ])
 def test_decide(doc, business, title, verdict):
     assert cf.decide(doc, business, title)[0] == verdict
-
-
-def test_page_text_takes_only_the_company_page():
-    items = [{"link": "https://in.linkedin.com/in/someone", "title": "Someone - Ipsos"},
-             {"link": "https://www.linkedin.com/company/ipsos", "title": "Ipsos | LinkedIn",
-              "snippet": "Industry: Market Research"}]
-    text, url = cf._page_text(items, "Ipsos")
-    assert url.endswith("/company/ipsos") and "Market Research" in text
 
 
 class _Col:
@@ -106,141 +85,7 @@ def test_ipsos_in_the_bimwave_chain_is_a_mismatch():
     assert cf.check("sfw", "Ipsos", "ipsos.com", "Research Manager", client=client)[0] == "fit"
 
 
-def test_unknown_company_is_queued_and_waits():
-    client = {"email_automation": _DB()}
-    assert cf.check("bimwave", "Acme Builders", "acmebuilders.in", client=client)[0] == "unknown"
-    queued = client["email_automation"]["company_types"].docs["acmebuilders.in"]
-    assert queued["status"] == "pending" and queued["mailable_leads"] == 1
-
-
 from datetime import datetime  # noqa: E402
-
-NOW = datetime(2026, 10, 21)
-
-
-class _Rows:
-    def __init__(self, docs=None):
-        self.docs = [dict(d) for d in (docs or [])]
-        self.inserted = []
-
-    def find(self, q=None, proj=None):
-        return [d for d in self.docs if all(d.get(k) == v for k, v in (q or {}).items()
-                                            if not isinstance(v, dict))]
-
-    def find_one(self, q=None, proj=None):
-        r = self.find(q)
-        return r[0] if r else None
-
-    def update_one(self, q, u, upsert=False):
-        for d in self.docs:
-            if d.get("_id") == q.get("_id"):
-                d.update(u.get("$set") or {})
-
-    def insert_one(self, doc):
-        self.inserted.append(doc)
-
-
-def test_website_body_words_do_not_decide():
-    head = "Acme Cloud | Cloud hosting for developers"
-    body = "We help retail, banking and construction customers. Follow us on social media."
-    assert cf.type_from_text(head)[0] is None
-    assert cf.type_from_text((head + " || " + body).split(" || ")[0])[0] is None
-
-
-class _TypesCol:
-    def __init__(self):
-        self.docs = {}
-
-    def update_one(self, q, u, upsert=False):
-        self.docs.setdefault(q["_id"], {"_id": q["_id"]}).update(u.get("$set") or {})
-
-
-class _EA(dict):
-    client = None  # no Skrapp in these tests: skrapp_text() then returns ""
-
-    def __missing__(self, k):
-        self[k] = _TypesCol() if k == "company_types" else _Rows()
-        return self[k]
-
-
-def _resolve(monkeypatch, site, answer):
-    db = _EA()
-    monkeypatch.setattr(cf, "website_text", lambda d: site)
-    monkeypatch.setattr(cf, "_model_confirms", lambda n, t, c: answer)
-    monkeypatch.setattr(cf, "rebasket_company", lambda *a: 0)
-    doc = {"_id": "x.com", "name": "X", "domain": "x.com", "priority": 1}
-    r = cf.resolve_one(db, doc, NOW, allow_google=False, allow_model=True)
-    return r, db["company_types"].docs["x.com"]
-
-
-def test_industry_found_but_ai_says_no_goes_to_a_person(monkeypatch):
-    r, doc = _resolve(monkeypatch, "X | Global market research agency || ...", "no")
-    assert r == "review" and "type" not in doc and doc["proposed_type"] == "mr_agency"
-
-
-def test_industry_and_ai_agree_sets_the_type(monkeypatch):
-    r, doc = _resolve(monkeypatch, "X | Global market research agency || ...", "yes")
-    assert r == "typed" and doc["type"] == "mr_agency" and doc["ai_confirmed"] is True
-
-
-def test_model_outage_is_retried_not_a_verdict(monkeypatch):
-    r, doc = _resolve(monkeypatch, "X | Global market research agency || ...", None)
-    assert r == "model_unavailable" and doc["status"] == "needs_model" and "type" not in doc
-
-
-def test_rule_typed_waits_for_the_ai_when_the_model_is_not_called(monkeypatch):
-    db = _EA()
-    monkeypatch.setattr(cf, "website_text", lambda d: "X | Civil engineering and construction || ...")
-    r = cf.resolve_one(db, {"_id": "x.com", "name": "X", "domain": "x.com"}, NOW,
-                       allow_google=False, allow_model=False)
-    assert r == "needs_model" and db["company_types"].docs["x.com"]["proposed_type"] == "aec"
-
-
-def test_research_firm_naming_its_brand_clients_stays_a_research_firm():
-    head = ("Global Strategy and Innovation Consultants - Egg Strategy | providing branding, insight, strategy, "
-            "qualitative research and quantitative research for leading CPG, Health and Lifestyle brands.")
-    assert cf.type_from_text(head)[0] == "mr_agency"
-
-
-def test_one_google_call_types_five_companies(monkeypatch):
-    db = _EA()
-    docs = [{"_id": f"c{i}.com", "name": n, "domain": f"c{i}.com"} for i, n in
-            enumerate(["Ipsos", "COWI", "Unilever", "Infosys", "Nobody Ltd"])]
-    calls = []
-
-    async def fake_search(q, num=10):
-        calls.append(q)
-        return [{"link": "https://www.linkedin.com/company/ipsos", "title": "Ipsos | LinkedIn",
-                 "snippet": "Industry: Market Research"},
-                {"link": "https://www.linkedin.com/company/cowi", "title": "COWI - LinkedIn",
-                 "snippet": "Industry: Civil Engineering"},
-                {"link": "https://www.linkedin.com/company/unilever", "title": "Unilever | LinkedIn",
-                 "snippet": "Industry: Manufacturing of consumer goods"},
-                {"link": "https://www.linkedin.com/company/infosys-bpm", "title": "Infosys BPM | LinkedIn",
-                 "snippet": "Industry: IT Services"}]
-    monkeypatch.setattr(cf, "_search", fake_search)
-    assert cf.linkedin_batch(db, docs, NOW) == 4
-    assert len(calls) == 1 and calls[0].count(" OR ") == 4
-    got = db["company_types"].docs
-    assert "Market Research" in got["c0.com"]["linkedin_text"]
-    assert got["c4.com"]["linkedin_text"] == "" and got["c4.com"]["linkedin_at"] == NOW
-
-
-def test_a_page_must_be_that_company_not_one_sharing_a_word():
-    items = [{"link": "https://www.linkedin.com/company/global-x", "title": "Global Research Partners | LinkedIn",
-              "snippet": "Industry: Market Research"}]
-    assert cf._page_text(items, "Research Now")[0] == ""
-
-
-def test_a_research_firm_never_passes_as_a_brand(monkeypatch):
-    db = _EA()
-    monkeypatch.setattr(cf, "website_text", lambda d: "GWI | Audience profiles for marketers || ...")
-    monkeypatch.setattr(cf, "_model_confirms", lambda n, t, c: "yes")   # yes to everything
-    monkeypatch.setattr(cf, "_model_type", lambda n, t: "brand")
-    monkeypatch.setattr(cf, "rebasket_company", lambda *a: 0)
-    doc = {"_id": "gwi.com", "name": "GWI", "domain": "gwi.com", "linkedin_at": NOW}
-    r = cf.resolve_one(db, doc, NOW, allow_google=False, allow_model=True)
-    assert r == "review" and "type" not in db["company_types"].docs["gwi.com"]
 
 
 # --- 2026-10-22: competitors, real-estate developers, Skrapp card ----------
@@ -266,16 +111,7 @@ def test_competitor_is_excluded_from_its_campaign_only():
     assert cf.decide(doc, "sfw")[0] == "excluded"
 
 
-def test_real_estate_developers_are_aec():
-    assert cf.type_from_text("Industry: Real Estate | Puravankara Limited | Public Company")[0] == "aec"
-
-
-def test_skrapp_card_is_the_first_source(monkeypatch):
-    db = _EA()
-    monkeypatch.setattr(cf, "skrapp_text", lambda c, d, n: "Industry: Market Research | Ipsos")
-    monkeypatch.setattr(cf, "website_text", lambda d: (_ for _ in ()).throw(AssertionError("no site read")))
-    monkeypatch.setattr(cf, "_model_confirms", lambda n, t, c: "yes")
-    monkeypatch.setattr(cf, "rebasket_company", lambda *a: 0)
-    r = cf.resolve_one(db, {"_id": "ipsos.com", "name": "Ipsos", "domain": "ipsos.com"}, NOW,
-                       allow_google=False, allow_model=True)
-    assert r == "typed" and db["company_types"].docs["ipsos.com"]["source"] == "skrapp"
+def test_an_unknown_company_is_not_looked_up_or_stored():
+    client = {"email_automation": _DB()}
+    assert cf.lookup("Nobody Knows Ltd", "nobodyknows.example", client=client) is None
+    assert client["email_automation"]["company_types"].docs == {}

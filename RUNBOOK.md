@@ -22,14 +22,14 @@ model. Haiku escalates to Sonnet only when a check fails. A call that still
 fails lands in `/admin/review-queue`; nothing is guessed. Model ids are
 hardcoded in `backend/platform_core/ladder.py`, which reads no env var for them.
 `LLM_MODEL_FAST` / `LLM_MODEL_SMART` override only the generic `claude_gateway`
-and `lead_gen_mcp` paths.
+paths.
 
 ## 1. Environment
 
 | Variable | Default | Notes |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | — | required for any AI step |
-| `LLM_MODEL_FAST` | `claude-haiku-5-5` | optional override, generic/lead_gen_mcp paths only |
+| `LLM_MODEL_FAST` | `claude-haiku-5-5` | optional override, generic paths only |
 | `LLM_MODEL_SMART` | `claude-sonnet-5-5` | optional override, generic paths only |
 | `AI_DAILY_LIMIT` | `50000` | hard daily AI request cap |
 | `DISABLE_AI_CALLS` | `false` | emergency stop for every AI call |
@@ -60,34 +60,13 @@ configs, not authored.
 
 ---
 
-## 2. Backfill and enrich
+## 2-3. Removed
 
-```bash
-python -m leads.backfill_enrich --dry-run --limit 100   # always first
-python -m leads.backfill_enrich --no-enrich             # free: name-split + re-score only
-python -m leads.backfill_enrich                         # on-demand (default)
-```
-
-- Resumable via `backend/leads/.backfill_checkpoint.json`; `--reset` starts over.
-- Google CSE budget: 100 free queries/day ≈ 68 days for ~6,800 leads. The
-  search is the bottleneck. A 429 pauses CSE for 24h automatically.
-
-## 3. Classify into buckets
-
-```bash
-python -m leads.bucket_classifier --dry-run --limit 50
-python -m leads.bucket_classifier
-```
-
-Flow per lead: keyword exclusion (free) → rules → Haiku → if confidence < 0.7,
-Sonnet escalation → still < 0.7 goes to REVIEW, not a bucket. Confident
-REJECTs never reach Sonnet. Capped at `BUCKET_CLASSIFY_DAILY_CAP`/run.
-
-```javascript
-// what needs human eyes
-db.leads_raw.find({outreach_bucket: "REVIEW"},
-                  {title: 1, outreach_bucket_reason: 1}).limit(20)
-```
+The AI Database and Records & Buckets pages, with upload, duplicate merging and
+the job that sorted records into cold mail buckets, were removed on 2026-12-13.
+Nothing adds people to the cold mail queue now. People still arrive from Gmail,
+forms and Contacts; `leads/icp_check.py` decides before each send whether a
+queued person may be mailed.
 
 ## 4. Preview, then send
 
@@ -183,8 +162,7 @@ deploy.
   disagreement rate (7d), and token usage by model (7d).
 - On API throttling/outage the run stops and leaves emails **unmarked**
   (no partial `ai_analysis`, no burned attempt); the next beat retries.
-- Mail-sourced leads run through `bucket_classifier` + outreach qualification.
-  **Inbound senders are never cold-outreach targets** — anyone who has emailed
+- **Inbound senders are never cold-outreach targets** — anyone who has emailed
   us is `cold_outreach_blocked` and routed to
   `email_automation.warm_outreach_queue` for human follow-up.
 
@@ -205,9 +183,9 @@ poll on `:8000/docs` → `npm run build` → nginx reload.
   held an unparseable key and a dead GCP IP. A `*/5min` cron calling a deleted
   `auto_pull.sh` was ALSO dead (removed; crontab backup at
   `/root/backups/crontab-20260804.bak`). Do not reintroduce a second deployer.
-- **Processes, not just services.** Six systemd units run repo code
+- **Processes, not just services.** Five systemd units run repo code
   (`torpedo-backend`, `-sales-worker`, `-linkedin-worker`, `-linkedin-beat`,
-  `-panel-worker`, `-lead-gen-mcp`) plus `qre-backend` under **pm2**. All are
+  `-panel-worker`) plus `qre-backend` under **pm2**. All are
   restarted by the deploy. A deploy that misses one ships nothing for that
   process — celery workers once ran 8-day-old send code this way. Detect it
   with `ps -eo lstart,cmd | grep -E 'celery|uvicorn'` after a deploy.
@@ -217,11 +195,7 @@ poll on `:8000/docs` → `npm run build` → nginx reload.
   `qre_health_survey.respondents`.
 - Not restarted, intentionally: `sfw-api` (pm2, serves `/var/www/sfw_panel`,
   a different repo). The `enrichment-runner` pm2 entry was **removed**
-  2026-08-04 — stopped since ~May, 3,269 restarts; lead classification is
-  driven by the leads scheduler inside `torpedo-backend` (verified: 59 leads
-  classified in the preceding 24h). Recoverable from
-  `/root/backups/pm2-processes-*.json`; the script remains at
-  `backend/scripts/run_enrichment.py` and can still be run by hand.
+  2026-08-04.
 - Note `backend.tasks.enrichment_tasks` appears in celery's `include` list but
   is **not** in `beat_schedule` — nothing schedules it. Being importable is not
   the same as running.
@@ -240,11 +214,7 @@ new indexes there, not inline in a module.
 ## Tests
 
 ```bash
-python -m pytest backend/tests/test_icp_query_generation.py \
-                 backend/tests/test_icp_query_ai.py \
-                 backend/tests/test_backfill_enrich.py \
-                 backend/tests/test_bucket_classifier.py \
-                 backend/tests/test_outreach_qualification.py \
+python -m pytest backend/tests/test_outreach_qualification.py \
                  backend/tests/test_outreach_mailer.py \
                  backend/tests/test_mail_pool_ai.py \
                  backend/tests/test_batch_and_sns.py \

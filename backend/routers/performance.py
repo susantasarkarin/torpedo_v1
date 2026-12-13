@@ -62,13 +62,6 @@ def get_all_cache_stats() -> Dict[str, Any]:
     except Exception as e:
         stats["caches"]["unified_inbox"] = {"error": str(e)}
     
-    # Search Cache from search_cache module
-    try:
-        from leads.search_cache import get_cache_stats
-        stats["caches"]["search_cache"] = get_cache_stats()
-    except Exception as e:
-        stats["caches"]["search_cache"] = {"error": str(e)}
-    
     return stats
 
 

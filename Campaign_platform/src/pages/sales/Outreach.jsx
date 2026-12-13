@@ -6,7 +6,7 @@
  *   A — Survey Fieldwork   (indira@surveyfieldwork.com)
  *   B — Cogentix Research  (meera@cogentixresearch.com)
  *   C — BIMwave            (susanta@bimwaveconsultants.com)
- * Who is in each bucket comes from the ICP on the Campaign page.
+ * A mail goes out only when the record's ICP is the campaign's brand (leads/icp_check.py).
  */
 import { useState, useEffect, useCallback } from "react"
 import {
