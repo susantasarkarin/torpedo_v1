@@ -33,8 +33,9 @@ export default function QuotaTable({ data }) {
     <>
       {sections.length > 0 && <p className="sdb-muted">Where a quota is planned, cells show completed / planned.</p>}
       <div className="sdb-scroll">
-        <table className="sdb-table">
+        <table className="sdb-table" style={{ minWidth: 212 + columns.length * 104 }}>
           <caption>Completed surveys by quota and city</caption>
+          <colgroup><col className="sdb-label" /><col span={columns.length} /></colgroup>
           <thead>
             <tr>
               <td />
