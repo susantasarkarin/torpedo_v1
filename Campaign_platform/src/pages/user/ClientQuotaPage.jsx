@@ -5,7 +5,6 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import QuotaTable from "../operations/QuotaTable";
-import { formatDateTime } from "../../utils/format";
 import { publicFetch } from "../../utils/api";
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -62,7 +61,6 @@ export default function ClientQuotaPage() {
       <div className="sdb-head">
         <div>
           <h1>{data ? data.name : "Survey quotas"}</h1>
-          {data && <p className="sdb-muted">{data.total.total.toLocaleString("en-IN")} completed surveys. Updated {formatDateTime(data.updatedAt, "never")}.</p>}
           {!data && !error && <p className="sdb-muted" role="status">Loading…</p>}
         </div>
       </div>
