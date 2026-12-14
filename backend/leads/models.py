@@ -595,6 +595,7 @@ class LeadFilterParams(BaseModel):
     search: Optional[str] = None
     fit_tier: Optional[int] = None
     basket: Optional[str] = None
+    business: Optional[str] = None  # Business unit: sfw | cogentix | bimwave | none (not set)
     bounce_recovery_status: Optional[str] = None  # Filter by bounce recovery status e.g. 'needs_human_intervention'
     qualified_only: bool = False  # If True, show only Gmail contacts + outreach-replied leads
     lead_status: Optional[str] = None  # Filter by lead status: Positive, Negative, Neutral

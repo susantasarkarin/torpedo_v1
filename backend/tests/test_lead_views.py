@@ -156,3 +156,15 @@ def test_raw_insert_doc_leaves_out_null_linkedin_url():
     from leads.canonical_ingestion import _raw_insert_doc
     assert "linkedin_url" not in _raw_insert_doc({"email": "a@example.com", "linkedin_url": None})
     assert _raw_insert_doc({"email": "a@example.com", "linkedin_url": "https://linkedin.com/in/a"})["linkedin_url"]
+
+
+def test_business_unit_is_shown_and_filtered(monkeypatch):
+    units = {1: "Survey Fieldwork", 2: "Cogentix Research", 3: "BIMwave", 4: "", 5: "No fit", 6: None}
+    docs = [{"_id": i, "source": "gmail", **({"business": u} if u is not None else {})} for i, u in units.items()]
+    monkeypatch.setattr(service, "leads_enriched_collection", _Collection(docs))
+    leads, _ = service.get_leads(LeadFilterParams(view="leads", limit=50))
+    assert {l["_id"]: l["business_unit"] for l in leads} == {
+        "1": "sfw", "2": "cogentix", "3": "bimwave", "4": "", "5": "", "6": ""}
+    assert ids(view="leads", business="sfw") == {"1"}
+    assert ids(view="leads", business="bimwave") == {"3"}
+    assert ids(view="leads", business="none") == {"4", "5", "6"}
