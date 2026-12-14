@@ -38,6 +38,12 @@
 .li button.li-close:hover { background: #f5f3ef; color: var(--ink); }
 .li button.li-close:disabled { opacity: 0.4; cursor: not-allowed; }
 .li-dialog-body { padding: 1.25rem; overflow-y: auto; overscroll-behavior: contain; }
+.li-narrow { width: min(560px, calc(100vw - 2rem)); }
+.li-counts { list-style: none; margin: 0 0 1.25rem; padding: 0; font-size: 0.875rem; }
+.li-counts li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.5rem 0; border-bottom: 1px solid #f5f3ef; overflow-wrap: anywhere; }
+.li-counts strong { font-variant-numeric: tabular-nums; }
+.li-counts small { display: block; color: var(--soft); font-size: 0.8125rem; }
+.li-row.li-end { justify-content: flex-end; margin: 0; }
 .li-upload > .li-card + .li-card { border-top: 1px solid var(--line); padding-top: 1rem; }
 .li-check { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.875rem; margin-bottom: 0.75rem; }
 .li-scroll { overflow-x: auto; margin-bottom: 0.75rem; }

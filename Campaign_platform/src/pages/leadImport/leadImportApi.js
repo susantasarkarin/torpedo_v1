@@ -76,3 +76,26 @@ export async function setBusiness(ids, business) {
   }
   return done
 }
+
+/** Who would be added to their unit's cold mail campaign, or with apply = true adds
+ *  them, 500 at a time. On a failure the error carries `.done` (added so far). */
+export async function coldMail(ids, apply) {
+  const out = { added: {}, total: 0, left_out: [], sending: [] }
+  for (let i = 0; i < ids.length; i += MAX_IDS) {
+    let r
+    try {
+      r = await post("/cold-mail", { ids: ids.slice(i, i + MAX_IDS), apply })
+    } catch (e) {
+      e.done = apply ? out.total : 0
+      throw e
+    }
+    out.total += r.total
+    out.sending = r.sending
+    Object.entries(r.added).forEach(([k, v]) => { out.added[k] = (out.added[k] || 0) + v })
+    r.left_out.forEach(x => {
+      const same = out.left_out.find(o => o.why === x.why)
+      if (same) { same.n += x.n; same.names = [...same.names, ...x.names].slice(0, 5) } else out.left_out.push({ ...x })
+    })
+  }
+  return out
+}

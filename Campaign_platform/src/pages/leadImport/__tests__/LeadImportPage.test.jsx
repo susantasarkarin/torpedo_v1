@@ -38,6 +38,7 @@ beforeEach(() => {
   authFetch.mockReset()
   db = {
     records: { leads: [person("a1", "Asha Rao"), person("b2", "Ben Ola")], total: 2, page: 1, limit: 50, pages: 1 },
+    cold: { added: { sfw: 1 }, total: 1, left_out: [{ why: "No business unit", n: 1, names: ["Ben Ola"] }], sending: [] },
     summary: summary(), businessStatus: 200, preview: preview(), job: { status: "done", percent: 100, result: { added: 2, updated: 0, repeated_in_file: 0, skipped: 0, not_saved: 0 } },
   }
   authFetch.mockImplementation(async (url, opts = {}) => {
@@ -46,6 +47,7 @@ beforeEach(() => {
     if (path === "/records") return reply(200, db.records)
     if (path === "/summary") return reply(200, db.summary)
     if (path === "/business") return db.businessStatus === 200 ? reply(200, { updated: JSON.parse(opts.body).ids.length }) : reply(db.businessStatus, { detail: "Server is busy." })
+    if (path === "/cold-mail") return db.coldStatus ? reply(db.coldStatus, { detail: "Server is busy." }) : reply(200, db.cold)
     if (path === "/file/preview") return reply(200, db.preview)
     if (path === "/file/import") return reply(200, { job_id: "j1" })
     if (path.startsWith("/jobs/")) return reply(200, db.job)
@@ -173,6 +175,39 @@ describe("Lead Import page", { timeout: 20000 }, () => {
     await waitFor(() => expect(calls("/file/preview")).toHaveLength(2))
     expect(calls("/file/preview").map(([, o]) => o.body.get("default_business"))).toEqual(["", "sfw"])
     await waitFor(() => expect(screen.getByRole("button", { name: "Import 2 people" })).toBeEnabled())
+  })
+
+  const pickBothForColdMail = async () => {
+    open()
+    await screen.findByText("Asha Rao")
+    fireEvent.click(screen.getByLabelText("Select all"))
+    fireEvent.click(screen.getByRole("button", { name: "Add to cold mail" }))
+  }
+
+  it("shows who would be added to cold mail and adds them only on the button", async () => {
+    await pickBothForColdMail()
+    expect(await screen.findByText("1 person will be added")).toBeInTheDocument()
+    expect(screen.getByText("No business unit")).toBeInTheDocument()
+    expect(screen.getByText(/Sending is switched off/)).toBeInTheDocument()
+    expect(calls("/cold-mail").map(([, o]) => JSON.parse(o.body))).toEqual([{ ids: ["a1", "b2"], apply: false }])
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }))
+    expect(await screen.findByText("1 person added to cold mail.")).toBeInTheDocument()
+    expect(JSON.parse(calls("/cold-mail")[1][1].body)).toEqual({ ids: ["a1", "b2"], apply: true })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(screen.queryByRole("region", { name: "Selected people" })).toBeNull()
+  })
+
+  it("offers no button when nobody can be added, and says so when adding fails", async () => {
+    await pickBothForColdMail()
+    db.coldStatus = 503
+    fireEvent.click(await screen.findByRole("button", { name: "Add 1 person" }))
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Nobody was added/)
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    db.coldStatus = 0
+    db.cold = { added: {}, total: 0, left_out: [{ why: "Client", n: 2, names: ["Asha Rao", "Ben Ola"] }], sending: [] }
+    fireEvent.click(screen.getByRole("button", { name: "Add to cold mail" }))
+    expect(await screen.findByText("Nobody can be added")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Add \d/ })).toBeNull()
   })
 
   it("takes the same file twice and the newest answer wins", async () => {
