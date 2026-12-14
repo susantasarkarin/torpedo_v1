@@ -8,7 +8,7 @@ import { useNavigate } from "react-router-dom"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
 import "./campaign/AILeads.css"
-import LeadTable from "../../components/leads/LeadTable"
+import LeadTable, { LEAD_COLUMNS_NO_ICP } from "../../components/leads/LeadTable"
 
 function Leads() {
   const navigate = useNavigate()
@@ -195,11 +195,11 @@ function Leads() {
       {/* Table — always mounted so the search box keeps focus while rows reload */}
       <LeadTable
         leads={leads}
-        columns={["lead", "email", "company", "icp", "fit", "reply", "status"]}
+        columns={["lead", "email", "company", "fit", "reply", "status"]}
         storageKey="sales_leads_col_widths"
         onRowClick={lead => navigate(`/admin/sales/leads/${lead._id}`)}
         onStatusUpdated={handleStatusUpdated}
-        onIcpUpdated={() => fetchLeads()}
+        catalog={LEAD_COLUMNS_NO_ICP}
         filterPanel={showFilters && (
           <div className="lead-table-filters">
             <select value={basket} onChange={e => { setBasket(e.target.value); setPage(1) }} aria-label="ICP segment">
