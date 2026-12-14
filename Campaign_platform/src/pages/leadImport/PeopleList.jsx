@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import LeadTable, { businessColumn } from "../../components/leads/LeadTable"
+import LeadTable, { LEAD_COLUMNS, businessColumn } from "../../components/leads/LeadTable"
 import { UNITS, get, n, setBusiness } from "./leadImportApi"
 
 const COLUMNS_BEFORE = ["lead", "email", "company"]
-const COLUMNS_AFTER = ["icp", "fit", "reply", "status"]
+const COLUMNS_AFTER = ["fit", "reply", "status"]
 const PAGE = 50
+// the Business unit took the place of the ICP here, so ICP is not offered under Columns either
+const { icp: _icp, ...CATALOG } = LEAD_COLUMNS
 
-export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, onChanged }) {
+export default function PeopleList({ summary, initialOrigin = "", reloadKey = 0, onChanged }) {
   const navigate = useNavigate()
   const [leads, setLeads] = useState([])
   const [total, setTotal] = useState(0)
@@ -21,7 +23,6 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
   const [business, setBusinessFilter] = useState("")
   const [origin, setOrigin] = useState(initialOrigin)
   const [leadStatus, setLeadStatus] = useState("")
-  const [list, setList] = useState("")
   const [sort, setSort] = useState({ by: null, order: null })
   const [picked, setPicked] = useState(() => new Set())
   const [bulk, setBulk] = useState("")
@@ -41,7 +42,7 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
     setLoading(true)
     try {
       const d = await get("/records", {
-        page, limit: PAGE, search, business, origin, lead_status: leadStatus, list,
+        page, limit: PAGE, search, business, origin, lead_status: leadStatus,
         sort_by: sort.by, sort_order: sort.order,
       })
       if (mine !== latest.current) return // a newer request is on its way
@@ -55,7 +56,7 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
       setError(e.message)
       setLoading(false)
     }
-  }, [page, search, business, origin, leadStatus, list, sort])
+  }, [page, search, business, origin, leadStatus, sort])
   useEffect(() => { load() }, [load, reloadKey])
 
   const filter = setter => value => { setter(value); setPage(1); setPicked(new Set()) }
@@ -109,7 +110,6 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
 
   const by = summary?.by_business || {}
   const tiles = [["", "Everyone", summary?.total], ...UNITS.map(([k, l]) => [k, l, by[k]]), ["none", "Not set", by.none]]
-  const lists = summary?.skrapp?.lists || []
   const columns = [...COLUMNS_BEFORE, column, ...COLUMNS_AFTER]
 
   return (
@@ -129,10 +129,10 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
       <LeadTable
         leads={leads}
         columns={columns}
+        catalog={CATALOG}
         storageKey="lead_import_cols"
         onRowClick={lead => navigate(`/admin/sales/leads/${lead._id}`)}
         onStatusUpdated={(id, status) => setLeads(prev => prev.map(l => (l._id === id ? { ...l, lead_status: status } : l)))}
-        onIcpUpdated={() => load()}
         selection={selection}
         sort={sort}
         onSort={(by2, order) => { setSort({ by: by2, order }); setPage(1) }}
@@ -142,15 +142,8 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
                    onChange={e => setTyped(e.target.value)} aria-label="Search people" />
             <select value={origin} onChange={e => filter(setOrigin)(e.target.value)} aria-label="Came from">
               <option value="">Came from: anywhere</option>
-              <option value="skrapp">Skrapp</option>
               <option value="file">An uploaded file</option>
             </select>
-            {lists.length > 0 && (
-              <select value={list} onChange={e => filter(setList)(e.target.value)} aria-label="Skrapp list">
-                <option value="">Any Skrapp list</option>
-                {lists.map(l => <option key={l.id} value={l.name}>{l.name}</option>)}
-              </select>
-            )}
             <select value={leadStatus} onChange={e => filter(setLeadStatus)(e.target.value)} aria-label="Status">
               <option value="">Any status</option>
               <option value="Positive">Positive</option>
@@ -164,7 +157,7 @@ export default function PeopleTab({ summary, initialOrigin = "", reloadKey = 0, 
         }
         empty={
           <div className="li-empty">
-            <p>{loading ? "Loading people…" : "No people match. Pull from Skrapp or upload a file, or clear the filters."}</p>
+            <p>{loading ? "Loading people…" : "No people match. Upload a file, or clear the filters."}</p>
           </div>
         }
       />

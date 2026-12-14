@@ -18,7 +18,6 @@ const json = (method, path, data) => authFetch(url(path), {
 
 export const get = async (path, params) => read(await authFetch(url(path, params)))
 export const post = async (path, data) => read(await json("POST", path, data))
-export const put = async (path, data) => read(await json("PUT", path, data))
 
 export async function sendFile(path, file, choices) {
   const form = new FormData()

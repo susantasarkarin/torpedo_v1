@@ -311,7 +311,7 @@ Route them through `messaging.send` before scaling volume.
 
 - Job `skrapp_list_pull` (backend, every 5 min) copies new people from every Skrapp list into `email_automation.leads_enriched`. It reads lists only, so it uses no Skrapp credits. Switch it off with `SKRAPP_PULL_ENABLED=false` in `backend/.env` and a backend restart.
 - `email_automation.skrapp_pull_state` holds one row per list (`last_id` = the newest person already read, `business` = the unit given to new people) and `_run`, the running pull. Delete a list's row to read that list again from the start: nobody is added twice.
-- File uploads are logged in `email_automation.lead_import_jobs`. Pulls and uploads fill blanks; only an upload with "replace" ticked overwrites.
+- File uploads are logged in `email_automation.lead_import_jobs`. Pulls and uploads fill blanks; only an upload with "replace" ticked overwrites. The exception is the Business unit marked for an upload (its column, or the one chosen in the popup): everyone in the file gets it.
 - Business unit is `leads_enriched.business`. It is never guessed: it comes from the file, the list or a person.
 
 ## 8. CRM platform operations (added 2026-10-24, CRM audit Phase 3–5)
