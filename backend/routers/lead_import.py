@@ -19,13 +19,12 @@ from db import get_client
 from leads import lead_import as li
 from leads import lead_query as lq
 from leads import skrapp_pull as sp
-from leads.icp_check import LABEL, parse_icp
+from leads.icp_check import LABEL
+from leads.lead_query import UNITS
 from session_state import verify_session
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/lead-import", tags=["lead-import"], dependencies=[Depends(verify_session)])
-
-UNITS = tuple(LABEL)  # sfw, cogentix, bimwave
 
 
 def _leads():
@@ -41,14 +40,9 @@ def _base() -> Dict[str, Any]:
     return q
 
 
-def _unit(value: Any) -> str:
-    key = parse_icp(value)
-    return key if key in UNITS else ""
-
-
 def _shape(d: Dict[str, Any]) -> Dict[str, Any]:
     d["business"] = d.get("business") or ""
-    d["business_unit"] = _unit(d.get("business"))
+    d["business_unit"] = lq.unit_key(d.get("business"))
     d["skrapp_lists"] = d.get("skrapp_lists") or []
     d["upload_lists"] = d.get("upload_lists") or []
     d["origin"] = "skrapp" if d.get("skrapp_imported_at") else "file"
@@ -64,10 +58,7 @@ def records(page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=200), se
     if origin not in ("", "skrapp", "file"):
         raise HTTPException(400, "Unknown origin")
     query = _base()
-    if business == "none":
-        query["business"] = {"$nin": [LABEL[k] for k in UNITS]}
-    elif business:
-        query["business"] = LABEL[business]
+    lq.apply_business(query, business)
     if origin:
         query["skrapp_imported_at"] = {"$exists": origin == "skrapp"}
     if list:

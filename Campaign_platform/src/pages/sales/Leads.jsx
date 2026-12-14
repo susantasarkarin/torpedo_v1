@@ -3,12 +3,13 @@
  * Shows ONLY qualified leads: Gmail contacts + cold outreach replies.
  * Reads from leads_enriched via GET /leads?qualified_only=true
  */
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import { useNavigate } from "react-router-dom"
 import { buildApiUrl } from "../../config"
 import { authFetch } from "../../utils/api"
 import "./campaign/AILeads.css"
-import LeadTable, { LEAD_COLUMNS_NO_ICP } from "../../components/leads/LeadTable"
+import LeadTable, { BUSINESS_CHOICES, LEAD_COLUMNS_NO_ICP, businessColumn } from "../../components/leads/LeadTable"
+import { setBusiness } from "../leadImport/leadImportApi"
 
 function Leads() {
   const navigate = useNavigate()
@@ -17,9 +18,10 @@ function Leads() {
   const [leads, setLeads] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [saveError, setSaveError] = useState("")
   const [search, setSearch] = useState("")
   const [fitTier, setFitTier] = useState("")
-  const [basket, setBasket] = useState("")
+  const [business, setBusinessFilter] = useState("")
   const [source, setSource] = useState("")
   const [leadStatus, setLeadStatus] = useState("")
   const [page, setPage] = useState(1)
@@ -34,7 +36,7 @@ function Leads() {
   // replies always show); the server decides (leads/service.lead_active_clause).
   const [showStale, setShowStale] = useState(false)
   const [allTotal, setAllTotal] = useState(null)
-  const activeFilters = [basket, fitTier, source, leadStatus].filter(Boolean).length
+  const activeFilters = [business, fitTier, source, leadStatus].filter(Boolean).length
   const fetchLeads = useCallback(async () => {
     if (!sessionId) { navigate("/login"); return }
     setLoading(true)
@@ -44,7 +46,7 @@ function Leads() {
       if (sort.by) { params.set("sort_by", sort.by); params.set("sort_order", sort.order) }
       if (search) params.set("search", search)
       if (fitTier) params.set("fit_tier", fitTier)
-      if (basket) params.set("basket", basket)
+      if (business) params.set("business", business)
       if (source) params.set("source", source)
       if (leadStatus) params.set("lead_status", leadStatus)
       if (showStale) params.set("include_stale", "true")
@@ -71,7 +73,7 @@ function Leads() {
     } finally {
       setLoading(false)
     }
-  }, [page, search, fitTier, basket, source, leadStatus, sort, showStale, sessionId, navigate])
+  }, [page, search, fitTier, business, source, leadStatus, sort, showStale, sessionId, navigate])
 
   useEffect(() => { fetchLeads() }, [fetchLeads])
 
@@ -118,6 +120,24 @@ function Leads() {
   const handleStatusUpdated = (leadId, newStatus) => {
     setLeads(prev => prev.map(l => l._id === leadId ? { ...l, lead_status: newStatus } : l))
   }
+
+  // shown at once; put back if it could not be saved
+  const saveBusiness = async (lead, value) => {
+    const before = lead.business_unit || ""
+    if (value === before) return
+    const put = v => setLeads(prev => prev.map(l => l._id === lead._id ? { ...l, business_unit: v } : l))
+    setSaveError("")
+    put(value)
+    try {
+      await setBusiness([lead._id], value)
+    } catch (e) {
+      put(before)
+      setSaveError(`Could not save the Business unit, so it was put back. ${e.message}`)
+    }
+  }
+  const saveRef = useRef(saveBusiness)
+  saveRef.current = saveBusiness
+  const unitColumn = useMemo(() => businessColumn((lead, value) => saveRef.current(lead, value)), [])
 
   return (
     <div className="ai-leads-page">
@@ -186,29 +206,26 @@ function Leads() {
         </div>
       )}
 
-      {error && (
-        <div style={{ background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8, padding: "12px 16px", color: "#dc2626", marginBottom: 16 }}>
-          {error}
+      {(error || saveError) && (
+        <div role="alert" style={{ background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8, padding: "12px 16px", color: "#dc2626", marginBottom: 16 }}>
+          {error || saveError}
         </div>
       )}
 
       {/* Table — always mounted so the search box keeps focus while rows reload */}
       <LeadTable
         leads={leads}
-        columns={["lead", "email", "company", "fit", "reply", "status"]}
+        columns={["lead", "email", "company", unitColumn, "fit", "reply", "status"]}
         storageKey="sales_leads_col_widths"
         onRowClick={lead => navigate(`/admin/sales/leads/${lead._id}`)}
         onStatusUpdated={handleStatusUpdated}
         catalog={LEAD_COLUMNS_NO_ICP}
         filterPanel={showFilters && (
           <div className="lead-table-filters">
-            <select value={basket} onChange={e => { setBasket(e.target.value); setPage(1) }} aria-label="ICP segment">
-              <option value="">All ICP Segments</option>
-              <option value="A">A — Survey Fieldwork</option>
-              <option value="B">B — Cogentix Research</option>
-              <option value="C">C — BIMwave</option>
-              <option value="E">Not ICP</option>
-              <option value="vendor">Vendor</option>
+            <select value={business} onChange={e => { setBusinessFilter(e.target.value); setPage(1) }} aria-label="Business unit">
+              <option value="">All Business Units</option>
+              {BUSINESS_CHOICES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+              <option value="none">Not set</option>
             </select>
             <select value={fitTier} onChange={e => { setFitTier(e.target.value); setPage(1) }} aria-label="Fit tier">
               <option value="">All Fit Tiers</option>
@@ -232,7 +249,7 @@ function Leads() {
               <option value="Negative">🚫 Negative</option>
             </select>
             {activeFilters > 0 && (
-              <button type="button" className="toolbar-btn" onClick={() => { setBasket(""); setFitTier(""); setSource(""); setLeadStatus(""); setPage(1) }}>
+              <button type="button" className="toolbar-btn" onClick={() => { setBusinessFilter(""); setFitTier(""); setSource(""); setLeadStatus(""); setPage(1) }}>
                 Clear
               </button>
             )}

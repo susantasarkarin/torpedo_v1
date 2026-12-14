@@ -7,6 +7,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pymongo import ASCENDING, DESCENDING
 
+from .icp_check import LABEL, parse_icp
+
+UNITS = tuple(LABEL)  # sfw, cogentix, bimwave
+
 # Table column key -> field it sorts on. A whitelist, so a request can never
 # sort on an arbitrary path.
 SORT_FIELDS = {
@@ -41,6 +45,20 @@ def apply_search(query: Dict[str, Any], search: Optional[str]) -> None:
             {"company_domain": {"$regex": search, "$options": "i"}},
             {"email": {"$regex": search, "$options": "i"}},
         ]})
+
+
+def unit_key(value: Any) -> str:
+    """The stored Business unit (any spelling) as sfw | cogentix | bimwave, or "" when not set."""
+    key = parse_icp(value)
+    return key if key in UNITS else ""
+
+
+def apply_business(query: Dict[str, Any], unit: Optional[str]) -> None:
+    """unit: sfw | cogentix | bimwave | none (not set) | blank (everyone)."""
+    if unit == "none":
+        query["business"] = {"$nin": [LABEL[k] for k in UNITS]}
+    elif unit:
+        query["business"] = LABEL[unit]
 
 
 def apply_lead_status(query: Dict[str, Any], status: Optional[str]) -> None:

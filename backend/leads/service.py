@@ -81,7 +81,8 @@ LEAD_STAGES = ["lead_generation", "outreach"]
 # Contacts section: Active deals from discovery call onwards (moved from Leads)
 CONTACT_STAGES = ["discovery_call", "presentation", "rfq_pricing", "negotiation", "won", "lost", "onboarding", "project_execution", "payment", "retention"]
 
-from .lead_query import SORT_FIELDS, apply_lead_status, apply_search, fetch_page, hidden_clause  # noqa: E402,F401
+from .lead_query import (  # noqa: E402,F401
+    SORT_FIELDS, apply_business, apply_lead_status, apply_search, fetch_page, hidden_clause, unit_key)
 
 
 def lead_view_clause(view: str) -> dict:
@@ -243,8 +244,13 @@ def get_leads(filters: LeadFilterParams) -> Tuple[List[dict], int]:
 
     apply_lead_status(query, getattr(filters, "lead_status", None))
 
-    return fetch_page(leads_enriched_collection, query, getattr(filters, "sort_by", None),
-                      getattr(filters, "sort_order", None), filters.page, filters.limit)
+    apply_business(query, getattr(filters, "business", None))
+
+    leads, total = fetch_page(leads_enriched_collection, query, getattr(filters, "sort_by", None),
+                              getattr(filters, "sort_order", None), filters.page, filters.limit)
+    for lead in leads:
+        lead["business_unit"] = unit_key(lead.get("business"))
+    return leads, total
 
 
 # ============== CAMPAIGN ATTACHMENT SERVICE ==============

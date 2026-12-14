@@ -356,7 +356,10 @@ function loadVisible(storageKey, defaults, all) {
   try {
     const saved = JSON.parse(localStorage.getItem(`${storageKey}:visible`) || "null")
     if (Array.isArray(saved)) {
-      const known = saved.filter(k => all.some(c => c.key === k))
+      const has = k => all.some(c => c.key === k)
+      // the Business unit took the place of the ICP: whoever had ICP on sees it there
+      const now = saved.map(k => (k === "icp" && !has("icp") ? "business" : k))
+      const known = [...new Set(now)].filter(has)
       if (known.length) return known
     }
   } catch (_) {}
