@@ -313,6 +313,7 @@ Route them through `messaging.send` before scaling volume.
 - `email_automation.skrapp_pull_state` holds one row per list (`last_id` = the newest person already read, `business` = the unit given to new people) and `_run`, the running pull. Delete a list's row to read that list again from the start: nobody is added twice.
 - File uploads are logged in `email_automation.lead_import_jobs`. Pulls and uploads fill blanks; only an upload with "replace" ticked overwrites. The exception is the Business unit marked for an upload (its column, or the one chosen in the popup): everyone in the file gets it.
 - Business unit is `leads_enriched.business`. It is never guessed: it comes from the file, the list or a person.
+- "Add to cold mail" (`leads/cold_mail.py`) puts the selected people in `torpedo.outreach_leads_v2`, in the active campaign of their unit (`enrolled_by: "lead_import"`). It only runs on a click and never sends: the switches in `torpedo.outreach_kill_switch` still decide that, and the first mail still needs `reverify.outcome == "pass"`.
 
 ## 8. CRM platform operations (added 2026-10-24, CRM audit Phase 3–5)
 

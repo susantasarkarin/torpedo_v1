@@ -675,5 +675,5 @@ def test_every_lead_import_route_needs_a_login():
     assert router.routes and all(any(d.call is verify_session for d in r.dependant.dependencies) for r in router.routes)
     assert {r.path for r in router.routes} == {
         "/api/lead-import/records", "/api/lead-import/summary", "/api/lead-import/business",
-        "/api/lead-import/skrapp/pull", "/api/lead-import/skrapp/lists/{list_id}/business",
+        "/api/lead-import/cold-mail", "/api/lead-import/skrapp/pull", "/api/lead-import/skrapp/lists/{list_id}/business",
         "/api/lead-import/file/preview", "/api/lead-import/file/import", "/api/lead-import/jobs/{job_id}"}

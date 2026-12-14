@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import LeadTable, { LEAD_COLUMNS_NO_ICP, businessColumn } from "../../components/leads/LeadTable"
+import ColdMailDialog from "./ColdMailDialog"
 import { UNITS, get, n, setBusiness } from "./leadImportApi"
 
 const COLUMNS_BEFORE = ["lead", "email", "company"]
@@ -25,6 +26,7 @@ export default function PeopleList({ summary, initialOrigin = "", reloadKey = 0,
   const [picked, setPicked] = useState(() => new Set())
   const [bulk, setBulk] = useState("")
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [coldOpen, setColdOpen] = useState(false)
   const latest = useRef(0)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false; latest.current++ } }, [])
@@ -172,8 +174,18 @@ export default function PeopleList({ summary, initialOrigin = "", reloadKey = 0,
           <button type="button" className="li-btn" onClick={applyBulk} disabled={bulkBusy}>
             {bulkBusy ? "Saving…" : "Apply to selected"}
           </button>
+          <button type="button" className="li-btn secondary" onClick={() => setColdOpen(true)} disabled={bulkBusy}>Add to cold mail</button>
           <button type="button" className="li-link" onClick={() => setPicked(new Set())} disabled={bulkBusy}>Clear selection</button>
         </div>
+      )}
+
+      {coldOpen && (
+        <ColdMailDialog ids={[...picked]} onClose={() => setColdOpen(false)}
+                        onAdded={count => {
+                          setColdOpen(false)
+                          setPicked(new Set())
+                          setNotice(`${n(count)} ${count === 1 ? "person" : "people"} added to cold mail.`)
+                        }} />
       )}
 
       {pages > 1 && (

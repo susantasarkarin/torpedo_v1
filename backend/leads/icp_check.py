@@ -89,6 +89,14 @@ def blocked_reason(lead: Dict[str, Any], dead: Set[str] = frozenset()) -> Option
     return None
 
 
+def company_verdict(email: str, business: str, company: str, title: str, client) -> Tuple[str, str]:
+    """-> ('fit' | 'excluded' | 'mismatch', why). The owner chose the unit, so the
+    company's type is taken as right; a client, vendor or competitor, or a job
+    that never buys, still stops it."""
+    doc = cf.lookup(company, email.split("@")[-1], client=client) or {}
+    return cf.decide({**doc, "type": cf.TYPE_FOR_BUSINESS.get(business)}, business, title)
+
+
 def gate(email: str, business: str, company: str, title: str, client=None) -> Tuple[str, str]:
     """-> ('send' | 'hold' | 'stop', why). Asked before every step."""
     if client is None:
@@ -104,10 +112,7 @@ def gate(email: str, business: str, company: str, title: str, client=None) -> Tu
         return "hold", "no ICP on the record"
     if icp != business:
         return "stop", f"the record's ICP is {icp_label(icp)}"
-    # the owner chose the bucket, so the company's type is taken as right; a
-    # client, vendor or competitor, or a job that never buys, still stops it
-    doc = cf.lookup(company, email.split("@")[-1], client=client) or {}
-    verdict, why = cf.decide({**doc, "type": cf.TYPE_FOR_BUSINESS.get(business)}, business, title)
+    verdict, why = company_verdict(email, business, company, title, client)
     return ("send", "ICP matches") if verdict == "fit" else ("stop", why)
 
 

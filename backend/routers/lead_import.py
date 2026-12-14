@@ -10,12 +10,13 @@ import logging
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, Query, UploadFile
 
 from db import get_client
+from leads import cold_mail
 from leads import lead_import as li
 from leads import lead_query as lq
 from leads import skrapp_pull as sp
@@ -82,16 +83,27 @@ def summary():
             "skrapp": sp.status(get_client())}
 
 
+def _ids(data: Dict[str, Any]) -> List[ObjectId]:
+    ids = data.get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(ObjectId.is_valid(str(i)) for i in ids):
+        raise HTTPException(400, "Choose between 1 and 500 people")
+    return [ObjectId(str(i)) for i in ids]
+
+
+@router.post("/cold-mail")
+def add_to_cold_mail(data: Dict[str, Any] = Body(...), user: str = Depends(verify_session)):
+    """{"ids": [...up to 500], "apply": bool}. Without apply: only says who would be added. Never sends mail."""
+    return cold_mail.add_people(get_client(), _ids(data), data.get("apply") is True, str(user))
+
+
 @router.post("/business")
 def set_business(data: Dict[str, Any] = Body(...), user: str = Depends(verify_session)):
     """{"ids": [...up to 500], "business": "sfw" | "cogentix" | "bimwave" | ""}: only those records."""
-    ids, unit = data.get("ids"), data.get("business") or ""
-    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(ObjectId.is_valid(str(i)) for i in ids):
-        raise HTTPException(400, "Choose between 1 and 500 people")
+    ids, unit = _ids(data), data.get("business") or ""
     if unit not in ("", *UNITS):
         raise HTTPException(400, "Choose Survey Fieldwork, Cogentix Research, BIMwave or Not set")
     now = datetime.utcnow()
-    flt = {"_id": {"$in": [ObjectId(str(i)) for i in ids]}}
+    flt = {"_id": {"$in": ids}}
     if unit:
         upd = {"$set": {"business": LABEL[unit], "business_how": "set by a person", "business_by": str(user),
                         "business_at": now, "updated_at": now}}
