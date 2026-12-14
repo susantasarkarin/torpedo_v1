@@ -1002,3 +1002,49 @@ def test_blocked_robots_check_is_left_out_of_the_brief(gd, monkeypatch):
     monkeypatch.setattr(growth, "_fetch_status", lambda url: 403 if url.endswith("robots.txt") else 200)
     growth.run_site(SITE, gd, NOW, ladder_run=lambda **kw: (bodies.append(kw["body"]), dict(WAITING))[1])
     assert json.loads(bodies[0])["site_files"] == {"llms.txt": True}
+
+
+# --- the review reads what each page already has ----------------------------------------------
+
+PAGE = """<html><head><title>Home | Cogentix</title><meta name="description" content="What we do."></head><body>
+<header><a href="/careers.html">Careers</a></header><main><h2>Our services</h2><a href="services.html">Services</a>
+<a href="https://www.cogentixresearch.com/contact.html#form">Contact</a><a href="https://other.com/x">Out</a>
+<a href="mailto:a@b.com">Mail</a></main></body></html>"""
+
+
+def test_page_facts_list_body_links_headings_and_meta():
+    assert growth.page_facts("/", PAGE, SITE["domain"]) == {
+        "path": "/", "title": "Home | Cogentix", "meta": "What we do.", "h2": ["Our services"],
+        "links": ["/contact.html", "/services.html"]}
+
+
+def test_page_facts_say_when_the_link_list_is_cut():
+    html = "<main>" + "".join(f'<a href="/p{i}.html">x</a>' for i in range(30)) + "</main>"
+    f = growth.page_facts("/", html, SITE["domain"])
+    assert len(f["links"]) == 25 and f["links_not_shown"] == 5
+
+
+def test_unreadable_pages_are_left_out_of_the_facts(monkeypatch):
+    monkeypatch.setattr(growth, "_fetch_text", lambda url, limit=0: PAGE if url.endswith(".com/") else "")
+    data = {"tracker_pages": [{"path": "/"}, {"path": "/blocked.html"}, {"path": "@evil.com/"}]}
+    assert [f["path"] for f in growth.collect_page_facts(SITE["domain"], data)] == ["/"]
+
+
+def test_link_the_page_already_has_is_dropped():
+    text = json.dumps({"page_facts": [growth.page_facts("/", PAGE, SITE["domain"])]})
+    p = {"type": "internal_link", "url": "https://cogentixresearch.com/", "title": "t",
+         "after": "Add a link 'Contact' to /contact.html."}
+    assert growth._valid(p, SITE["domain"], text) == (False, "the page already has this link")
+    assert growth._valid({**p, "after": "Link to /contact.html and /panel.html."}, SITE["domain"], text)[0]
+    assert growth._valid({**p, "url": "https://cogentixresearch.com/about.html"}, SITE["domain"], text)[0]
+
+
+def test_brief_sent_to_claude_has_the_page_facts(gd, monkeypatch):
+    bodies = []
+    monkeypatch.setattr(growth, "_fetch_text", lambda url, limit=0: PAGE)
+    monkeypatch.setattr(growth, "collect", lambda site, gd_, now, http=None: {
+        "site": site["domain"], "bu": site.get("bu"), "window": {"start": "a", "end": "b"}, "gsc": GSC, "tracker": {},
+        "tracker_pages": [{"path": "/", "views": 9, "visitors": 2}], "seo_issues": [], "sources": {}})
+    growth.run_site(SITE, gd, NOW, robots_txt="", site_files={},
+                    ladder_run=lambda **kw: (bodies.append(kw["body"]), dict(WAITING))[1])
+    assert json.loads(bodies[0])["page_facts"][0]["links"] == ["/contact.html", "/services.html"]

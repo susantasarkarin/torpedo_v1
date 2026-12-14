@@ -96,3 +96,12 @@ def test_pagespeed_parses_lab_and_field_metrics():
     r = S.pagespeed("https://acme.com/", "mobile", None, get=lambda url, params, timeout: (got.update(params), _R())[1])
     assert "key" not in got and r["score"] == 42 and r["lab"]["lcp_ms"] == 4100.0
     assert r["field"]["inp"] == {"p75": 320, "category": "AVERAGE"} and r["field"]["lcp"] is None
+
+
+def test_pages_hidden_on_purpose_are_not_issues():
+    hide = '<meta name="robots" content="noindex, follow"></head>'
+    site = {**SITE, "https://acme.com/services.html": (200, JS_ONLY.replace("</head>", hide), []),     # not in the sitemap
+            "https://acme.com/orphan.html": (200, GOOD.replace("</head>", hide), [])}                   # in the sitemap
+    res = S.crawl("acme.com", lambda u: site.get(u, (404, "", [])), CFG)
+    assert not [i for i in res["issues"] if "services.html" in i["url"] or i["code"] == "sitemap_incomplete"]
+    assert [i["url"] for i in res["issues"] if i["code"] == "noindex"] == ["https://acme.com/orphan.html"]

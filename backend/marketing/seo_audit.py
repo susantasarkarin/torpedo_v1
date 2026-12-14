@@ -87,6 +87,12 @@ def analyze_page(html: str, url: str) -> Dict[str, Any]:
             "script_bytes": script_bytes, "links": sorted(set(links)), "images": images}
 
 
+def hidden_pages(pages: Dict[str, Dict[str, Any]], sitemap_urls: List[str]) -> set:
+    """Pages kept out of Google on purpose: noindex and not in the sitemap. noindex on a sitemap page is a mistake."""
+    listed = {_norm(u) for u in sitemap_urls}
+    return {u for u, p in pages.items() if "noindex" in p.get("robots_meta", "") and _norm(u) not in listed}
+
+
 def page_issues(p: Dict[str, Any], cfg=DEFAULTS) -> List[Dict[str, Any]]:
     out, url = [], p["url"]
 
@@ -133,6 +139,7 @@ def site_issues(pages: Dict[str, Dict[str, Any]], depth: Dict[str, int], sitemap
         out.append({"code": code, "severity": sev, "url": url, "detail": detail, "fix": fix})
 
     ok = {u: p for u, p in pages.items() if p.get("status") == 200}
+    hidden = hidden_pages(pages, sitemap_urls)
     same_page = lambda us: len({re.sub(r"/index\.html?$", "/", u) for u in us}) == 1
     for u in ok:
         if re.search(r"/index\.html?$", u) and re.sub(r"/index\.html?$", "/", u) in ok:
@@ -141,7 +148,7 @@ def site_issues(pages: Dict[str, Dict[str, Any]], depth: Dict[str, int], sitemap
     for field, code in (("title", "title_duplicate"), ("meta_description", "meta_duplicate")):
         seen: Dict[str, List[str]] = {}
         for u, p in ok.items():
-            if p.get(field):
+            if p.get(field) and u not in hidden:
                 seen.setdefault(p[field].strip().lower(), []).append(u)
         for v, us in seen.items():
             if len(us) > 1 and not same_page(us):
@@ -172,7 +179,7 @@ def site_issues(pages: Dict[str, Dict[str, Any]], depth: Dict[str, int], sitemap
     if not sitemap_urls:
         add("sitemap_missing", "high", "/sitemap.xml", "no sitemap.xml (or it is empty / invalid)",
             "add sitemap.xml listing every page; submit it in Search Console")
-    crawled = set(ok)
+    crawled = set(ok) - hidden
     missing = [u for u in crawled if u not in {_norm(x) for x in sitemap_urls}]
     if sitemap_urls and missing:
         add("sitemap_incomplete", "low", "/sitemap.xml", f"{len(missing)} crawled pages not in the sitemap: {', '.join(sorted(missing)[:5])}",
@@ -267,7 +274,8 @@ def crawl(domain: str, fetch: Callable[[str], Tuple[Optional[int], str, List[str
         for l in p.get("links", []):
             if l in pages:
                 pages[l]["linked_from"].append(u)
-    issues = [i for p in pages.values() if p.get("status") == 200 for i in page_issues(p, cfg)]
+    hidden = hidden_pages(pages, sitemap)
+    issues = [i for u, p in pages.items() if p.get("status") == 200 and u not in hidden for i in page_issues(p, cfg)]
     issues += site_issues(pages, {u: d for u, d in depth.items() if d < 99}, sitemap, robots_txt, cfg)
     if head:
         for ext, src in list(externals.items())[:cfg["max_external_checks"]]:
@@ -347,7 +355,7 @@ def run(gd: Optional[Callable] = None, *, apply: bool = True, sites: Optional[Li
             continue
         audit = schema.stamp({**summary, "started_at": now,
                               "page_rows": [{k: p.get(k) for k in ("url", "status", "title", "meta_description", "h1", "words",
-                                                                   "schema_types", "canonical")} for p in res["pages"].values()]},
+                                                                   "schema_types", "canonical", "robots_meta")} for p in res["pages"].values()]},
                              bu=s.get("bu"), source="seo_crawler", now=now)
         aid = ea["seo_audits"].insert_one(audit).inserted_id
         keys = set()

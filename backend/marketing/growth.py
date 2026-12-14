@@ -22,7 +22,7 @@ import subprocess
 import threading
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from marketing import schema
 from marketing.schema import utcnow
@@ -53,6 +53,10 @@ SYSTEM = (
     "(exact text for title/meta/cta; a short outline for new_article/update_page). "
     "When Search Console data is missing, proposals may be based on the tracker pages (what visitors read and convert on), the referrers and Core Web Vitals. "
     "Do not propose creating files that site_files says already exist; propose improving them instead. "
+    "page_facts shows what the main pages already have: title, meta description, h2 headings and the links in the page body. "
+    "links_not_shown means the page has that many more links than listed. "
+    "Never propose adding a link, section, title or description that page_facts shows is already there; "
+    "fewer proposals, or none, is the right answer when a page already does its job. "
     "Return JSON only, matching the schema."
 )
 
@@ -394,6 +398,7 @@ def brief(site: Dict[str, Any], data: Dict[str, Any], gaps: Dict[str, Any]) -> D
         "seo_issues": data.get("seo_issues") or [],
         "ai_crawler_access": gaps["ai_access"],
         "site_files": data.get("site_files") or {},
+        "page_facts": data.get("page_facts") or [],
         "sources_status": data.get("sources") or {},
     }
 
@@ -410,6 +415,20 @@ def numbers_grounded(proposal: Dict[str, Any], brief_text: str) -> bool:
     return True
 
 
+_PATH = re.compile(r"(?<![\w./])/[\w\-/.]*[\w/]")
+
+
+def _already_linked(p: Dict[str, Any], domain: str, brief_text: str) -> bool:
+    """True when an internal_link proposal only names pages its own page already links to."""
+    if p.get("type") != "internal_link":
+        return False
+    path = urlparse(p.get("url") or "").path or "/"
+    facts = next((f for f in json.loads(brief_text).get("page_facts") or [] if f["path"] == path), None)
+    text = re.sub(r"https?://(?:www\.)?" + re.escape(domain), "", p.get("after") or "")
+    targets = set(_PATH.findall(text)) - {path}
+    return bool(facts and targets and targets <= set(facts["links"]))
+
+
 def _valid(p: Dict[str, Any], domain: str, brief_text: str) -> Tuple[bool, str]:
     if p.get("type") not in ALLOWED_TYPES:
         return False, "type"
@@ -420,6 +439,8 @@ def _valid(p: Dict[str, Any], domain: str, brief_text: str) -> Tuple[bool, str]:
         return False, "no after text"
     if not numbers_grounded(p, brief_text):
         return False, "number not in brief"
+    if _already_linked(p, domain, brief_text):
+        return False, "the page already has this link"
     return True, ""
 
 
@@ -508,6 +529,7 @@ def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_
                  "robots.txt": True if robots_txt else _file_exists(f"https://{site['domain']}/robots.txt")}
         site_files = {name: ok for name, ok in found.items() if ok is not None}
     data["site_files"] = site_files
+    data["page_facts"] = collect_page_facts(site["domain"], data)
     gaps = find_gaps(data)
     b = brief(site, data, gaps)
     rules = rule_proposals(site, gaps)
@@ -559,15 +581,52 @@ def pickup_queued(gd: Callable, now=None, *, ladder_run=None, max_age_days: int 
     return out
 
 
-def _fetch_robots(domain: str) -> str:
+def _fetch_text(url: str, limit: int = 200_000) -> str:
     import urllib.request
     try:
         # Cloudflare answers 403 to Python's own User-Agent
-        req = urllib.request.Request(f"https://{domain}/robots.txt", headers={"User-Agent": BROWSER_UA})
+        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
         with urllib.request.urlopen(req, timeout=10) as r:
-            return r.read(200_000).decode("utf-8", "replace")
+            return r.read(limit).decode("utf-8", "replace")
     except Exception:
         return ""
+
+
+def _fetch_robots(domain: str) -> str:
+    return _fetch_text(f"https://{domain}/robots.txt")
+
+
+MAX_PAGE_FACTS = 6
+
+
+def page_facts(path: str, html: str, domain: str) -> Dict[str, Any]:
+    """What a page already has, short enough for the brief. Menu and footer links are left out."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    meta = soup.find("meta", attrs={"name": "description"})
+    body = soup.main or soup.body or soup
+    links = set()
+    for a in body.find_all("a", href=True):
+        u = urlparse(urljoin(f"https://{domain}{path}", a["href"].strip()))
+        if u.scheme in ("http", "https") and _host(u.geturl()) == domain and u.path not in ("", path) \
+                and not u.path.startswith("/cdn-cgi/"):
+            links.add(u.path)
+    links = sorted(links)
+    cut = {"links_not_shown": len(links) - 25} if len(links) > 25 else {}
+    return {"path": path, "title": soup.title.get_text(strip=True) if soup.title else "",
+            "meta": (meta.get("content") or "").strip() if meta else "",
+            "h2": [h.get_text(" ", strip=True)[:60] for h in body.find_all("h2")][:12], "links": links[:25], **cut}
+
+
+def collect_page_facts(domain: str, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Facts for the most-viewed pages. A page that could not be read is left out, never reported as empty."""
+    out = []
+    tracked = [p for p in data.get("tracker_pages") or [] if p["path"].startswith("/")]
+    for p in tracked[:MAX_PAGE_FACTS]:
+        html = _fetch_text(f"https://{domain}{p['path']}", 1_000_000)
+        if html:
+            out.append(page_facts(p["path"], html, domain))
+    return out
 
 
 def _fetch_status(url: str) -> Optional[int]:

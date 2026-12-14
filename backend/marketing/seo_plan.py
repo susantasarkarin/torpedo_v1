@@ -205,7 +205,8 @@ def fix_plan(gd: Callable, site: str, *, now: Optional[datetime] = None) -> Dict
             c = {"type": "robots_txt", "value": f"User-agent: *\nAllow: /\nSitemap: https://{site}/sitemap.xml\n", "reason": i["detail"],
                  "effect": "crawlers find the sitemap"}
         elif i["code"] in ("sitemap_missing", "sitemap_incomplete"):
-            c = {"type": "sitemap_xml", "value": sorted(u for u, pg in pages.items() if pg.get("status") == 200), "reason": i["detail"],
+            c = {"type": "sitemap_xml", "value": sorted(u for u, pg in pages.items() if pg.get("status") == 200
+                                                          and "noindex" not in (pg.get("robots_meta") or "")), "reason": i["detail"],
                  "effect": "every page submitted for indexing"}
         elif i["code"] == "img_no_lazy":
             c = {"type": "img_lazy", "value": None, "reason": i["detail"], "effect": "faster LCP on mobile"}
