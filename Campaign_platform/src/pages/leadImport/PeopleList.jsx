@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import LeadTable, { LEAD_COLUMNS, businessColumn } from "../../components/leads/LeadTable"
+import LeadTable, { LEAD_COLUMNS_NO_ICP, businessColumn } from "../../components/leads/LeadTable"
 import { UNITS, get, n, setBusiness } from "./leadImportApi"
 
 const COLUMNS_BEFORE = ["lead", "email", "company"]
 const COLUMNS_AFTER = ["fit", "reply", "status"]
 const PAGE = 50
-// the Business unit took the place of the ICP here, so ICP is not offered under Columns either
-const { icp: _icp, ...CATALOG } = LEAD_COLUMNS
 
 export default function PeopleList({ summary, initialOrigin = "", reloadKey = 0, onChanged }) {
   const navigate = useNavigate()
@@ -129,7 +127,7 @@ export default function PeopleList({ summary, initialOrigin = "", reloadKey = 0,
       <LeadTable
         leads={leads}
         columns={columns}
-        catalog={CATALOG}
+        catalog={LEAD_COLUMNS_NO_ICP}
         storageKey="lead_import_cols"
         onRowClick={lead => navigate(`/admin/sales/leads/${lead._id}`)}
         onStatusUpdated={(id, status) => setLeads(prev => prev.map(l => (l._id === id ? { ...l, lead_status: status } : l)))}

@@ -322,6 +322,10 @@ export const LEAD_COLUMNS = {
   updated: { label: "Updated", width: 120, render: (l) => text(day(l.updated_at)) },
 }
 
+// For pages where the Business unit took the place of the ICP: the Columns menu does not offer it either.
+const { icp: _icp, ...withoutIcp } = LEAD_COLUMNS
+export const LEAD_COLUMNS_NO_ICP = withoutIcp
+
 const SOURCE_LABEL = {
   gmail: "Gmail", gmail_contact: "Gmail Contact", gmail_calendar: "Gmail Calendar",
   gmail_reply: "Gmail Reply", outreach_reply: "Outreach Reply", web_search: "Web Search",
