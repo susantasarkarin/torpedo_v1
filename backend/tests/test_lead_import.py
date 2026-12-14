@@ -217,6 +217,22 @@ def test_fill_blanks_or_replace():
                       {"email": "a@x.com", "email_status": "Valid"}, False) == {"email_status": "Valid"}
 
 
+def test_a_unit_marked_for_an_upload_wins_over_the_stored_one(ingest):
+    a, b, d = (rec(email=f"{x}@acme.com", name=f"{x} Rao", first_name=x, last_name="Rao", title="Head", **kw)
+               for x, kw in (("Asha", {"business": "BIMwave"}), ("Bela", {}), ("Dev", {"business": "Survey Fieldwork"})))
+    for r in (a, b, d):
+        r["email"] = r["email"].lower()
+    c = make_client([a, b, d])
+    ingest.client = c
+    rows = [["asha@acme.com", "VP"], ["bela@acme.com", "VP"], ["dev@acme.com", "VP"]]
+    p = li.plan(c, ["Email", "Title"], rows, {"email": "Email", "title": "Title"}, default_business="sfw")
+    assert p["summary"]["unit_changed"] == 1 and p["summary"]["updated"] == 2
+    li.run(c, p, "f.csv", by="sam")
+    assert [(x["business"], x["title"]) for x in col(c).docs] == [("Survey Fieldwork", "Head")] * 3  # the title is kept
+    assert col(c).docs[0]["business_how"] == "upload"
+    assert li.match_columns(["Email", "BU"], [["a@x.com", "SFW"]])["business"] == "BU"
+
+
 def test_an_email_that_belongs_to_someone_else_is_not_moved_even_when_replacing():
     asha = {"_id": ObjectId(), "name": "Asha Rao", "linkedin_url": "https://www.linkedin.com/in/asha", "company_name": "Acme"}
     bo = rec(email="b@acme.com", name="Bo Li", first_name="Bo", last_name="Li")
@@ -270,7 +286,7 @@ def test_replace_overwrites_only_when_asked(ingest):
     ingest.client = c
     rows = [["a@acme.com", "Asha Rao", "Acme", "sfw", "VP", "", ""]]
     li.run(c, li.plan(c, HEAD, rows, MAP), "f.csv")
-    assert (col(c).docs[0]["title"], col(c).docs[0]["business"]) == ("Head", "BIMwave")
+    assert (col(c).docs[0]["title"], col(c).docs[0]["business"]) == ("Head", "Survey Fieldwork")  # the unit marked in the file wins
     li.run(c, li.plan(c, HEAD, rows, MAP, replace=True), "f.csv")
     assert (col(c).docs[0]["title"], col(c).docs[0]["business"]) == ("VP", "Survey Fieldwork")
 

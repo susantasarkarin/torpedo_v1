@@ -24,6 +24,10 @@ const preview = (over = {}) => ({
   business_blank: 0, sample: [{ kind: "Person", name: "Asha Rao", email: "asha@example.com", title: "", company: "Acme", business: "sfw" }],
   ...over })
 
+// jsdom draws <dialog> but cannot open it
+HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+HTMLDialogElement.prototype.close ??= function () { this.open = false }
+
 let db
 const calls = (path, method) => authFetch.mock.calls.filter(([u, o]) =>
   new URL(String(u), "http://x").pathname.endsWith(`/api/lead-import${path}`) && (!method || (o?.method || "GET") === method))
@@ -42,8 +46,6 @@ beforeEach(() => {
     if (path === "/records") return reply(200, db.records)
     if (path === "/summary") return reply(200, db.summary)
     if (path === "/business") return db.businessStatus === 200 ? reply(200, { updated: JSON.parse(opts.body).ids.length }) : reply(db.businessStatus, { detail: "Server is busy." })
-    if (path === "/skrapp/pull") return reply(200, { started: true, running: true })
-    if (path.startsWith("/skrapp/lists/")) return reply(200, { business: "bimwave", updated: 5 })
     if (path === "/file/preview") return reply(200, db.preview)
     if (path === "/file/import") return reply(200, { job_id: "j1" })
     if (path.startsWith("/jobs/")) return reply(200, db.job)
@@ -52,6 +54,7 @@ beforeEach(() => {
 })
 
 const open = (at = "/admin/campaign/import") => render(<MemoryRouter initialEntries={[at]}><LeadImportPage /></MemoryRouter>)
+const upload = () => fireEvent.click(screen.getByRole("button", { name: "Upload file" }))
 const drop = () => fireEvent.change(screen.getByLabelText("CSV or Excel file"), { target: { files: [new File(["x"], "people.csv")] } })
 
 describe("Lead Import page", { timeout: 20000 }, () => {
@@ -59,6 +62,7 @@ describe("Lead Import page", { timeout: 20000 }, () => {
     open()
     expect(await screen.findByText("Asha Rao")).toBeInTheDocument()
     expect(screen.getByRole("columnheader", { name: /^Business unit/ })).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: /ICP/ })).toBeNull()
     const select = screen.getByLabelText("Business unit for Asha Rao")
     expect(select).toHaveValue("")
     fireEvent.change(select, { target: { value: "cogentix" } })
@@ -111,26 +115,32 @@ describe("Lead Import page", { timeout: 20000 }, () => {
     expect(calls("/business", "POST").map(([, o]) => JSON.parse(o.body).ids.length)).toEqual([500, 500, 201])
   })
 
-  it("Skrapp tab pulls now and sets a list's Business unit", async () => {
+  it("has no Skrapp on the page, and an old link to that tab shows the people", async () => {
     open("/admin/campaign/import?tab=skrapp")
-    expect(await screen.findByText(/Torpedo pulls every 5 minutes/)).toBeInTheDocument()
-    expect(screen.getByText(/1,200 credits left/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Pull now" }))
-    await waitFor(() => expect(calls("/skrapp/pull", "POST")).toHaveLength(1))
-    fireEvent.click(screen.getByLabelText(/also fill the people/i))
-    fireEvent.change(screen.getByLabelText("Business unit for the list Fieldwork buyers"), { target: { value: "bimwave" } })
-    await waitFor(() => expect(calls("/skrapp/lists/7/business", "PUT")).toHaveLength(1))
-    expect(JSON.parse(calls("/skrapp/lists/7/business")[0][1].body)).toEqual({ business: "bimwave", existing: true })
+    expect(await screen.findByText("Asha Rao")).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/skrapp/i)
+    expect(screen.queryByLabelText(/skrapp/i)).toBeNull()
   })
 
-  it("Skrapp tab shows the last problem", async () => {
-    db.summary = summary({ skrapp: { ...summary().skrapp, last_error: "Skrapp refused the key." } })
-    open("/admin/campaign/import?tab=skrapp")
-    expect(await screen.findByText(/Skrapp refused the key/)).toBeInTheDocument()
+  it("opens the upload as a popup over the people, and closes it", async () => {
+    open()
+    await screen.findByText("Asha Rao")
+    expect(screen.queryByRole("dialog")).toBeNull()
+    upload()
+    const popup = screen.getByRole("dialog", { name: "Upload file" })
+    expect(screen.getByText("Asha Rao")).toBeInTheDocument()
+    fireEvent(screen.getByLabelText("CSV or Excel file"), new Event("cancel", { bubbles: true })) // file chooser dismissed
+    expect(screen.getByRole("dialog")).toBe(popup)
+    fireEvent(popup, new Event("cancel", { cancelable: true })) // Escape
+    expect(screen.queryByRole("dialog")).toBeNull()
+    upload()
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 
   it("previews an upload, re-reads after a column change, imports and shows the result", async () => {
-    open("/admin/campaign/import?tab=upload")
+    open()
+    upload()
     drop()
     expect(await screen.findByText(/Torpedo doesn’t know “Misc”/)).toBeInTheDocument()
     expect(calls("/file/import")).toHaveLength(0)
@@ -147,10 +157,27 @@ describe("Lead Import page", { timeout: 20000 }, () => {
     expect(await screen.findByText("Import finished", {}, { timeout: 5000 })).toBeInTheDocument()
     expect(calls("/file/import")).toHaveLength(1)
     expect(screen.getByText("added")).toBeInTheDocument()
+    const before = calls("/records").length
+    fireEvent.click(screen.getByRole("button", { name: "Show people" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(calls("/records").slice(before).some(([u]) => String(u).includes("origin=file"))).toBe(true))
+  })
+
+  it("asks for a Business unit before importing a file that has none", async () => {
+    db.preview = preview({ business_values: [], business_blank: 2 })
+    open()
+    upload()
+    drop()
+    expect(await screen.findByRole("button", { name: "Choose a Business unit first" })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("Business unit for rows without one"), { target: { value: "sfw" } })
+    await waitFor(() => expect(calls("/file/preview")).toHaveLength(2))
+    expect(calls("/file/preview").map(([, o]) => o.body.get("default_business"))).toEqual(["", "sfw"])
+    await waitFor(() => expect(screen.getByRole("button", { name: "Import 2 people" })).toBeEnabled())
   })
 
   it("takes the same file twice and the newest answer wins", async () => {
-    open("/admin/campaign/import?tab=upload")
+    open()
+    upload()
     const input = screen.getByLabelText("CSV or Excel file")
     const f = new File(["x"], "people.csv")
     fireEvent.change(input, { target: { files: [f] } })

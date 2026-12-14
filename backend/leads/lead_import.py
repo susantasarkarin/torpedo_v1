@@ -41,7 +41,7 @@ COLUMNS: Dict[str, Tuple[str, List[str]]] = {
     "email": ("Email", ["email", "email address", "work email", "business email", "e-mail", "email id", "mail",
                         "primary email", "email 1", "corporate email", "contact email"]),
     # "business unit" is listed before "icp": on a Sales > Leads download the ICP column is the basket, not the unit
-    "business": ("Business unit", ["business unit", "businessunit", "business", "icp segment", "icp", "division",
+    "business": ("Business unit", ["business unit", "businessunit", "business", "bu", "unit", "icp segment", "icp", "division",
                                     "brand", "target business"]),
     "first_name": ("First name", ["first name", "firstname", "given name", "first", "forename"]),
     "last_name": ("Last name", ["last name", "lastname", "surname", "family name", "last"]),
@@ -324,6 +324,7 @@ def clean_row(row: List[str], at: Dict[str, int], business_map: Dict[str, str], 
         key = default_business if (not raw and default_business in BUSINESS_KEYS) else None
     if key:
         d["business"] = LABEL[key]
+        d["_unit_marked"] = True  # a person said so, in the file or on the page: it wins over the stored unit
     d["_business_raw"] = raw
     email = norm_email(d.pop("email", "")).removeprefix("mailto:").strip("<>;, ")
     if email and EMAIL_RE.match(email):
@@ -398,7 +399,8 @@ def match_columns(headers: List[str], rows: List[List[str]]) -> Dict[str, str]:
 # --- what a person changes in a stored record ---------------------------------
 def combine(old: Dict[str, Any], new: Dict[str, Any], replace: bool) -> Dict[str, Any]:
     """The changes `new` makes to `old`: blanks are filled, nothing else moves
-    (an existing business unit is kept). `replace` lets the new non-blank values win."""
+    (a business unit a person marked for an upload does win). `replace` lets the new non-blank values win."""
+    marked = new.get("_unit_marked") and not old.get("_unit_marked")
     out = {}
     for k, v in new.items():
         if k.startswith("_") or k == "email_source" or v in (None, ""):
@@ -406,7 +408,7 @@ def combine(old: Dict[str, Any], new: Dict[str, Any], replace: bool) -> Dict[str
         have = old.get(k)
         if k == "linkedin_url" and _sales_id(v) and _public(linkedin_slug(have)):
             continue  # a Sales Navigator link opens only with a paid seat: a public profile is kept
-        if replace or have in (None, "", [], {}) or \
+        if replace or have in (None, "", [], {}) or (k == "business" and marked) or \
                 (k == "email_status" and str(have).lower() in ("unknown", "pending_pattern")):
             if have != v:
                 out[k] = v
@@ -483,6 +485,8 @@ def decide(col, people: Iterable[Dict[str, Any]], replace: bool = False, stored:
             dec.counts["repeated_in_file"] += 1
             hit = infile.items[m]
             hit.update(combine(hit, d, False))
+            if d.get("_unit_marked"):
+                hit["_unit_marked"] = True
             _merge_marks(hit.setdefault("_marks", {}), d.get("_marks"))
             infile.learn(m, hit)
             continue
@@ -521,6 +525,8 @@ def decide(col, people: Iterable[Dict[str, Any]], replace: bool = False, stored:
     changed = 0
     for n in working:
         ch = {k: v for k, v in working[n].items()}
+        if ch.get("business") and old.get(stored.items[n]["_id"], {}).get("business"):
+            dec.counts["unit_changed"] += 1
         if ch:
             changed += 1
         dec.updates.append((stored.items[n]["_id"], ch, marks.get(n, {})))
@@ -663,6 +669,7 @@ def plan(client, headers: List[str], rows: List[List[str]], mapping: Dict[str, s
     return {
         "dec": dec,
         "summary": {"rows": len(rows), "new": c["new"], "already_stored": c["already_stored"], "updated": c["updated"],
+                    "unit_changed": c["unit_changed"],
                     "repeated_in_file": c["repeated_in_file"], "bad_email": c["bad_email"],
                     "shared_mailbox": c["shared_mailbox"], "skipped": sum(dec.skipped.values()),
                     "skipped_why": dict(dec.skipped)},
