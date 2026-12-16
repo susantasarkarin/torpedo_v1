@@ -21,11 +21,11 @@ export function Metric({ value, format = (v) => v, className = "" }) {
   return <span className={className}>{text}</span>;
 }
 
-export function StatusBadge({ status, openLinks }) {
+export function StatusBadge({ status, openLinks, onClick }) {
   const label = STATUS_LABELS[status] || status || "—";
   // Live, but every supplier link is paused or closed: routing sends nobody here.
   const noLinks = status === "live" && openLinks === 0;
-  return (
+  const inner = (
     <span className="ops-status">
       <span className={`ops-badge ops-badge--${status || "unknown"}`}>{label}</span>
       {noLinks && (
@@ -34,6 +34,12 @@ export function StatusBadge({ status, openLinks }) {
         </span>
       )}
     </span>
+  );
+  if (!onClick) return inner;
+  return (
+    <button type="button" className="ops-status-btn" onClick={onClick} aria-label={`Status: ${label} — click to change`}>
+      {inner}
+    </button>
   );
 }
 

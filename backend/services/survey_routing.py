@@ -160,6 +160,10 @@ def max_attempts() -> int:
         return 3
 
 
+def adhoc_max_attempts() -> int:
+    return 20
+
+
 def privacy_policy_url() -> str:
     return os.getenv("SFW_PRIVACY_POLICY_URL", "https://surveyfieldwork.com/privacy-policy")
 
@@ -597,10 +601,12 @@ async def next_attempt(url_col, projects_col, record: Dict[str, Any], outcome: s
     if not session_id:
         return None
     rid = str(record["_id"])
-    reroutable = outcome in ("TERMINATED", "OVERQUOTA") and routing_enabled() and record.get("sfwBand") != "block"
+    is_adhoc = str((record.get("params") or {}).get("api", "")).lower() == "false"
+    reroutable = outcome in ("TERMINATED", "OVERQUOTA") and (routing_enabled() or is_adhoc) and record.get("sfwBand") != "block"
     session = await db["routing_sessions"].find_one({"_id": session_id}) if reroutable else None
     attempts = len((session or {}).get("attempts") or [])
-    if not session or attempts >= max_attempts():
+    limit = adhoc_max_attempts() if is_adhoc else max_attempts()
+    if not session or attempts >= limit:
         await close_attempt(db, session_id, rid, outcome, final=True)
         return None
     await close_attempt(db, session_id, rid, outcome, final=False)

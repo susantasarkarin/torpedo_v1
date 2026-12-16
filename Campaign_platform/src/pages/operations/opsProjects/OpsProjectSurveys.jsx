@@ -4,6 +4,7 @@ import {
   listSurveys,
   getSurvey,
   getProject,
+  setProjectStatus,
   setSurveyStatus,
   duplicateSurvey,
   downloadTrafficReport,
@@ -40,6 +41,12 @@ const TABS = [
   { key: "cancelled", label: "Cancelled" },
   { key: "auto_paused", label: "Auto-paused" },
   { key: "scheduled", label: "Scheduled" },
+];
+
+const PROJECT_STATUS_OPTIONS = [
+  { value: "live", label: "Live" },
+  { value: "paused", label: "Paused" },
+  { value: "completed", label: "Completed" },
 ];
 
 // auto_paused is set by the system, so it is not offered in the manual status dialog.
@@ -94,6 +101,7 @@ export default function OpsProjectSurveys() {
 
   const [modal, setModal] = useState(null); // { mode: "create" } | { mode: "edit", survey }
   const [statusTarget, setStatusTarget] = useState(null);
+  const [projectStatusTarget, setProjectStatusTarget] = useState(null);
   const [logTarget, setLogTarget] = useState(null);
   const [cleaningOpen, setCleaningOpen] = useState(false);
   const [reconOpen, setReconOpen] = useState(false);
@@ -216,6 +224,17 @@ export default function OpsProjectSurveys() {
     }
   };
 
+  const changeProjectStatus = async (status) => {
+    try {
+      await setProjectStatus(projectStatusTarget.id, status);
+      notifyToast("Project status updated.", "success");
+      setProjectStatusTarget(null);
+      reload();
+    } catch (e) {
+      notifyToast(e.message || "Could not change status.", "error");
+    }
+  };
+
   const onSaved = () => {
     notifyToast(modal?.mode === "edit" ? "Survey saved." : "Survey created.", "success");
     setModal(null);
@@ -246,7 +265,7 @@ export default function OpsProjectSurveys() {
               </dd>
             </div>
             <div><dt>Manager</dt><dd>{project?.managerName || "Unassigned"}</dd></div>
-            <div><dt>Status</dt><dd>{project?.status ? <StatusBadge status={project.status} /> : "—"}</dd></div>
+            <div><dt>Status</dt><dd>{project?.status ? <StatusBadge status={project.status} onClick={() => setProjectStatusTarget(project)} /> : "—"}</dd></div>
           </dl>
         </div>
         <div className="ops-header-actions">
@@ -368,7 +387,7 @@ export default function OpsProjectSurveys() {
                         </Link>
                       </td>
                       <td className="ops-td">{s.surveyNo ?? "—"}</td>
-                      <td className="ops-td"><StatusBadge status={s.status} openLinks={s.openLinks} /></td>
+                      <td className="ops-td"><StatusBadge status={s.status} openLinks={s.openLinks} onClick={() => setStatusTarget(s)} /></td>
                       {METRIC_COLUMNS.map((col) => (
                         <td key={col.key} className="ops-td ops-td--num">
                           <Metric
@@ -488,6 +507,16 @@ export default function OpsProjectSurveys() {
                 .then(setProjectFull)
                 .catch(() => {});
           }}
+        />
+      )}
+
+      {projectStatusTarget && (
+        <StatusChangeModal
+          entityLabel={projectStatusTarget.projectName || "Project"}
+          current={projectStatusTarget.status}
+          options={PROJECT_STATUS_OPTIONS}
+          onClose={() => setProjectStatusTarget(null)}
+          onSubmit={changeProjectStatus}
         />
       )}
     </div>

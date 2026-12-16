@@ -4,6 +4,7 @@ import {
   listSurveySuppliers,
   updateSurveySupplier,
   deleteSurveySupplier,
+  setSurveyStatus,
   downloadTrafficReport,
   saveBlob,
   OpsApiError,
@@ -11,7 +12,7 @@ import {
 import { notify as notifyToast, confirmAction } from "../../../utils/notify";
 import AddSupplierModal from "./AddSupplierModal";
 import AttachLinkModal from "./AttachLinkModal";
-import { Metric, StatusBadge, Breadcrumbs, StateMessage } from "./opsShared";
+import { Metric, StatusBadge, StatusChangeModal, Breadcrumbs, StateMessage } from "./opsShared";
 import { canSeePricing, fmtInt, fmtPct, fmtLoi, openSurveyTestLink, TEST_LINK_TIP } from "./opsUtils";
 import "./opsProjects.css";
 
@@ -137,6 +138,7 @@ export default function OpsSurveySources() {
   const [adding, setAdding] = useState(false);
   const [linkRow, setLinkRow] = useState(null);
   const [reporting, setReporting] = useState(false);
+  const [surveyStatusTarget, setSurveyStatusTarget] = useState(null);
 
   useEffect(() => {
     let ignore = false;
@@ -166,6 +168,17 @@ export default function OpsSurveySources() {
     setData((d) => ({ ...d, items: d.items.map((r) => (r.id === next.id ? next : r)) }));
   const removeRow = (id) =>
     setData((d) => ({ ...d, items: d.items.filter((r) => r.id !== id) }));
+
+  const changeSurveyStatus = async (status) => {
+    try {
+      await setSurveyStatus(surveyStatusTarget.id, status);
+      notifyToast("Survey status updated.", "success");
+      setSurveyStatusTarget(null);
+      setReloadKey((k) => k + 1);
+    } catch (e) {
+      notifyToast(e.message || "Could not change status.", "error");
+    }
+  };
 
   const onReport = async () => {
     setReporting(true);
@@ -202,7 +215,7 @@ export default function OpsSurveySources() {
             <div><dt>Project</dt><dd>{project?.projectName || "—"} {project?.projectNumber ? `(${project.projectNumber})` : ""}</dd></div>
             <div><dt>Manager</dt><dd>{project?.managerName || "Unassigned"}</dd></div>
             <div><dt>Survey no.</dt><dd>{survey?.surveyNo ?? "—"}</dd></div>
-            <div><dt>Survey status</dt><dd>{survey?.status ? <StatusBadge status={survey.status} /> : "—"}</dd></div>
+            <div><dt>Survey status</dt><dd>{survey?.status ? <StatusBadge status={survey.status} onClick={() => setSurveyStatusTarget(survey)} /> : "—"}</dd></div>
           </dl>
         </div>
         <div className="ops-header-actions">
@@ -312,6 +325,16 @@ export default function OpsSurveySources() {
             notifyToast("Link attached.", "success");
             setReloadKey((k) => k + 1); // metrics come from the link, so the list is re-read
           }}
+        />
+      )}
+
+      {surveyStatusTarget && (
+        <StatusChangeModal
+          entityLabel={surveyStatusTarget.surveyName || "Survey"}
+          current={surveyStatusTarget.status}
+          options={SOURCE_STATUS_OPTIONS}
+          onClose={() => setSurveyStatusTarget(null)}
+          onSubmit={changeSurveyStatus}
         />
       )}
     </div>

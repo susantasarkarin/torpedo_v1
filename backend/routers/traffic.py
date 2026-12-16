@@ -3936,10 +3936,8 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                             from urllib.parse import urlencode as _urlencode
                             landing_url = f"{FRONTEND_URL}/takesurvey?{_urlencode({k: v for k, v in params.items() if isinstance(v, str)})}"
                         update_fields["panelReturnUrl"] = landing_url[:2000]
-                session_id = None
-                if survey_routing.routing_enabled():
-                    session_id = await survey_routing.start_session(async_url_collection.database, record, ip_country)
-                    update_fields["routingSessionId"] = session_id
+                session_id = await survey_routing.start_session(async_url_collection.database, record, ip_country)
+                update_fields["routingSessionId"] = session_id
                 await async_url_collection.update_one({"_id": ObjectId(traffic_id)}, {"$set": update_fields})
                 if session_id:
                     await survey_routing.record_attempt(async_url_collection.database, session_id,
