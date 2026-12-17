@@ -82,9 +82,10 @@ SQ_TERMS_NOTE = "Screened out by our qualification before reaching the client su
 #   (empty)         -> traffic.py:3560 falls back to prescreen_fail (screener)
 #   router_link     -> traffic.py:3465/3560, no eligible survey in the country (capacity, NOT sqTerms)
 #   panel_first     -> never written as NOT_ROUTED (traffic.py:3557)
+#   project_closed  -> link paused/closed and no live study fits this person
 # Only the screener reasons feed sqTerms. Their rows carry params.pid == supplier surveyNo
 # (ADHOC flow, params.api "false"), so they are attributable per supplier link.
-SCREENER_NOT_ROUTED_REASONS = ("prescreen_fail", "country")
+SCREENER_NOT_ROUTED_REASONS = ("prescreen_fail", "country", "project_closed")
 WINDOWS = {"p24h": timedelta(hours=24), "p14d": timedelta(days=14)}
 
 # Pure reuse of the traffic_service definitions (no collections bound).
@@ -488,7 +489,9 @@ def _count(records: List[Dict[str, Any]], cutoff: Optional[datetime]) -> Tuple[D
         if _is_screener_out(r):
             c["sqTerms"] += 1
             continue
-        norm = _TS._normalize_status(r.get("status", ""))
+        # never reached the client survey, so not a Term here (the traffic table shows Terminate)
+        turned_away = str(r.get("status") or "").strip().upper() == "NOT_ROUTED"
+        norm = "Incomplete" if turned_away else _TS._normalize_status(r.get("status", ""))
         if norm == "Complete":
             c["completes"] += 1
             created = _TS._safe_parse_datetime(r.get("createdAt"))

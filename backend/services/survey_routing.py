@@ -466,8 +466,8 @@ async def is_full(url_col, project: Dict[str, Any]) -> bool:
 
 async def routable_projects(projects_col, country: str, same_country_any_live: bool = False) -> List[Dict[str, Any]]:
     """Live, routing-enabled projects with a live link for this country, in priority order.
-    same_country_any_live: every live project (routing switch or not) whose country is
-    exactly `country` -- where traffic for a closed project goes (2026-12-03)."""
+    The country must match exactly: no country on either side = no match.
+    same_country_any_live: every live project, routing switch or not -- where traffic for a closed project goes (2026-12-03)."""
     query: Dict[str, Any] = {"is_deleted": {"$ne": True}}
     if not same_country_any_live:
         # on unless switched off: older and imported projects have no routingEnabled field (2026-11-28)
@@ -479,10 +479,7 @@ async def routable_projects(projects_col, country: str, same_country_any_live: b
             continue
         if not (p.get("liveLink") or p.get("clientLink")):
             continue
-        cc = norm_country(p.get("countryCode"))
-        if same_country_any_live and (not country or cc != country):
-            continue
-        if country and cc and cc != country:
+        if not country or norm_country(p.get("countryCode")) != country:
             continue
         out.append(p)
     out.sort(key=lambda p: (_int_or_none(p.get("routingPriority")) or 1000, str(p.get("createdAt") or "")))

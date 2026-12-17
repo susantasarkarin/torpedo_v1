@@ -3842,21 +3842,14 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             if is_project_adhoc_flow:
                 print(f"Strategy: PROJECT-BASED (ADHOC). PID={project_number}, SFWID={traffic_id}")
                 project_doc = await _resolve_live_project_async(project_number)
-                closed_doc = None if project_doc else await _resolve_closed_project_async(project_number)
-                closed_country = survey_routing.norm_country((closed_doc or {}).get("countryCode")) or ip_country
-                if closed_doc and closed_country:
-                    # Closed study: divert to a live project in the same country
-                    print(f"Project {project_number} is closed -> live project in {closed_country}")
-                    route_reason, route_country = "project_closed", closed_country
-                elif not project_doc:
-                    # Paused or missing — same fallback as a closed study (never falls through to CPX/CINT)
-                    print(f"[adhoc] project {project_number} not live/found -> routing fallback in {closed_country}")
-                    route_reason, route_country = "project_closed", closed_country
-                elif not (project_doc.get("liveLink") or project_doc.get("clientLink")):
-                    # Live but no link — same country fallback
-                    _fallback_cc = survey_routing.norm_country(project_doc.get("countryCode")) or ip_country
-                    print(f"[adhoc] project {project_number} has no live link -> routing fallback in {_fallback_cc}")
-                    route_reason, route_country = "project_closed", _fallback_cc
+                if not project_doc or not (project_doc.get("liveLink") or project_doc.get("clientLink")):
+                    # Paused, closed, missing or link-less study: a live study of the same country
+                    # that this person qualifies for, or the vendor's terminate redirect.
+                    study = project_doc or await _find_project_async(project_number) or {}
+                    route_reason = "project_closed"
+                    route_country = survey_routing.norm_country(study.get("countryCode")) or ip_country
+                    print(f"Project {project_number} is {study.get('projectStatus') or 'missing'} "
+                          f"-> live project in {route_country}")
                 else:
                     project_cc = survey_routing.norm_country(project_doc.get("countryCode"))
                     country_ok = not (survey_routing.country_routing_enabled()
@@ -3884,7 +3877,9 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 await async_url_collection.update_one({"_id": ObjectId(traffic_id)}, {"$set": {"prescreen": prescreen}})
 
             # Router link, or the entry project didn't fit: next eligible survey in this country
-            if target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first", "project_closed"):
+            if route_reason == "project_closed" and ip_country and ip_country != route_country:
+                allocation_error = "No survey available"  # respondent is not in the study's country
+            elif target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first", "project_closed"):
                 try:
                     candidates = await asyncio.wait_for(survey_routing.eligible_projects(
                         async_url_collection, projects_col, record, route_country,

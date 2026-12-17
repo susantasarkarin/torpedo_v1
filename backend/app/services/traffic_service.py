@@ -15,7 +15,7 @@ _STATUS_FILTER = {
     "incomplete": ["incomplete", "INCOMPLETE", "CPX_TERMINATED_CINT_FALLBACK",
                    "CPX_FALLBACK", "fallback", "FALLBACK"],
     "terminate": ["terminated", "TERMINATED", "screenout", "SCREENOUT", "out", "OUT",
-                  "quality_terminate", "QUALITY_TERM", "TERMINATE", "terminate"],
+                  "quality_terminate", "QUALITY_TERM", "TERMINATE", "terminate", "NOT_ROUTED"],
 }
 
 
@@ -593,6 +593,8 @@ class TrafficService:
             return "Complete"
         elif "quota" in status_lower or "quotafull" in status_lower or "overquota" in status_lower:
             return "Quota Full"
+        elif status_lower == "not_routed":  # no study fits: sent to the vendor's terminate redirect
+            return "Terminate"
         elif "terminate" in status_lower or "screenout" in status_lower or "term" in status_lower or status_lower == "out":
             return "Terminate"
         elif "incomplete" in status_lower:

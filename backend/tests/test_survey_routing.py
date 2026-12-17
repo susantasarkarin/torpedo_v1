@@ -484,3 +484,37 @@ def test_returning_person_is_not_sent_to_a_study_taken_by_another_link(env):
     url_col.docs.append({"_id": ObjectId(), "assignedSurveyId": "101", "sfwVisitorId": "visitor-0001",
                          "status": "TERMINATED"})
     assert _store(client).json()["survey_id"] == "103"
+
+
+@pytest.mark.parametrize("status", ["pause", "close"])
+def test_diverted_person_must_be_in_the_studys_country(env, status):
+    client, url_col, projects, _ = env
+    projects.docs += [_project("80419", country="IN", projectStatus=status),
+                      _project("90001", country="IN"), _project("90002", country="US")]
+    out = _store(client, country="US").json()
+    assert out["allocation_success"] is False
+    assert out["redirect_url"] == "https://vendor.example/term?x=1&id=v-1"
+    assert url_col.docs[0]["status"] == "NOT_ROUTED"
+
+
+def test_study_without_a_country_gets_no_routed_traffic(env):
+    client, _, projects, _ = env
+    projects.docs += [_project("80419", projectStatus="pause"), _project("90001", country="")]
+    assert _store(client).json()["allocation_success"] is False
+
+
+@pytest.mark.parametrize("crit", [{"ageRanges": [{"min": 18, "max": 30}]}, {"genders": ["m"]}, {"cities": "Mumbai"}])
+def test_paused_study_diverts_only_to_a_study_the_person_qualifies_for(env, crit):
+    client, _, projects, _ = env  # she is 40, f, city not given
+    projects.docs += [_project("80419", projectStatus="pause"),
+                      _project("90001", priority=1, qualification={"enabled": True, **crit})]
+    out = _store(client).json()
+    assert out["allocation_success"] is False and out["redirect_url"].startswith("https://vendor.example/term")
+    projects.docs.append(_project("90002", priority=2))
+    assert _store(client, rid="v-2", visitor="visitor-0002").json()["survey_id"] == "90002"
+
+
+def test_not_routed_shows_as_terminate():
+    from app.services import traffic_service as ts
+    assert ts.TrafficService._normalize_status(None, "NOT_ROUTED") == "Terminate"
+    assert "NOT_ROUTED" in ts.raw_statuses_for("Terminate")
