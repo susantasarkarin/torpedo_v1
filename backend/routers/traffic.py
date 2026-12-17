@@ -3836,26 +3836,23 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             project_doc = None
             target = None        # the project this respondent is sent to
             route_reason = ""    # entry_link | prescreen_fail | country | router_link | project_closed
-            route_country = ip_country
+            no_country_survey = False  # no live project at all in this person's country -> CPX / Cint
             prescreen = None
 
             if is_project_adhoc_flow:
                 print(f"Strategy: PROJECT-BASED (ADHOC). PID={project_number}, SFWID={traffic_id}")
                 project_doc = await _resolve_live_project_async(project_number)
                 if not project_doc or not (project_doc.get("liveLink") or project_doc.get("clientLink")):
-                    # Paused, closed, missing or link-less study: a live study of the same country
-                    # that this person qualifies for, or the vendor's terminate redirect.
-                    study = project_doc or await _find_project_async(project_number) or {}
+                    # Paused, closed, missing or link-less study: a live study in the respondent's
+                    # own country that they qualify for, or the vendor's terminate redirect.
                     route_reason = "project_closed"
-                    route_country = survey_routing.norm_country(study.get("countryCode")) or ip_country
-                    print(f"Project {project_number} is {study.get('projectStatus') or 'missing'} "
-                          f"-> live project in {route_country}")
+                    print(f"Project {project_number} is not live -> live project in {ip_country}")
                 else:
                     project_cc = survey_routing.norm_country(project_doc.get("countryCode"))
                     country_ok = not (survey_routing.country_routing_enabled()
                                       and project_cc and ip_country and project_cc != ip_country)
                     qual_ok, reasons = survey_routing.evaluate(project_doc, answers, profile, bank)
-                    if survey_routing.project_qualification(project_doc, bank)["enabled"] or not country_ok:
+                    if survey_routing.project_qualification(project_doc, bank)["enabled"] or not (country_ok and qual_ok):
                         prescreen = {"surveyNo": str(project_doc.get("surveyNo")), "passed": country_ok and qual_ok,
                                      "reasons": ([] if country_ok else ["country"]) + reasons,
                                      "country": ip_country, "at": datetime.utcnow()}
@@ -3877,18 +3874,20 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                 await async_url_collection.update_one({"_id": ObjectId(traffic_id)}, {"$set": {"prescreen": prescreen}})
 
             # Router link, or the entry project didn't fit: next eligible survey in this country
-            if route_reason == "project_closed" and ip_country and ip_country != route_country:
-                allocation_error = "No survey available"  # respondent is not in the study's country
-            elif target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first", "project_closed"):
+            if target is None and route_reason in ("prescreen_fail", "country", "router_link", "panel_first", "project_closed"):
                 try:
                     candidates = await asyncio.wait_for(survey_routing.eligible_projects(
-                        async_url_collection, projects_col, record, route_country,
+                        async_url_collection, projects_col, record, ip_country,
                         [str(project_number)] if project_number else [],
                         # Panel members: highest chance of completing first (2026-11-24);
                         # live routing-enabled projects without qualifications are included
                         # Ad traffic too (stage 3, 2026-12-05): paid per complete.
                         objective="conversion" if route_reason == "panel_first" or ad_fields.get("paidAds") else "balanced",
                         same_country_any_live=route_reason == "project_closed"), timeout=5.0)
+                    # Ad Traffic never goes to CPX / Cint (owner, 2026-12-06).
+                    if not candidates and is_project_adhoc_flow and ip_country and not ad_fields.get("paidAds"):
+                        no_country_survey = not await survey_routing.routable_projects(
+                            projects_col, ip_country, same_country_any_live=True)
                 except Exception as r_err:
                     candidates = []
                     print(f"[warn] routing lookup failed for {traffic_id}: {r_err}")
@@ -3967,6 +3966,14 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         if session_id:
                             await survey_routing.close_attempt(async_url_collection.database, session_id,
                                                                traffic_id, "SFW_BLOCKED", final=True)
+            elif no_country_survey:
+                # Off the project's books (params.pid) so an exchange complete never counts as ours.
+                country_code = normalize_country_code(record.get("cfIpCountry") or "") or country_code
+                await async_url_collection.update_one(
+                    {"_id": ObjectId(traffic_id)},
+                    {"$set": {"params.api": "true", "params.pid": "", "entryPid": str(project_number),
+                              "entryType": "api_no_country_survey", "countryCode": country_code}})
+                print(f"No live project in {ip_country} for {traffic_id} -> CPX / Cint")
             elif (route_reason or prescreen) and route_reason != "panel_first":
                 await async_url_collection.update_one(
                     {"_id": ObjectId(traffic_id)},
@@ -4183,7 +4190,8 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         # project that was missing, not live, or had no liveLink silently diverted the
         # respondent into CPX: the client's project lost the complete and the traffic
         # was attributed to the wrong source.
-        if is_project_adhoc_flow and not allocation_success:
+        # One exception (owner, 2026-12-17): no live project at all in the respondent's country.
+        if is_project_adhoc_flow and not allocation_success and not no_country_survey:
             print(
                 f"âŒ PROJECT flow failed for pid={project_number}; NOT falling back to "
                 f"CPX/CINT. Reason: {allocation_error}"
@@ -4246,6 +4254,11 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         
         if not allocation_success:
             print(f"[warn] No allocation achieved. Error: {allocation_error}")
+            if no_country_survey:
+                await async_url_collection.update_one(
+                    {"_id": ObjectId(traffic_id)},
+                    {"$set": {"status": "NOT_ROUTED", "notRoutedReason": "no_country_survey",
+                              "updatedAt": datetime.utcnow().isoformat()}})
             # Build vendor terminate redirect so the user is sent back to vendor
             if ad_fields.get("paidAds") and not sfw_blocked and traffic_id:
                 # Ad Traffic dead end (stage 3): no survey fits -> Panel signup, credited

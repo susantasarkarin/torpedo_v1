@@ -93,6 +93,9 @@ QUESTION_LIBRARY: List[Dict[str, Any]] = [
     },
 ]
 _LIBRARY = {q["id"]: q for q in QUESTION_LIBRARY}
+# Owner, 2026-12-17: what a project accepts while it has no age / gender criteria of its own.
+DEFAULT_AGE_RANGE = (18, 99)
+DEFAULT_GENDERS = ("m", "f")
 _CUSTOM_ID = re.compile(r"^q_[A-Za-z0-9_]{3,40}$")
 
 PII_CONSENT_VERSION = "2026-10-03b"
@@ -342,12 +345,21 @@ def age_on(profile: Dict[str, Any], today: Optional[date] = None) -> Optional[in
 
 def evaluate(project: Dict[str, Any], answers: Dict[str, Any], profile: Dict[str, Any],
              bank: Optional[Dict[str, Any]] = None) -> Tuple[bool, List[str]]:
-    """(qualifies, reasons it failed). A project without enabled criteria always qualifies."""
+    """(qualifies, reasons it failed). Without its own age / gender criteria a project takes
+    18-99, male and female; an unknown age or gender only fails criteria a project has set."""
     qual = project_qualification(project, bank)
-    if not qual["enabled"]:
-        return True, []
     answers = answers or {}
     reasons = []
+    if not (qual["enabled"] and qual["ageRanges"]):
+        age = age_on(profile or {})
+        if age is not None and not DEFAULT_AGE_RANGE[0] <= age <= DEFAULT_AGE_RANGE[1]:
+            reasons.append("age")
+    if not (qual["enabled"] and qual["genders"]):
+        gender = str((profile or {}).get("gender") or "").lower()[:1]
+        if gender and gender not in DEFAULT_GENDERS:
+            reasons.append("gender")
+    if not qual["enabled"]:
+        return not reasons, reasons
     if qual["ageRanges"]:
         age = age_on(profile or {})
         if age is None:

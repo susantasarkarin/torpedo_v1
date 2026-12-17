@@ -205,15 +205,18 @@ def test_closed_project_diverts_to_live_project_same_country(env):
         "rerouted_closed", "80419", "80419", "90004")
 
 
-def test_closed_project_keeps_the_projects_country_not_the_ip(env):
+def test_closed_project_diverts_by_the_respondents_own_country(env):
+    """Owner, 2026-12-17: country is the first filter, and it is the person's country."""
     client, _, projects, _ = env
-    projects.docs += [_project("80419", country="US", projectStatus="closed"), _project("90001", country="IN")]
-    assert _store(client, country="IN").json()["allocation_success"] is False
+    projects.docs += [_project("80419", country="US", projectStatus="closed"),
+                      _project("90002", country="US", priority=1), _project("90001", country="IN", priority=2)]
+    assert _store(client, country="IN").json()["survey_id"] == "90001"
 
 
 def test_closed_project_without_a_match_terminates(env):
     client, url_col, projects, _ = env
-    projects.docs.append(_project("80419", country="US", projectStatus="close"))
+    projects.docs += [_project("80419", country="US", projectStatus="close"),
+                      _project("90001", country="US", qualification={"enabled": True, "genders": ["m"]})]  # she is f
     out = _store(client).json()
     assert out["allocation_success"] is False and out["redirect_url"].startswith("https://vendor.example/term")
     assert (url_col.docs[0]["status"], url_col.docs[0]["notRoutedReason"]) == ("NOT_ROUTED", "project_closed")
@@ -486,15 +489,59 @@ def test_returning_person_is_not_sent_to_a_study_taken_by_another_link(env):
     assert _store(client).json()["survey_id"] == "103"
 
 
-@pytest.mark.parametrize("status", ["pause", "close"])
-def test_diverted_person_must_be_in_the_studys_country(env, status):
+class _FakeCpx:
+    def __init__(self, ok=True):
+        self.ok, self.calls = ok, []
+
+    async def async_fetch_and_allocate_for_respondent(self, **kw):
+        self.calls.append(kw)
+        return {"success": self.ok, "entry_link": "https://cpx.example/s", "survey_id": "555", "error": "none"}
+
+
+@pytest.mark.parametrize("status", ["live", "pause", "close"])
+def test_no_live_study_in_the_respondents_country_goes_to_the_api_exchanges(env, monkeypatch, status):
     client, url_col, projects, _ = env
-    projects.docs += [_project("80419", country="IN", projectStatus=status),
-                      _project("90001", country="IN"), _project("90002", country="US")]
+    cpx = _FakeCpx()
+    monkeypatch.setattr(traffic, "cpx_service", cpx)
+    monkeypatch.setenv("COUNTRY_ROUTING_ENABLED", "true")
+    projects.docs += [_project("80419", country="IN", projectStatus=status), _project("90001", country="IN")]
+    out = _store(client, country="US", cc="IN").json()
+    assert (out["allocation_success"], out["source"], out["survey_id"]) == (True, "CPX", "555")
+    assert cpx.calls[0]["country_code"] == "US"  # the real country, not the link's
+    rec = url_col.docs[0]
+    assert (rec["surveySource"], rec["entryType"], rec["entryPid"]) == ("CPX", "api_no_country_survey", "80419")
+    assert (rec["params"]["pid"], rec["params"]["api"]) == ("", "true")  # never counted as ours
+
+
+def test_api_exchange_without_a_survey_still_ends_at_the_vendor_terminate(env, monkeypatch):
+    client, url_col, projects, _ = env
+    monkeypatch.setattr(traffic, "cpx_service", _FakeCpx(ok=False))
+    projects.docs += [_project("80419", country="IN", projectStatus="pause")]
     out = _store(client, country="US").json()
-    assert out["allocation_success"] is False
-    assert out["redirect_url"] == "https://vendor.example/term?x=1&id=v-1"
-    assert url_col.docs[0]["status"] == "NOT_ROUTED"
+    assert out["allocation_success"] is False and out["redirect_url"] == "https://vendor.example/term?x=1&id=v-1"
+    assert (url_col.docs[0]["status"], url_col.docs[0]["notRoutedReason"]) == ("NOT_ROUTED", "no_country_survey")
+
+
+def test_country_has_studies_but_none_fits_is_a_terminate_not_an_api_send(env, monkeypatch):
+    client, _, projects, _ = env
+    cpx = _FakeCpx()
+    monkeypatch.setattr(traffic, "cpx_service", cpx)
+    projects.docs += [_project("80419", projectStatus="pause"),
+                      _project("90001", qualification={"enabled": True, "genders": ["m"]})]  # she is f
+    out = _store(client).json()
+    assert out["allocation_success"] is False and out["redirect_url"].startswith("https://vendor.example/term")
+    assert cpx.calls == []
+
+
+def test_default_criteria_when_none_are_set():
+    born = lambda age: {"birthday_year": date.today().year - age, "birthday_month": 1, "birthday_day": 1}  # noqa: E731
+    open_study = _project("1")
+    assert r.evaluate(open_study, {}, {**born(18), "gender": "m"})[0] and r.evaluate(open_study, {}, {**born(99), "gender": "f"})[0]
+    assert r.evaluate(open_study, {}, {**born(17), "gender": "m"}) == (False, ["age"])
+    assert r.evaluate(open_study, {}, {**born(100), "gender": "m"}) == (False, ["age"])
+    assert r.evaluate(open_study, {}, {**born(40), "gender": "o"}) == (False, ["gender"])
+    women = _project("2", qualification={"enabled": True, "genders": ["f"]})  # age not set -> 18-99
+    assert r.evaluate(women, {}, {**born(100), "gender": "f"}) == (False, ["age"])
 
 
 def test_study_without_a_country_gets_no_routed_traffic(env):
