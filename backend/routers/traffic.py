@@ -3849,9 +3849,14 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     print(f"Project {project_number} is closed -> live project in {closed_country}")
                     route_reason, route_country = "project_closed", closed_country
                 elif not project_doc:
-                    allocation_error = f"Live project not found for number: {project_number}"
+                    # Paused or missing — same fallback as a closed study (never falls through to CPX/CINT)
+                    print(f"[adhoc] project {project_number} not live/found -> routing fallback in {closed_country}")
+                    route_reason, route_country = "project_closed", closed_country
                 elif not (project_doc.get("liveLink") or project_doc.get("clientLink")):
-                    allocation_error = "Project has no live link configured."
+                    # Live but no link — same country fallback
+                    _fallback_cc = survey_routing.norm_country(project_doc.get("countryCode")) or ip_country
+                    print(f"[adhoc] project {project_number} has no live link -> routing fallback in {_fallback_cc}")
+                    route_reason, route_country = "project_closed", _fallback_cc
                 else:
                     project_cc = survey_routing.norm_country(project_doc.get("countryCode"))
                     country_ok = not (survey_routing.country_routing_enabled()
@@ -3863,10 +3868,9 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                                      "country": ip_country, "at": datetime.utcnow()}
                     if country_ok and qual_ok:
                         target, route_reason = project_doc, "entry_link"
-                    elif survey_routing.routing_enabled():
-                        route_reason = "prescreen_fail" if country_ok else "country"
                     else:
-                        allocation_error = "No survey available"
+                        # For non-API studies, always search for another survey — no routing feature flag needed.
+                        route_reason = "prescreen_fail" if country_ok else "country"
             elif panel_first:
                 print(f"Strategy: PANEL MEMBER -> our projects first. country={ip_country}, SFWID={traffic_id}")
                 route_reason = "panel_first"
