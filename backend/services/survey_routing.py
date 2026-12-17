@@ -41,7 +41,8 @@ Entry tracking (url_parameters.entryType): pid_link (panel / vendor link to one 
 Switches (backend/.env):
   SURVEY_ROUTING_ENABLED   router links + re-routing after terminate / quota (default off)
   COUNTRY_ROUTING_ENABLED  IP country must match the project's country (default off)
-  ROUTING_MAX_ATTEMPTS     surveys one respondent may be offered (default 3)
+  ROUTING_MAX_ATTEMPTS     surveys one respondent may be offered (default 3); our own
+                           (api=false) studies use adhoc_max_attempts() instead
 """
 import os
 import re
@@ -488,34 +489,56 @@ async def routable_projects(projects_col, country: str, same_country_any_live: b
     return out
 
 
-async def _already_in(url_col, record: Dict[str, Any], survey_no: str) -> bool:
-    """Has this person (our cookie / _fbp / vendor rid) entered this survey before?"""
+def _client_link(project: Dict[str, Any]) -> str:
+    return str(project.get("liveLink") or project.get("clientLink") or "").strip()
+
+
+async def links_by_study(projects_col, projects: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """{client link: every surveyNo that opens it}. A study has one project per supplier,
+    all pointing at the same client survey, so a person may enter only one of them."""
+    links = sorted({_client_link(p) for p in projects})
+    out: Dict[str, List[str]] = {link: [] for link in links}
+    docs = await projects_col.find(
+        {"$or": [{"liveLink": {"$in": links}}, {"clientLink": {"$in": links}}]}).to_list(length=1000)
+    for d in docs:
+        if _client_link(d) in out and d.get("surveyNo"):
+            out[_client_link(d)].append(str(d["surveyNo"]))
+    return out
+
+
+async def _already_in(url_col, record: Dict[str, Any], survey_nos: List[str]) -> bool:
+    """Has this person (our cookie / _fbp / vendor rid) entered any of these surveys before?"""
     from services.respondent_quality import _strong_key_clauses
     clauses = _strong_key_clauses(record)
     if not clauses:
         return False
     return bool(await url_col.find_one(
-        {"assignedSurveyId": survey_no, "_id": {"$ne": record.get("_id")}, "$or": clauses}, {"_id": 1}))
+        {"assignedSurveyId": {"$in": survey_nos}, "_id": {"$ne": record.get("_id")}, "$or": clauses}, {"_id": 1}))
 
 
 async def eligible_projects(
     url_col, projects_col, record: Dict[str, Any], country: str, exclude: List[str],
-    objective: str = "value", same_country_any_live: bool = False,
+    objective: str = "balanced", same_country_any_live: bool = False, entered: Optional[List[str]] = None,
 ) -> List[Tuple[Dict[str, Any], List[str]]]:
     """Eligible routable projects for this respondent, best first (services/survey_allocation.py).
-    objective="conversion" ranks by chance of completing alone (Panel members)."""
+    objective="conversion" ranks by chance of completing alone (Panel members).
+    entered: surveys already taken in this session; their studies are out under any supplier link."""
     from services import survey_allocation
     answers = record.get("qualificationAnswers") or {}
     profile = record.get("profilingData") or {}
     bank = await load_bank(projects_col.database)
     out = []
-    for project in await routable_projects(projects_col, country, same_country_any_live):
+    projects = await routable_projects(projects_col, country, same_country_any_live)
+    studies = await links_by_study(projects_col, projects)
+    for project in projects:
         survey_no = str(project.get("surveyNo") or "")
-        if not survey_no or survey_no in exclude:
+        links = studies.get(_client_link(project)) or [survey_no]
+        if not survey_no or survey_no in exclude or set(links) & set(entered or []):
             continue
         ok, _ = evaluate(project, answers, profile, bank)
-        if not ok or await is_full(url_col, project) or await _already_in(url_col, record, survey_no):
+        if not ok or await is_full(url_col, project) or await _already_in(url_col, record, links):
             continue
+        project["_links"] = links
         out.append(project)
     return await survey_allocation.rank(url_col, out, profile, objective)
 
@@ -612,8 +635,9 @@ async def next_attempt(url_col, projects_col, record: Dict[str, Any], outcome: s
     await close_attempt(db, session_id, rid, outcome, final=False)
     country = session.get("country") or ""
     # Ad traffic: rank by chance of completing -- we pay the ad platform per complete (stage 3).
-    candidates = await eligible_projects(url_col, projects_col, record, country, list(session.get("tried") or []),
-                                         objective="conversion" if record.get("paidAds") else "value")
+    tried = list(session.get("tried") or [])
+    candidates = await eligible_projects(url_col, projects_col, record, country, tried, entered=tried,
+                                         objective="conversion" if record.get("paidAds") else "balanced")
     if not candidates:
         await close_attempt(db, session_id, rid, outcome, final=True)
         return None

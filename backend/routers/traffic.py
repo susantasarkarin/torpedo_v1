@@ -3892,7 +3892,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         # Panel members: highest chance of completing first (2026-11-24);
                         # live routing-enabled projects without qualifications are included
                         # Ad traffic too (stage 3, 2026-12-05): paid per complete.
-                        objective="conversion" if route_reason == "panel_first" or ad_fields.get("paidAds") else "value",
+                        objective="conversion" if route_reason == "panel_first" or ad_fields.get("paidAds") else "balanced",
                         same_country_any_live=route_reason == "project_closed"), timeout=5.0)
                 except Exception as r_err:
                     candidates = []

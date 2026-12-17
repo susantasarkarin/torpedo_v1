@@ -1,4 +1,4 @@
-"""Survey allocation: value ordering, segment learning, quota-closed skip, fail-open."""
+"""Survey allocation: load balancing, conversion ordering, segment learning, quota-closed skip, fail-open."""
 import asyncio
 from datetime import date, datetime, timedelta
 
@@ -25,8 +25,9 @@ class FakeCursor:
 
 
 class FakeCol:
-    def __init__(self, rows=None, fail=False, docs=None):
+    def __init__(self, rows=None, fail=False, docs=None, load=None):
         self.rows, self.fail, self.calls, self.docs = rows or [], fail, 0, docs or []
+        self.load = [{"_id": no, "n": n} for no, n in (load or {}).items()]
 
     def find(self, query, projection=None):
         return FakeCursor(self.docs)
@@ -35,7 +36,7 @@ class FakeCol:
         self.calls += 1
         if self.fail:
             raise RuntimeError("mongo down")
-        rows = self.rows
+        rows = self.load if pipeline[1]["$group"]["_id"] == "$params.pid" else self.rows
 
         async def gen():
             for r in rows:
@@ -68,12 +69,19 @@ def test_segment_of():
     assert sa.segment_of({}, today) == "?|?"
 
 
-def test_higher_value_first():
-    # same conversion history; higher CPI wins
-    rows = [row("A", "COMPLETE", 10), row("A", "TERMINATED", 30), row("B", "COMPLETE", 10), row("B", "TERMINATED", 30)]
-    out = run(sa.rank(FakeCol(rows), [proj("A", cpi=100), proj("B", cpi=200)], {"gender": "m", "birthday_year": 1995}))
+def test_least_loaded_study_first_whatever_its_cpi_or_conversion():
+    rows = [row("A", "COMPLETE", 30), row("A", "TERMINATED", 10), row("B", "TERMINATED", 9)]
+    out = run(sa.rank(FakeCol(rows, load={"A": 40, "B": 9}), [proj("A", cpi=500), proj("B", cpi=10)], {}))
     assert [p["surveyNo"] for p in out] == ["B", "A"]
     assert out[0]["_alloc"]["rank"] == 1 and out[0]["_alloc"]["of"] == 2
+    assert out[0]["_alloc"]["studyLoad24h"] == 9
+
+
+def test_load_is_counted_per_study_then_per_link():
+    # A1 + A2 open the same client study (12 people); B has 10, so B first, then A's quieter link
+    ps = [{**proj("A1"), "_links": ["A1", "A2"]}, {**proj("A2"), "_links": ["A1", "A2"]}, proj("B")]
+    out = run(sa.rank(FakeCol(load={"A1": 8, "A2": 4, "B": 10}), ps, {}))
+    assert [p["surveyNo"] for p in out] == ["B", "A2", "A1"]
 
 
 def test_converting_project_beats_terminating_one():

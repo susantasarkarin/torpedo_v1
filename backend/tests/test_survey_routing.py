@@ -131,7 +131,8 @@ def test_pid_link_without_criteria_is_unchanged(env):
     out = _store(client).json()
     assert out["allocation_success"] and out["survey_id"] == "80419"
     rec = url_col.docs[0]
-    assert rec["assignedSurveyId"] == "80419" and "prescreen" not in rec and "routingSessionId" not in rec
+    assert rec["assignedSurveyId"] == "80419" and "prescreen" not in rec
+    assert rec["routingSessionId"]  # so a terminate can move on to the next study
     assert rec["entryType"] == "pid_link"  # panel / vendor link to one project, tracked by pid
 
 
@@ -218,10 +219,15 @@ def test_closed_project_without_a_match_terminates(env):
     assert (url_col.docs[0]["status"], url_col.docs[0]["notRoutedReason"]) == ("NOT_ROUTED", "project_closed")
 
 
-def test_paused_project_is_not_diverted(env):
+@pytest.mark.parametrize("entry", [{"projectStatus": "pause"}, {"liveLink": ""}, None])
+def test_paused_linkless_or_missing_project_is_diverted(env, entry):
+    """Owner, 2026-12-17 (replaces 'paused is not diverted', 2026-12-03)."""
     client, _, projects, _ = env
-    projects.docs += [_project("80419", country="US", projectStatus="pause"), _project("90004", country="US")]
-    assert _store(client).json()["allocation_success"] is False
+    projects.docs += [_project("90001", country="IN"), _project("90004", country="US")]
+    if entry is not None:
+        projects.docs.append(_project("80419", country="US", **entry))
+    out = _store(client).json()
+    assert out["allocation_success"] and out["survey_id"] == "90004"
 
 
 def test_router_link_priority_full_and_already_entered(env, monkeypatch):
@@ -291,8 +297,8 @@ def _routed_start(env, monkeypatch, n_projects=4):
     return client, url_col, db, out["id"]
 
 
-def test_terminate_routes_to_next_then_stops_after_three(env, monkeypatch):
-    client, url_col, db, rid1 = _routed_start(env, monkeypatch)
+def test_terminate_routes_through_every_study_then_stops(env, monkeypatch):
+    client, url_col, db, rid1 = _routed_start(env, monkeypatch, n_projects=3)
     resp = client.get("/surveyterminate", params={"rid": rid1}, follow_redirects=False)
     assert resp.headers["location"].startswith("https://client.example/102?rid=")
     rid2 = resp.headers["location"].split("rid=")[1]
@@ -305,7 +311,7 @@ def test_terminate_routes_to_next_then_stops_after_three(env, monkeypatch):
     rid3 = resp.headers["location"].split("rid=")[1]
 
     resp = client.get("/surveyterminate", params={"rid": rid3}, follow_redirects=False)
-    assert resp.headers["location"].startswith("https://vendor.example/term")  # 3 attempts used: final
+    assert resp.headers["location"].startswith("https://vendor.example/term")  # no study left: final
     session = db["routing_sessions"].docs[0]
     assert [a["outcome"] for a in session["attempts"]] == ["TERMINATED", "OVERQUOTA", "TERMINATED"]
     assert session["final"]["outcome"] == "TERMINATED"
@@ -443,10 +449,10 @@ def test_ad_visitor_with_no_fitting_survey_goes_to_panel_signup(env, monkeypatch
     assert _store(client, route=True).json()["redirect_url"].startswith("https://vendor.example/term")
 
 
-def test_ad_visitor_rerouted_then_panel_signup_after_three(env, monkeypatch):
+def test_ad_visitor_rerouted_then_panel_signup_when_no_study_is_left(env, monkeypatch):
     client, url_col, projects, _ = env
     monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
-    projects.docs += [_project(str(100 + i), routing=True, priority=i) for i in range(1, 5)]
+    projects.docs += [_project(str(100 + i), routing=True, priority=i) for i in range(1, 4)]
     rid = _store(client, vid="5725", rid="ad-11", route=True, pii=_AD_PII, utm_source="quora").json()["id"]
     for _ in range(2):
         loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
@@ -454,3 +460,27 @@ def test_ad_visitor_rerouted_then_panel_signup_after_three(env, monkeypatch):
         rid = loc.split("rid=")[1]
     loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
     assert loc.startswith("https://surveyfieldwork.com/join?utm_source=quora")
+
+
+# --- one client study, several supplier links (2026-12-17) ---------------------------
+
+def test_terminated_person_is_not_sent_to_the_same_study_by_another_link(env, monkeypatch):
+    client, _, projects, _ = env
+    same = "https://client.example/study-a?uid="
+    projects.docs += [_project("101", liveLink=same), _project("102", liveLink=same, priority=1),
+                      _project("103", priority=2)]
+    for doc in projects.docs:
+        doc["routingEnabled"] = True
+    rid = _store(client, pid="101").json()["id"]
+    loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+    assert loc.startswith("https://client.example/103")  # never 102: same client survey as 101
+
+
+def test_returning_person_is_not_sent_to_a_study_taken_by_another_link(env):
+    client, url_col, projects, _ = env
+    same = "https://client.example/study-a?uid="
+    projects.docs += [_project("80419", projectStatus="pause"), _project("101", liveLink=same, projectStatus="pause"),
+                      _project("102", liveLink=same, priority=1), _project("103", priority=2)]
+    url_col.docs.append({"_id": ObjectId(), "assignedSurveyId": "101", "sfwVisitorId": "visitor-0001",
+                         "status": "TERMINATED"})
+    assert _store(client).json()["survey_id"] == "103"

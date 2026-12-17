@@ -5,9 +5,11 @@ Before this, the router took the first eligible project by routingPriority / age
 On the first day with routing on (19 Oct), 9 of 18 routed people were sent to
 surveys the client had already closed (quota full) and none completed.
 
-Each eligible project now gets an expected value for this respondent:
-
-    value = CPI x P(complete for this person)
+Routed vendor traffic goes to the least-loaded study first (owner, 2026-12-17): the
+study with the fewest entrants in the last 24 h, counted over all its supplier links,
+then its least-used link. Before that the order was CPI x P(complete), which kept
+sending everyone to one study. P(complete) still orders Panel members and ad traffic,
+breaks ties, and is stored with each decision:
 
   P(complete)  last 48 h of client outcomes for the project, smoothed towards a
                prior (a quarter of the client's stated IR -- 46973 claims 80% and
@@ -30,7 +32,7 @@ completes turned away. A cross-study lookalike (how people like this one do on
 the same client's other studies) and shorter memories (6-24 h) were tried in the
 same replay and ranked no better -- worse on new studies -- so they are not used.
 
-routingPriority still wins where set (lower = first); value orders within it.
+routingPriority still wins where set (lower = first); load orders within it.
 Projects with no CPI get the median CPI of the other candidates.
 The decision is stored on the traffic record as "allocation".
 
@@ -54,6 +56,7 @@ CLOSED_OQ_SHARE_48H = 0.8
 CACHE_SECONDS = 120
 CELL_RUN = 3
 CELL_WINDOW_HOURS = 6
+LOAD_HOURS = 24
 PROBE_MINUTES = 40
 RECENT_CACHE_SECONDS = 15
 
@@ -188,6 +191,25 @@ async def recent_by_cell(url_col, survey_nos: List[str], now: Optional[datetime]
     return out
 
 
+async def recent_entrants(url_col, survey_nos: List[str], now: Optional[datetime] = None) -> Dict[str, int]:
+    """People sent into each survey link over the last 24 h, whatever the outcome (cached 15 s)."""
+    key = ("load",) + tuple(sorted(survey_nos))
+    cached = _CACHE.get(key)
+    if cached and cached[0] > time.time():
+        return cached[1]
+    now = now or datetime.utcnow()
+    out = {no: 0 for no in survey_nos}
+    async for row in url_col.aggregate([
+        {"$match": {"params.pid": {"$in": list(survey_nos)}, "params.api": "false",
+                    "createdAt": {"$gte": now - timedelta(hours=LOAD_HOURS)},
+                    "assignedSurveyId": {"$type": "string"}, "status": {"$in": list(REACHED_CLIENT)}}},
+        {"$group": {"_id": "$params.pid", "n": {"$sum": 1}}},
+    ]):
+        out[str(row["_id"])] = row["n"]
+    _CACHE[key] = (time.time() + RECENT_CACHE_SECONDS, out)
+    return out
+
+
 def prior_rate(project: Dict[str, Any]) -> float:
     ir = _num(project.get("clientIR"))
     return min(0.5, max(0.02, ir / 100.0 * 0.25)) if ir else 0.10
@@ -211,12 +233,13 @@ def _priority(project: Dict[str, Any]) -> int:
 
 
 async def rank(url_col, projects: List[Dict[str, Any]], profile: Dict[str, Any],
-               objective: str = "value") -> List[Dict[str, Any]]:
+               objective: str = "balanced") -> List[Dict[str, Any]]:
     """Eligible projects best-first; quota-closed ones dropped. Each gets project["_alloc"].
 
-    objective "value" (default): routingPriority, then CPI x P(complete).
-    objective "conversion" (SurveyFieldwork Panel members, 2026-11-24): P(complete)
-    for this person's segment only -- no CPI, no routingPriority."""
+    objective "balanced" (default): routingPriority, then fewest recent entrants.
+    objective "conversion" (SurveyFieldwork Panel members, 2026-11-24, and ad traffic):
+    P(complete) for this person's segment only -- no load, no routingPriority.
+    project["_links"]: every supplier link of the same client study (default: just its own)."""
     if len(projects) == 0 or mode() == "priority":
         return projects
     now = datetime.utcnow()
@@ -224,6 +247,8 @@ async def rank(url_col, projects: List[Dict[str, Any]], profile: Dict[str, Any],
     try:
         stats = await project_stats(url_col, survey_nos, now)
         cells = await recent_by_cell(url_col, survey_nos, now)
+        links = {str(p.get("surveyNo")): p.get("_links") or [str(p.get("surveyNo"))] for p in projects}
+        load = await recent_entrants(url_col, sorted({no for nos in links.values() for no in nos}), now)
     except Exception as err:  # never block a respondent over the scoring
         print(f"[warn] allocation stats failed, using priority order: {err}")
         return projects
@@ -244,11 +269,15 @@ async def rank(url_col, projects: List[Dict[str, Any]], profile: Dict[str, Any],
         p["_alloc"] = score(p, s, segment, _num(p.get("cpi")) or fallback_cpi)
         p["_alloc"]["cell"] = cell
         p["_alloc"]["objective"] = objective
+        own = str(p.get("surveyNo"))
+        p["_alloc"]["studyLoad24h"] = sum(load.get(no, 0) for no in links[own])
+        p["_alloc"]["linkLoad24h"] = load.get(own, 0)
         ranked.append(p)
     if objective == "conversion":
         ranked.sort(key=lambda p: -p["_alloc"]["pSegment"])
     else:
-        ranked.sort(key=lambda p: (_priority(p), -p["_alloc"]["value"]))
+        ranked.sort(key=lambda p: (_priority(p), p["_alloc"]["studyLoad24h"], p["_alloc"]["linkLoad24h"],
+                                   -p["_alloc"]["pSegment"]))
     for i, p in enumerate(ranked):
         p["_alloc"]["rank"] = i + 1
         p["_alloc"]["of"] = len(ranked)
