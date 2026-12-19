@@ -122,7 +122,7 @@ async def project_stats(url_col, survey_nos: List[str], now: Optional[datetime] 
     ]
     out = {no: _empty() for no in key}
     today = now.date()
-    async for row in url_col.aggregate(pipeline):
+    async for row in url_col.aggregate(pipeline, hint={"createdAt": -1}):  # see recent_entrants
         k, n = row["_id"], row["n"]
         s = out.get(str(k.get("pid")))
         if s is None:
