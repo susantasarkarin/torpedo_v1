@@ -90,23 +90,25 @@ def test_same_response_sent_twice_counts_once_with_the_latest_answers(world):
     assert s["responses"] == 1 and s["total"]["total"] == 1
 
 
-def test_webhook_needs_its_key(world):
+def test_webhook_needs_no_key(world):
+    assert world.post(HOOK, json=LIVE).status_code == 404  # no dashboard yet
     url = make(world)
-    old = key_for(world, url)
-    for headers in ({}, {"X-Survey-Key": ""}, {"X-Survey-Key": "wrong"}):
-        assert world.post(HOOK, json=LIVE, headers=headers).status_code == 401
-    new = key_for(world, url)
-    assert world.post(HOOK, json=LIVE, headers=old).status_code == 401
-    assert world.post(HOOK, json=LIVE, headers=new).status_code == 200
-    listed = world.get("/api/survey-dashboards").text
-    assert new["X-Survey-Key"] not in listed and "hash" not in listed
+    for i, headers in enumerate(({}, {"X-Survey-Key": ""}, {"X-Survey-Key": "wrong"})):
+        assert world.post(HOOK, json={**LIVE, "responseId": f"k{i}"}, headers=headers).status_code == 200
+    assert world.get(url + "/summary").json()["responses"] == 3
+    assert "hash" not in world.get("/api/survey-dashboards").text
 
 
 def test_webhook_goes_to_its_own_dashboard(world):
     a, b = make(world), make(world)
-    world.post(HOOK, json=LIVE, headers=key_for(world, b))
-    assert world.get(a + "/summary").json()["responses"] == 0
+    world.post(HOOK, json=LIVE, headers=key_for(world, a))  # an old key still picks its dashboard
+    assert world.get(a + "/summary").json()["responses"] == 1
+    world.post(HOOK, json=LIVE)  # no key: the newest
     assert world.get(b + "/summary").json()["responses"] == 1
+    path = next(d["webhookPath"] for d in world.get("/api/survey-dashboards").json()["dashboards"] if a.endswith(d["id"]))
+    world.post(path, json={**LIVE, "responseId": "own"})
+    assert world.get(a + "/summary").json()["responses"] == 2
+    assert world.post(HOOK + "/000000000000000000000000", json=LIVE).status_code == 404
 
 
 def test_setup_mistakes_are_shown_on_the_dashboard(world):

@@ -11,7 +11,8 @@ Survey dashboards: completes by quota, from Zoho Survey's webhook and uploaded e
   GET    /api/survey-dashboards/{id}/download        data as CSV (?completed=true for completes only)
   POST   /api/survey-dashboards/{id}/client-access   new client link (replaces the old one)
   DELETE /api/survey-dashboards/{id}/client-access   close the client page
-  POST   /api/webhooks/zoho-survey                   PUBLIC, key in the X-Survey-Key header: one response
+  POST   /api/webhooks/zoho-survey/{id}              PUBLIC, no key: one response for that dashboard
+  POST   /api/webhooks/zoho-survey                   PUBLIC, no key: the newest dashboard (an old X-Survey-Key still picks its own)
   GET    /api/quota-view/{slug}                      PUBLIC, random link: counts only
 
 Logic: services/survey_dashboards.py.
@@ -48,7 +49,7 @@ def _out(d: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": str(d["_id"]), "name": d["name"], "columns": d["columns"], "completed": d["completed"],
         "countNoStatus": d.get("count_no_status", False), "ageBands": ", ".join(b["label"] for b in d["age_bands"]),
-        "webhookPath": WEBHOOK_PATH, "hasWebhookKey": bool(d.get("webhook")),
+        "webhookPath": f"{WEBHOOK_PATH}/{d['_id']}", "hasWebhookKey": bool(d.get("webhook")),
         "lastLiveAt": S.iso(d.get("last_live_at")), "lastLiveError": d.get("last_live_error"),
         "liveMissing": d.get("live_missing") or [], "lastFileAt": S.iso(d.get("last_file_at")),
         "clientPath": f"/quotas/{client['slug']}" if client else None,
@@ -124,16 +125,17 @@ def close_client(dashboard_id: str):
 
 
 @public_router.post(WEBHOOK_PATH)
-async def zoho_survey(request: Request):
+@public_router.post(WEBHOOK_PATH + "/{dashboard_id}")
+async def zoho_survey(request: Request, dashboard_id: str = ""):
     key = (request.headers.get("x-survey-key") or "").strip()
     raw = b""
     async for chunk in request.stream():
         raw += chunk
         if len(raw) > MAX_WEBHOOK_BYTES:
             raise HTTPException(413, "Too large")
-    result = await run_in_threadpool(_run, S.receive, key, raw)
+    result = await run_in_threadpool(_run, S.receive, key, raw, None, dashboard_id or None)
     if result is None:
-        raise HTTPException(401, "Unknown X-Survey-Key")
+        raise HTTPException(404, "Dashboard not found")
     return result
 
 

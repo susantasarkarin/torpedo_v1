@@ -254,9 +254,18 @@ def parse_payload(raw: bytes) -> Dict[str, Any]:
     return body
 
 
-def receive(key: str, raw: bytes, gd=None) -> Optional[Dict[str, Any]]:
-    """Store one response sent by the survey tool. None when the key is not known."""
+def _webhook_target(key: str, dashboard_id: Optional[str], gd=None) -> Optional[Dict[str, Any]]:
+    """No key needed (owner, 2026-12-19). The dashboard is the one in the URL; on the
+    plain URL it is the one an old key still names, else the newest dashboard."""
+    if dashboard_id:
+        return get(dashboard_id, gd)
     dash = dashboards(gd).find_one({"webhook.key_hash": _digest(key)}) if key else None
+    return dash or next(iter(dashboards(gd).find({}).sort("_id", -1).limit(1)), None)
+
+
+def receive(key: str, raw: bytes, gd=None, dashboard_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Store one response sent by the survey tool. None when there is no dashboard for it."""
+    dash = _webhook_target(key, dashboard_id, gd)
     if not dash:
         return None
     now = datetime.utcnow()

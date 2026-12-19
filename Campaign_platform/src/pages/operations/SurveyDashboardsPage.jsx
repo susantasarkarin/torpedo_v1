@@ -99,7 +99,7 @@ function SettingsForm({ dashboard, busy, onSave, onCancel, onDelete }) {
   );
 }
 
-function WebhookPanel({ dashboard, webhookKey, busy, onNewKey, onHide }) {
+function WebhookPanel({ dashboard, onHide }) {
   const url = window.location.origin + dashboard.webhookPath;
   const rows = [...WEBHOOK_ROWS, ...EXTRA_FIELDS.filter((k) => dashboard.columns[k])
     .map((k) => [k, `${dashboard.columns[k].replace(/\.$/, "")} (${COLUMN_LABELS[k].toLowerCase()})`])];
@@ -117,18 +117,9 @@ function WebhookPanel({ dashboard, webhookKey, busy, onNewKey, onHide }) {
             <tbody>{rows.map(([name, value]) => <tr key={name}><td>{name}</td><td>{value}</td></tr>)}</tbody>
           </table>
         </dd>
-        <dt>Header name</dt>
-        <dd>X-Survey-Key <button className="sdb-link" onClick={() => copy("X-Survey-Key", "Header name")}>Copy</button></dd>
-        <dt>Header value</dt>
-        <dd>{webhookKey
-          ? <>{webhookKey} <button className="sdb-link" onClick={() => copy(webhookKey, "Key")}>Copy</button></>
-          : dashboard.hasWebhookKey ? "Hidden. Replace the key if you no longer have it." : "Create a key first."}</dd>
       </dl>
-      {webhookKey && <p className="sdb-muted">Copy the key now. It is not shown again.</p>}
+      <p className="sdb-muted">No key or header is needed.</p>
       <div className="sdb-actions" style={{ marginTop: 16 }}>
-        <button className={`sdb-btn ${dashboard.hasWebhookKey ? "" : "sdb-btn-main"}`} disabled={busy} onClick={onNewKey}>
-          {dashboard.hasWebhookKey ? "Replace key" : "Create key"}
-        </button>
         <button className="sdb-btn" onClick={onHide}>Hide</button>
       </div>
     </div>
@@ -159,7 +150,6 @@ export default function SurveyDashboardsPage() {
   const [selected, setSelected] = useState(null);
   const [data, setData] = useState(null);
   const [panel, setPanel] = useState(null); // "new" | "settings" | "webhook" | "client"
-  const [shown, setShown] = useState({}); // the webhook key, shown once: {key}
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const fileInput = useRef(null);
@@ -198,7 +188,7 @@ export default function SurveyDashboardsPage() {
     setBusy("");
   };
 
-  const openPanel = (name) => { setPanel(name); setShown({}); };
+  const openPanel = (name) => setPanel(name);
   const choose = (id) => { setSelected(id); setData(null); openPanel(null); };
 
   const save = (body) => run("Saving…", async () => {
@@ -230,10 +220,6 @@ export default function SurveyDashboardsPage() {
     run("Deleting…", async () => { await json(`/${selected}`, "DELETE"); choose(null); });
   };
 
-  const newKey = () => {
-    if (current.hasWebhookKey && !window.confirm("Zoho will be refused until you enter the new key there. Continue?")) return;
-    run("Creating key…", async () => setShown({ key: (await json(`/${selected}/webhook-key`, "POST")).key }));
-  };
   const openClient = () => {
     if (current.clientPath && !window.confirm("The current link will stop working. Continue?")) return;
     run("Creating link…", async () => json(`/${selected}/client-access`, "POST"));
@@ -269,7 +255,7 @@ export default function SurveyDashboardsPage() {
           busy={!!busy} onSave={save} onCancel={() => openPanel(null)} onDelete={remove} />
       )}
       {panel === "webhook" && current && (
-        <WebhookPanel dashboard={current} webhookKey={shown.key} busy={!!busy} onNewKey={newKey} onHide={() => openPanel(null)} />
+        <WebhookPanel dashboard={current} onHide={() => openPanel(null)} />
       )}
       {panel === "client" && current && (
         <ClientPanel dashboard={current} busy={!!busy} onOpen={openClient} onClose={closeClient}
