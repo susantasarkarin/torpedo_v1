@@ -83,6 +83,7 @@ def test_rate_card_uses_verified_ids_only():
     assert rate_card.country_of("ENG_IN") == "IN"
     from routers.pricing import COUNTRY_LANGUAGE_MAP
     assert COUNTRY_LANGUAGE_MAP[8] == "GB" and COUNTRY_LANGUAGE_MAP[16] == "BR"
+    assert COUNTRY_LANGUAGE_MAP[7] == "IN" and 27 not in COUNTRY_LANGUAGE_MAP
 
 
 @pytest.fixture

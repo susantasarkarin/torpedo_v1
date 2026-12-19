@@ -10,8 +10,9 @@ from typing import Any, Dict, List, Optional
 
 # Numeric Cint/Lucid country-language ids, VERIFIED 2026-10-24 against survey
 # names (e.g. id 8 -> 75 of 76 country-named surveys say GB/UK). Unverified
-# ids are dropped rather than guessed.
-VERIFIED_IDS = {9: "US", 5: "AU", 6: "CA", 8: "GB", 11: "DE", 10: "FR", 16: "BR"}
+# ids are dropped rather than guessed. Id 7 = India, checked 2026-12-19: its
+# survey names say India and its median CPI is $0.34 (US id 9: $1.05).
+VERIFIED_IDS = {9: "US", 5: "AU", 6: "CA", 8: "GB", 11: "DE", 10: "FR", 16: "BR", 7: "IN"}
 
 
 def country_of(cl) -> Optional[str]:
