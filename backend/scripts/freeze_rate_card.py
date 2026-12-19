@@ -31,7 +31,19 @@ def main(replace: bool) -> int:
     batch, total = [], 0
     if replace:
         dst.delete_many({})
-    for d in src.find({}, {f: 1 for f in FIELDS} | {"_id": 0}):
+    proj = {f: 1 for f in FIELDS} | {"_id": 0, "raw_data.RPI": 1, "raw_data.BidLengthOfInterview": 1}
+    for d in src.find({}, proj):
+        # Cint kept the price only in raw_data.RPI ({"value": "2.64", ...});
+        # the top-level payout was always 0.
+        raw = d.pop("raw_data", None) or {}
+        rpi = raw.get("RPI") or {}
+        try:
+            d["revenue_per_interview"] = {"value": float(rpi.get("value")),
+                                          "currency_code": rpi.get("currency_code", "USD")}
+        except (TypeError, ValueError):
+            pass
+        if raw.get("BidLengthOfInterview") is not None:
+            d["bid_length_of_interview"] = raw["BidLengthOfInterview"]
         d["source"] = "cint"
         d["frozen_at"] = frozen_at
         batch.append(d)
@@ -42,6 +54,7 @@ def main(replace: bool) -> int:
     if batch:
         dst.insert_many(batch)
         total += len(batch)
+    dst.create_index("survey_id")
     dst.create_index("country_language")
     dst.create_index([("is_live", 1), ("is_active", 1)])
     print(f"froze {total} rate card rows (source rows: {src.estimated_document_count()})")
