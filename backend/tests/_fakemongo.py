@@ -188,7 +188,7 @@ class FakeCollection:
             return _Res(upserted=self.insert_one(base).inserted_id)
         return _Res()
 
-    def aggregate(self, pipeline):
+    def aggregate(self, pipeline, **_kw):
         docs = list(self.docs)
         for stage in pipeline:
             if "$match" in stage:

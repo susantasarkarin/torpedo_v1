@@ -204,7 +204,9 @@ async def recent_entrants(url_col, survey_nos: List[str], now: Optional[datetime
                     "createdAt": {"$gte": now - timedelta(hours=LOAD_HOURS)},
                     "assignedSurveyId": {"$type": "string"}, "status": {"$in": list(REACHED_CLIENT)}}},
         {"$group": {"_id": "$params.pid", "n": {"$sum": 1}}},
-    ]):
+    ], hint={"createdAt": -1}):
+        # hint: left alone, Mongo picked status_1__id_-1 and read ~720k records (4 s), so the
+        # 5 s routing lookup timed out and diverted people were terminated (2026-12-19).
         out[str(row["_id"])] = row["n"]
     _CACHE[key] = (time.time() + RECENT_CACHE_SECONDS, out)
     return out
