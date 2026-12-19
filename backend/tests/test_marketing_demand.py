@@ -184,3 +184,20 @@ def test_near_duplicate_topics_merge():
     r = D.rank_site(gd, SITE, NOW, search=lambda q, k=12, source=None: [] if source else passages(6, text="customer satisfaction survey cost"))
     assert [c["topic"] for c in r["kept"]] == ["customer satisfaction survey"]
     assert r["kept"][0]["demand"] == 280
+
+
+def test_gfk_material_is_method_only_and_commercial_docs_unused():
+    gfk = {"source": "document", "doc_type": "report", "sim": 0.8, "project": "GODREJ",
+           "source_rel": "01. GFK Share Drive\\share drive\\Shweta Team\\GODREJ\\Track.docx",
+           "text": "Brand tracking for GODREJ used 1,200 interviews per wave in 8 cities."}
+    own = {"source": "email", "doc_type": "email_thread", "sim": 0.8, "text": "We ran brand tracking with 300 interviews."}
+    cost = {"source": "document", "doc_type": "costing", "sim": 0.9, "text": "Brand tracking cost sheet 4.50 per complete."}
+    assert D.method_only(gfk) and not D.method_only(own)
+    assert len(D.strong_passages("brand tracking", [gfk, own, cost])) == 2      # the costing sheet is never used
+    assert "METHOD REFERENCE" in D.sources_block([gfk, own]).split("---")[0]
+    probs = " | ".join(D.check_draft({"title": "t", "body_markdown": "Waves had 1,200 interviews [1]. We used 300 [2]."},
+                                     [gfk, own], "COGENTIX"))
+    assert "1200" in probs and "300" not in probs                                # GfK numbers may not be used
+    assert "GODREJ" in " | ".join(D.check_draft({"title": "t", "body_markdown": "Godrej tracked its brand [1]."}, [gfk, own], "COGENTIX"))
+    generic = dict(own, project="Training")
+    assert D.check_draft({"title": "t", "body_markdown": "Training matters for 300 interviews [1]."}, [generic], "COGENTIX") == []

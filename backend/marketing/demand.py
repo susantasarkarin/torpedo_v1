@@ -79,6 +79,25 @@ STOP = set("a an the of for to in on and or with by is are be how what why when 
            "your our my do does can i we you it its this that from at as india uk us usa services service "
            "company companies agency agencies guide 2024 2025 2026 2027".split())
 
+# Owner, 2026-12-17: GfK / client reports, data and case studies are NOT published or presented as Cogentix work
+# (ownership unconfirmed); method know-how may be rewritten in our own words. So passages from the GfK share drive
+# are "method reference only": no numbers, results, brands or project details from them. Commercial documents are
+# never used at all.
+METHOD_ONLY_PREFIXES = ("01. gfk share drive",)
+EXCLUDED_DOC_TYPES = {"costing", "invoice_finance", "contract"}
+GENERIC_PROJECTS = {"proposal", "proposals", "training", "ad hoc", "meeting docs", "data", "reports", "studies",
+                    "03. studies", "misc", "general", "templates", "template", "new folder"}
+
+
+def method_only(p: Dict[str, Any]) -> bool:
+    rel = str(p.get("source_rel") or "").replace("/", "\\").lower().lstrip("\\")
+    return rel.startswith(METHOD_ONLY_PREFIXES)
+
+
+def usable(passages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [p for p in passages if p.get("doc_type") not in EXCLUDED_DOC_TYPES]
+
+
 # Humanness: phrases and habits that make text read as machine-written (from the site review, 2026-12-19)
 STOCK_PHRASES = [
     "in today's", "fast-paced", "ever-evolving", "ever-changing", "rapidly evolving", "landscape", "delve",
@@ -121,7 +140,7 @@ def strong_passages(topic: str, passages: List[Dict[str, Any]]) -> List[Dict[str
     otherwise most of the topic's content words appear in the passage."""
     words = set(_words(topic))
     out = []
-    for p in passages:
+    for p in usable(passages):
         sim = p.get("sim")
         have = set(_words(p.get("text") or ""))
         share = len(words & have) / len(words) if words else 0.0
@@ -313,8 +332,10 @@ BRAND = {"SFW": "Survey Fieldwork", "COGENTIX": "Cogentix Research", "BIM": "BIM
 
 SYSTEM = (
     "You write one blog article for {brand}'s website. Readers: {reader}. "
-    "Write ONLY from the numbered sources: they are the company's own proposals, reports, notes and anonymised "
-    "client mail. Every factual sentence ends with the number of the source it comes from, like [3]. "
+    "Write ONLY from the numbered sources: the company's notes, documents and anonymised client mail. Every "
+    "factual sentence ends with the number of the source it comes from, like [3]. Sources marked METHOD REFERENCE "
+    "come from past work for other organisations: explain the method they describe in your own words, but never "
+    "use their numbers, results, brands, product names or project details, and never present them as our project. "
     "Never add a fact, number, client, place or claim that is not in a source; if the sources do not cover a "
     "point, leave the point out. Never name a client, a person, or any company from the sources: write "
     "'a beverage brand', 'a UK agency' instead. "
@@ -350,6 +371,8 @@ def sources_block(passages: List[Dict[str, Any]]) -> str:
     out = []
     for i, p in enumerate(passages, 1):
         kind = "client mail (anonymised)" if p.get("source") == "email" else (p.get("doc_type") or "document")
+        if method_only(p):
+            kind = "METHOD REFERENCE: method only, no numbers, results, brands or project details"
         out.append(f"[{i}] ({kind}{', ' + str(p['year']) if p.get('year') else ''})\n{_anon(str(p.get('text') or ''))[:1800]}")
     return "\n\n---\n\n".join(out)
 
@@ -364,13 +387,14 @@ def check_draft(d: Dict[str, Any], passages: List[Dict[str, Any]], bu: str) -> L
     bad = sorted({n for n in cites if n < 1 or n > len(passages)})
     if bad:
         probs.append(f"cites sources that do not exist: {bad}")
-    src_text = " ".join(str(p.get("text") or "") for p in passages)
+    src_text = " ".join(str(p.get("text") or "") for p in passages if not method_only(p))   # numbers: own material only
     src_nums = set(_NUM.findall(src_text.replace(",", "")))
     invented = sorted({n for n in _NUM.findall(re.sub(r"\[\d+\]", "", body).replace(",", ""))
                        if n not in src_nums and not (len(n) == 4 and n.startswith("20"))})
     if invented:
         probs.append(f"numbers not in any source: {invented[:8]}")
     names = {str(p.get(k)).strip() for p in passages for k in ("counterparty", "project") if p.get(k)}
+    names = {n for n in names if n.lower() not in GENERIC_PROJECTS}
     leaked = sorted(n for n in names if len(n) > 3 and re.search(r"\b" + re.escape(n) + r"\b", body, re.I))
     if leaked:
         probs.append(f"names a client or project from the sources: {leaked[:5]}")
