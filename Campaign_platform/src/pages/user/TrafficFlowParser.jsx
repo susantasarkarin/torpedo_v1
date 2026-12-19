@@ -278,18 +278,17 @@ function generateTransId() {
   });
 }
 
-// Fetch client IP - MUST use external IPv4 service for CPX compatibility
-// CPX validates IP: API call IP must match survey click IP
-// CloudFlare headers often return IPv6, but CPX sees IPv4 when user clicks
+// Fetch client IP - prefer an external IPv4 service
+// CloudFlare headers often return IPv6, while survey platforms see the IPv4 click
 // So we MUST use an external IPv4 service to get the correct IP
 async function fetchClientIP() {
-  // Try IPv4 services FIRST (required for CPX)
+  // Try IPv4 services first
   const ipv4Result = await fetchClientIPv4();
   if (ipv4Result.ip) {
     return ipv4Result;
   }
   
-  // Fallback to server-side headers (may return IPv6 - not ideal for CPX)
+  // Fallback to server-side headers (may return IPv6)
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
@@ -314,8 +313,8 @@ async function fetchClientIP() {
   return { ip: null, source: null };
 }
 
-// Fetch IPv4 specifically - CRITICAL for CPX
-// These services return IPv4 which matches what CPX sees when user clicks survey
+// Fetch IPv4 specifically
+// These services return the IPv4 address the respondent clicks through with
 // Also extracts country code from ipinfo.io for validation against URL country
 // OPTIMIZED: All services race in parallel - fastest response wins
 async function fetchClientIPv4() {
@@ -568,7 +567,7 @@ export default function TrafficFlowParser() {
   const inAppLoggedRef = useRef(false);
   const [answers, setAnswers] = useState({});
   const [pii, setPii] = useState({ firstName: "", lastName: "", phone: "", verifyConsent: false, panelConsent: false });
-  // NOTE: retryCount removed - CPX forbids retries (each API call binds identity)
+  // NOTE: no automatic retries - each /api/store call creates a traffic record
   const currentTransIdRef = useRef(null);
   // Ad clicks can't carry a per-person rid in the ad URL: minted once per visit,
   // so a pre-screen terminate and the survey entry share it.
@@ -588,7 +587,7 @@ export default function TrafficFlowParser() {
   // TASK 8: Frontend Click Safety - Debounce Protection
   // ============================================
   // Prevents double-click/rapid-click from triggering multiple API calls
-  // CPX binds identity on each API call - multiple calls = multiple identities = rejection
+  // Each call creates a traffic record - multiple calls = duplicate entries
   const isClickProcessingRef = useRef(false);
   const lastClickTimeRef = useRef(0);
   const CLICK_DEBOUNCE_MS = 2000; // 2 second debounce window
@@ -737,7 +736,7 @@ export default function TrafficFlowParser() {
     // ============================================
     // TASK 8: Frontend Click Safety - Debounce Check
     // ============================================
-    // Block rapid clicks to prevent multiple API calls (CPX binds identity per call)
+    // Block rapid clicks to prevent multiple API calls
     const now = Date.now();
     const timeSinceLastClick = now - lastClickTimeRef.current;
 
@@ -777,7 +776,7 @@ export default function TrafficFlowParser() {
       // ============================================
       // Mobile carriers (Jio, Airtel) rotate IPs frequently (30-60 seconds)
       // Prefetched IP from page load may be stale by the time user clicks
-      // CPX validates: API call IP MUST match survey click IP
+      // Send the browser-collected IP so the record matches the click
       // Solution: Fetch FRESH IP + fingerprint simultaneously
       console.log("🔄 Fetching FRESH IP + fingerprint in parallel...");
       const [ipResult_raw, fingerprint] = await Promise.all([
@@ -863,7 +862,7 @@ export default function TrafficFlowParser() {
           fingerprintComponents: fingerprint?.components || {},
           fingerprintSource: "client",
           trans_id: transId,
-          // CPX User Profiling Parameters (CRITICAL for demographic survey matching);
+          // Respondent profile (date of birth, gender, postcode) for study targeting;
           // panel members' come from their profile on the server.
           ...(born ? {
             birthday_day: born.day,
@@ -921,7 +920,7 @@ export default function TrafficFlowParser() {
 
         // Check if survey was allocated successfully
         if (allocationSuccess && entryLink) {
-          // CRITICAL: Do NOT modify the CPX href. Use server-side HTTP redirect.
+          // Server-side HTTP redirect to the stored entry link (path keeps its old name).
           window.location.href = buildApiUrl(`/cpx/redirect?id=${objectId}`);
         } else {
           // NO SURVEYS AVAILABLE — redirect to vendor terminate URL
@@ -964,16 +963,6 @@ export default function TrafficFlowParser() {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlParams, fullUrl, landing, answers, pii, botAnswer, botTrap, dob, gender, email, postal, stateValue, cityValue, townValue, knownProfile, countryCode]);
-
-  // A panel member back from our own projects (after=projects) goes straight on to
-  // CPX / Cint: nothing to ask them, so don't make them press Proceed again.
-  const autoContinuedRef = useRef(false);
-  useEffect(() => {
-    if (autoContinuedRef.current || !landing || !urlParams || urlParams.after !== "projects") return;
-    if (!landing.knownProfile || (landing.questions || []).length || landing.pii?.required) return;
-    autoContinuedRef.current = true;
-    handleStore();
-  }, [landing, urlParams, handleStore]);
 
   // Is the current page answered? Returns an error message, or "" when it is.
   const pageProblem = () => {
@@ -1266,7 +1255,7 @@ export default function TrafficFlowParser() {
             textAlign: "left",
             wordBreak: "break-all"
           }}>
-            <h4 style={{ margin: "0 0 10px 0", color: "#666" }}>🔧 CPX Diagnostic Info</h4>
+            <h4 style={{ margin: "0 0 10px 0", color: "#666" }}>🔧 Diagnostic Info</h4>
             <div><strong>IP Address:</strong> {diagnosticData.ip}</div>
             <div><strong>IP Source:</strong> {diagnosticData.ipSource}</div>
             <div><strong>Country Code:</strong> {diagnosticData.countryCode}</div>

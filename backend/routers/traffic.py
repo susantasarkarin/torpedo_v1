@@ -24,7 +24,6 @@ import re
 from database import (
     get_async_url_parameters_collection,
     get_async_vendors_collection,
-    get_async_cpx_callback_logs_collection,
     get_async_collection,
     DB_EMAIL_AUTOMATION,
     COL_PROJECTS,
@@ -109,90 +108,6 @@ def invalidate_traffic_cache():
     """Clear traffic list cache after mutations (inserts, updates, deletes)"""
     _traffic_list_cache.clear()
 
-# â”€â”€ CINT per-survey metrics cache (for completion-weighted allocation) â”€â”€â”€â”€â”€â”€â”€â”€
-_cint_metrics_cache: Dict[str, dict] = {}  # survey_id â†’ {allocations, completions, terminations, ...}
-_cint_metrics_cache_ts: float = 0.0
-_CINT_METRICS_CACHE_TTL = 120  # refresh every 2 minutes
-
-# -- CINT per-buyer stats cache -------------------------------------------
-_cint_buyer_stats_cache: Dict[str, dict] = {}  # buyer_name -> stats
-_cint_buyer_stats_cache_ts: float = 0.0
-_CINT_BUYER_STATS_CACHE_TTL = 300  # refresh every 5 minutes
-
-
-def _refresh_cint_metrics_cache():
-    """Bulk-read cint_metrics (+ join cint_surveys for enrichment) into memory."""
-    global _cint_metrics_cache, _cint_metrics_cache_ts
-    from db import cint as _cint_db
-    try:
-        cint_db = _cint_db()
-        col = cint_db["cint_metrics"]
-        docs = col.find({}, {
-            "survey_id": 1, "allocations": 1, "completions": 1,
-            "terminations": 1, "entrants_n": 1, "quality_term_n": 1,
-            "overquota_n": 1, "current_active_entrants": 1,
-            "internal_conversion": 1, "functional_conversion": 1,
-            "survey_status": 1, "deactivated_at": 1, "global_conv_at_deactivation": 1,
-            "buyer_name": 1, "tloi": 1,
-            "last_allocation": 1, "last_completion": 1,
-        })
-        new_cache = {}
-        for doc in docs:
-            sid = str(doc.get("survey_id", ""))
-            if sid:
-                new_cache[sid] = doc
-        if new_cache:
-            survey_ids_int = [int(k) for k in new_cache if k.isdigit()]
-            surveys_col = cint_db["cint_surveys"]
-            for sdoc in surveys_col.find(
-                {"survey_id": {"$in": survey_ids_int}},
-                {"survey_id": 1, "total_remaining": 1, "conversion": 1,
-                 "account_name": 1, "termination_length_of_interview": 1, "is_active_in_pool": 1},
-            ):
-                sid = str(sdoc.get("survey_id", ""))
-                if sid in new_cache:
-                    new_cache[sid].setdefault("total_remaining", sdoc.get("total_remaining") or 0)
-                    new_cache[sid].setdefault("global_conv", sdoc.get("conversion") or 0)
-                    new_cache[sid].setdefault("buyer_name", sdoc.get("account_name") or "")
-                    if new_cache[sid].get("tloi") is None:
-                        new_cache[sid]["tloi"] = sdoc.get("termination_length_of_interview")
-                    new_cache[sid]["is_active_in_pool"] = sdoc.get("is_active_in_pool", True)
-        _cint_metrics_cache = new_cache
-        _cint_metrics_cache_ts = time.time()
-    except Exception as exc:
-        print(f"cint_metrics cache refresh failed: {exc}")
-
-
-def _refresh_buyer_stats_cache():
-    """Bulk-read cint_buyer_stats into memory."""
-    global _cint_buyer_stats_cache, _cint_buyer_stats_cache_ts
-    from db import cint as _cint_db
-    try:
-        col = _cint_db()["cint_buyer_stats"]
-        new_cache = {}
-        for doc in col.find({}, {"buyer_name": 1, "total_sessions": 1, "total_completes": 1, "conversion_rate": 1}):
-            name = doc.get("buyer_name", "")
-            if name:
-                new_cache[name] = doc
-        _cint_buyer_stats_cache = new_cache
-        _cint_buyer_stats_cache_ts = time.time()
-    except Exception as exc:
-        print(f"cint_buyer_stats cache refresh failed: {exc}")
-
-
-def _get_buyer_stats(buyer_name: str) -> Optional[dict]:
-    """Get cached buyer stats. Refreshes cache if stale."""
-    if time.time() - _cint_buyer_stats_cache_ts > _CINT_BUYER_STATS_CACHE_TTL:
-        _refresh_buyer_stats_cache()
-    return _cint_buyer_stats_cache.get(buyer_name)
-
-
-def _get_cint_metrics(survey_id: str) -> Optional[dict]:
-    """Get cached cint_metrics for a survey. Refreshes cache if stale."""
-    if time.time() - _cint_metrics_cache_ts > _CINT_METRICS_CACHE_TTL:
-        _refresh_cint_metrics_cache()
-    return _cint_metrics_cache.get(str(survey_id))
-
 # Configuration for traffic flow redirects - always from environment file
 FRONTEND_URL = os.getenv("FRONTEND_URL", "https://torpedo.cogentixresearch.com")
 
@@ -203,12 +118,7 @@ ZOHO_QUOTA_URL = f"{FRONTEND_URL}/nosurvey"
 # This will be injected from main.py
 url_parameters_collection: Optional[Collection] = None
 traffic_service: Optional[Any] = None
-survey_allocation_service: Optional[Any] = None
-cpx_service: Optional[Any] = None
-cint_service: Optional[Any] = None  # CINT service for direct survey allocation
 vendors_collection: Optional[Collection] = None
-cpx_callback_logs_collection: Optional[Collection] = None
-cpx_postback_logs_collection: Optional[Collection] = None  # S2S postback logs for verification
 projects_collection: Optional[Collection] = None
 finance_customers_collection: Optional[Collection] = None
 
@@ -223,26 +133,6 @@ def set_traffic_service(service: Any):
     """Set the traffic service instance from main.py"""
     global traffic_service
     traffic_service = service
-
-
-def set_survey_allocation_service(service: Any):
-    """Set the survey allocation service instance"""
-    global survey_allocation_service
-    survey_allocation_service = service
-
-
-def set_cpx_service(service: Any):
-    """Set the CPX service instance for survey allocation"""
-    global cpx_service
-    cpx_service = service
-    if cpx_service and hasattr(cpx_service, '_async_client'):
-        cpx_service._async_client = _get_cpx_async_client()
-
-
-def set_cint_service(service: Any):
-    """Set the CINT service instance for survey allocation"""
-    global cint_service
-    cint_service = service
 
 
 def set_vendors_collection(collection: Collection):
@@ -261,18 +151,6 @@ def set_finance_customers_collection(collection: Collection):
     """Set finance customers collection from main.py."""
     global finance_customers_collection
     finance_customers_collection = collection
-
-
-def set_cpx_callback_logs_collection(collection: Collection):
-    """Set the CPX callback logs MongoDB collection from main.py"""
-    global cpx_callback_logs_collection
-    cpx_callback_logs_collection = collection
-
-
-def set_cpx_postback_logs_collection(collection: Collection):
-    """Set the CPX S2S postback logs collection for verification"""
-    global cpx_postback_logs_collection
-    cpx_postback_logs_collection = collection
 
 
 def _normalize_project_status(value: Any) -> str:
@@ -484,6 +362,12 @@ def _panel_signed_redirect(redirect_url: str, traffic_record: Dict[str, Any]) ->
     return urlunparse(parsed._replace(query=urlencode({k: v[0] for k, v in params.items()})))
 
 
+def _panel_no_survey_url(terminate_url: str) -> str:
+    """The Panel's terminate return, pointed at its no-survey return instead
+    (/api/surveys/redirect/nosurvey): nothing was attempted, so no screen-out."""
+    return terminate_url.replace("/api/surveys/redirect/terminate", "/api/surveys/redirect/nosurvey", 1)
+
+
 async def _build_project_entry_link(project_doc: Dict[str, Any], rid: str) -> tuple:
     """(client live link with this RID injected, client variable used)."""
     try:
@@ -566,1229 +450,6 @@ def _build_vendor_redirect_url(
 
 
 # ============================================
-# CINT FALLBACK HELPERS (module-level)
-# ============================================
-# Map 2-letter country code to CINT CountryLanguageID
-CINT_COUNTRY_LANGUAGE_MAP = {
-    "us": 9, "gb": 8, "uk": 8, "in": 7, "au": 5, "ca": 6,
-    "de": 4, "fr": 5, "es": 6, "mx": 115, "br": 108, "it": 11,
-    "nl": 10, "za": 49, "sg": 50, "nz": 57, "ph": 58, "ie": 43,
-}
-
-CINT_API_BASE = "https://api.samplicio.us"
-CINT_CALLBACK_BASE = "https://torpedo.cogentixresearch.com"
-
-# ============== SHARED HTTP CLIENT (Connection Pooling) ==============
-# Reuse connections across requests instead of creating new client per call
-_cint_http_client: Optional[httpx.Client] = None
-
-_cint_async_client: Optional[httpx.AsyncClient] = None
-_cpx_async_client: Optional[httpx.AsyncClient] = None
-
-def _get_cint_async_client() -> httpx.AsyncClient:
-    """Get or create a shared httpx.AsyncClient for CINT with connection pooling."""
-    global _cint_async_client
-    if _cint_async_client is None or _cint_async_client.is_closed:
-        _cint_async_client = httpx.AsyncClient(
-            timeout=15.0,
-            limits=httpx.Limits(
-                max_connections=1000,       # High connection limit for 10k users
-                max_keepalive_connections=200,
-                keepalive_expiry=60
-            ),
-            follow_redirects=False
-        )
-    return _cint_async_client
-
-
-def _get_cpx_async_client() -> httpx.AsyncClient:
-    """Get or create a shared httpx.AsyncClient for CPX with connection pooling."""
-    global _cpx_async_client
-    if _cpx_async_client is None or _cpx_async_client.is_closed:
-        _cpx_async_client = httpx.AsyncClient(
-            timeout=10.0,
-            limits=httpx.Limits(
-                max_connections=1000,
-                max_keepalive_connections=200,
-                keepalive_expiry=60
-            ),
-            follow_redirects=False
-        )
-    return _cpx_async_client
-
-
-def _get_cint_client() -> httpx.Client:
-    """Get or create a shared httpx.Client with connection pooling."""
-    global _cint_http_client
-    if _cint_http_client is None or _cint_http_client.is_closed:
-        _cint_http_client = httpx.Client(
-            timeout=5.0,
-            limits=httpx.Limits(
-                max_connections=20,
-                max_keepalive_connections=10,
-                keepalive_expiry=30
-            ),
-            follow_redirects=False
-        )
-    return _cint_http_client
-
-
-def _cint_price(survey: dict) -> float:
-    """Price per complete (USD) of an offerwall survey. Cint sends it as
-    RPI = {"value": "0.85", "currency_code": "USD"}; older payloads had CPI / payout.
-    Read only CPI / payout before 2026-10-22, every survey priced at $0 and failed
-    the CPI floor (0/297 India surveys passed), so the Cint fallback never sent anyone."""
-    for key in ("CPI", "payout", "RPI"):
-        value = survey.get(key)
-        if isinstance(value, dict):
-            value = value.get("value")
-        try:
-            price = float(value)
-        except (TypeError, ValueError):
-            continue
-        if price > 0:
-            return price
-    return 0.0
-
-
-# What the SurveyFieldwork Panel pays a member for a complete, in USD, by survey
-# length (copy of sfw_panel backend/src/config/currency.js, owner 2026-10-14:
-# 100 points = Rs 10 / GBP 1 / USD 1; GBP and INR at its fixed rates). A panel
-# member is only offered a Cint survey that pays us more than we pay them.
-_PANEL_PAY_USD_BY_LOI = {
-    "IN": [(5, 5 / 96.73), (10, 8 / 96.73), (15, 12 / 96.73), (20, 15 / 96.73), (30, 20 / 96.73), (10**6, 25 / 96.73)],
-    "UK": [(5, 0.25 * 127.89 / 96.73), (10, 0.40 * 127.89 / 96.73), (15, 0.60 * 127.89 / 96.73),
-           (20, 0.80 * 127.89 / 96.73), (30, 1.00 * 127.89 / 96.73), (10**6, 1.25 * 127.89 / 96.73)],
-    "US": [(5, 0.25), (10, 0.40), (15, 0.60), (20, 0.80), (30, 1.00), (10**6, 1.25)],
-}
-PANEL_VENDOR_IDS = {v.strip() for v in os.getenv("SFW_PANEL_VENDOR_IDS", "2656").split(",") if v.strip()}
-
-
-def _panel_member_price_floor(country: str):
-    """Minimum Cint price for a panel member's survey: their reward x margin (default 1.2)."""
-    table = _PANEL_PAY_USD_BY_LOI.get("UK" if (country or "").upper() == "GB" else (country or "").upper(),
-                                      _PANEL_PAY_USD_BY_LOI["US"])
-    margin = float(os.getenv("PANEL_CINT_MARGIN", "1.2"))
-
-    def floor(survey: dict) -> float:
-        try:
-            loi = float(survey.get("LengthOfInterview") or survey.get("BidLengthOfInterview") or 0)
-        except (TypeError, ValueError):
-            loi = 0
-        loi = loi if loi > 0 else 30  # unknown length: price it as a long survey
-        return next(pay for max_loi, pay in table if loi <= max_loi) * margin
-    return floor
-
-
-def _apply_cint_quality_filter(surveys: list, respondent_age: Optional[int] = None, relaxed: bool = False) -> list:
-    """
-    Filter an offerwall survey list by IR/conversion quality floors and optional age qualification.
-
-    Falls back gracefully: strict(quality+age) -> age+CPI -> quality-only.
-    Pass 4 (fully unfiltered) is intentionally omitted -- sending traffic to surveys below all
-    quality floors damages panel quality and conversion metrics.
-
-    relaxed=True: uses lower floors intended for the CPX-terminated fallback path where any
-    survey is better than terminating the respondent (e.g. India CPI is naturally low).
-    """
-    if relaxed:
-        min_ir = int(os.getenv("MIN_CINT_FALLBACK_IR", "0"))
-        min_conv = float(os.getenv("MIN_CINT_FALLBACK_CONV", "0"))
-        min_cpi = float(os.getenv("MIN_CINT_FALLBACK_CPI", "0.05"))
-    else:
-        min_ir = int(os.getenv("MIN_CINT_IR", "15"))
-        min_conv = float(os.getenv("MIN_CINT_CONVERSION", "0.10"))
-        min_cpi = float(os.getenv("MIN_CINT_CPI", "0.75"))
-
-    def _passes_quality(s: dict) -> bool:
-        ir = float(s.get("IR") or s.get("BidIncidence") or 0)
-        conv = float(s.get("Conversion") or 1.0)  # default 1.0 when absent -- no conversion penalty
-        cpi = _cint_price(s)
-        return ir >= min_ir and conv >= min_conv and cpi >= min_cpi
-
-    def _passes_cpi(s: dict) -> bool:
-        """Minimal CPI floor -- always enforced even in relaxed passes."""
-        return _cint_price(s) >= min_cpi
-
-    def _passes_age(s: dict) -> bool:
-        """Filter by survey_qualifications age precode (question_id 42). Skip if no qual data."""
-        if respondent_age is None:
-            return True
-        for q in (s.get("survey_qualifications") or []):
-            qid = q.get("question_id") or q.get("QuestionID")
-            if qid == 42:
-                precodes = q.get("precodes") or q.get("PreCodes") or []
-                if precodes and str(respondent_age) not in [str(p) for p in precodes]:
-                    return False
-        return True
-
-    total = len(surveys)
-    print(f"   CINT quality filter: {total} input surveys, thresholds IR>={min_ir}% conv>={min_conv} CPI>=${min_cpi}, age={respondent_age}")
-
-    # Pass 1 -- strict: quality + age
-    strict = [s for s in surveys if _passes_quality(s) and _passes_age(s)]
-    if strict:
-        print(f"   CINT filter pass 1 (strict): {len(strict)}/{total} candidates")
-        return strict
-
-    # Pass 2 -- relax IR/conv floors, keep CPI floor + age constraint
-    if respondent_age is not None:
-        age_cpi = [s for s in surveys if _passes_cpi(s) and _passes_age(s)]
-        if age_cpi:
-            print(f"   CINT filter pass 2 (age+CPI): {len(age_cpi)}/{total} candidates (IR/conv floors relaxed)")
-            return age_cpi
-
-    # Pass 3 -- keep quality floor, drop age constraint
-    quality_only = [s for s in surveys if _passes_quality(s)]
-    if quality_only:
-        print(f"   CINT filter pass 3 (quality-only): {len(quality_only)}/{total} candidates (age constraint dropped)")
-        return quality_only
-
-    # No surveys pass any floor -- return empty (do NOT fall back to unfiltered pool)
-    print(f"   CINT filter: 0/{total} surveys pass quality floors -- no candidates (refusing unfiltered fallback)")
-    return []
-
-def _score_cint_survey(survey: dict, respondent_age: Optional[int] = None) -> float:
-    """Score a CINT survey for smart ordering (higher = better completion chance).
-
-    Weights (configurable via env vars):
-      - Functional conversion (45): global until 20 internal sessions, then internal
-      - RPCM = RPC / LOI (25): revenue per respondent-minute
-      - CPI (15): absolute payout value
-      - LOI penalty (-10): penalize long surveys
-      - TLOI penalty (-5): penalize surveys with late terminations (TLOI > 50% of LOI)
-      - Buyer score (+5): bonus for historically high-converting buyers
-      - Age-match bonus (+5): additional boost when age precodes match respondent
-    """
-    loi = float(survey.get("LengthOfInterview") or survey.get("LOI") or survey.get("BidLengthOfInterview") or 10)
-    rpc = float(survey.get("RevenuePerClick") or survey.get("RPC") or 0)
-    cpi = _cint_price(survey)
-    global_conv = float(survey.get("Conversion") or 0)
-
-    survey_num = str(survey.get("SurveyNumber") or "")
-    metrics = _get_cint_metrics(survey_num) if survey_num else None
-
-    # Fast-path: surveys marked inactive are guaranteed excluded from routing
-    if metrics and metrics.get("survey_status") == "inactive":
-        return -999.0
-    # Fast-path: surveys excluded from the pool (eligibility layer) are never served
-    if metrics and metrics.get("is_active_in_pool") is False:
-        return -999.0
-
-    # -- Functional conversion ------------------------------------------------
-    # Use internal_conversion once >=20 qualifying sessions; else use global API data
-    functional_conv = global_conv
-    if metrics:
-        internal_conv = metrics.get("internal_conversion")
-        if internal_conv is not None:
-            functional_conv = internal_conv
-
-    # -- RPCM = Revenue Per Click / LOI ---------------------------------------
-    rpcm = rpc / max(loi, 1.0)
-
-    # -- Scoring weights (configurable via env vars) --------------------------
-    w_conv  = float(os.getenv("CINT_SCORE_W_CONV",  "45"))
-    w_rpcm  = float(os.getenv("CINT_SCORE_W_RPCM",  "25"))
-    w_cpi   = float(os.getenv("CINT_SCORE_W_CPI",   "15"))
-    w_loi   = float(os.getenv("CINT_SCORE_W_LOI",   "10"))
-    w_tloi  = float(os.getenv("CINT_SCORE_W_TLOI",   "5"))
-    w_buyer = float(os.getenv("CINT_SCORE_W_BUYER",  "5"))
-
-    conv_score  = min(functional_conv, 1.0)
-    rpcm_score  = min(rpcm / 0.20, 1.0)   # normalize: $0.20/min = full score
-    cpi_score   = min(cpi / 5.0,  1.0)    # normalize: $5 CPI = full score
-    loi_penalty = min(loi / 30.0, 1.0)    # normalize: 30+ min = full penalty
-
-    # TLOI penalty: median term time > 50% of LOI signals late terminations
-    tloi_penalty = 0.0
-    if metrics:
-        tloi = metrics.get("tloi")
-        if tloi and tloi > 0 and loi > 0 and (tloi / loi) > 0.5:
-            tloi_penalty = min(tloi / loi, 1.0)
-
-    # Buyer score: rolling conversion from cint_buyer_stats cache
-    buyer_bonus = 0.0
-    buyer_name = (metrics.get("buyer_name") or "") if metrics else ""
-    if buyer_name:
-        buyer_stats = _get_buyer_stats(buyer_name)
-        if buyer_stats:
-            buyer_bonus = min(buyer_stats.get("conversion_rate", 0), 1.0)
-
-    score = (
-        w_conv  * conv_score
-        + w_rpcm  * rpcm_score
-        + w_cpi   * cpi_score
-        - w_loi   * loi_penalty
-        - w_tloi  * tloi_penalty
-        + w_buyer * buyer_bonus
-    )
-
-    # Age-match bonus
-    if respondent_age is not None:
-        for q in (survey.get("survey_qualifications") or []):
-            qid = q.get("question_id") or q.get("QuestionID")
-            if qid == 42:
-                precodes = q.get("precodes") or q.get("PreCodes") or []
-                if precodes and str(respondent_age) in [str(p) for p in precodes]:
-                    score += 5.0
-                break
-
-    return score
-
-async def fetch_cint_offerwall_candidates(country_code: str, limit: int = 50, respondent_age: Optional[int] = None, relaxed: bool = False,
-                                          price_floor=None) -> list:
-    """
-    Fetch live survey candidates for a country (Asynchronous).
-    
-    Uses the in-memory offerwall cache. Returns list of survey number strings.
-    Applies IR/conversion quality floors and optional age pre-screening via
-    _apply_cint_quality_filter before returning candidates.
-    """
-    import httpx
-    
-    cc = (country_code or "").lower()
-    country_lang_id = CINT_COUNTRY_LANGUAGE_MAP.get(cc)
-    
-    # --- Try cache first (zero latency) ---
-    try:
-        try:
-            from tasks.cint_survey_cleanup import get_cached_surveys_for_country, get_cached_offerwall
-        except ImportError:
-            from .tasks.cint_survey_cleanup import get_cached_surveys_for_country, get_cached_offerwall
-        
-        cache_info = get_cached_offerwall()
-        
-        if cache_info.get("last_updated") and country_lang_id:
-            cached = get_cached_surveys_for_country(country_lang_id)
-            if cached:
-                cached = _apply_cint_quality_filter(cached, respondent_age, relaxed=relaxed)
-                if price_floor:
-                    cached = [x for x in cached if _cint_price(x) >= price_floor(x)]
-                cached.sort(key=lambda s: _score_cint_survey(s, respondent_age), reverse=True)
-                candidates = [str(s.get("SurveyNumber")) for s in cached[:limit] if s.get("SurveyNumber")]
-                print(f"   ðŸ“¡ CINT offerwall (CACHED): {len(candidates)} candidates for country={cc} (cache age: {(datetime.utcnow() - cache_info['last_updated']).seconds}s)")
-                return candidates
-            else:
-                print(f"   [warn] CINT cache: No surveys for CountryLanguageID={country_lang_id}, falling back to API")
-        elif cache_info.get("last_updated") and not country_lang_id:
-            # No country mapping — use all cached surveys
-            all_surveys = cache_info.get("surveys", [])
-            if all_surveys:
-                all_surveys = _apply_cint_quality_filter(all_surveys, respondent_age, relaxed=relaxed)
-                if price_floor:
-                    all_surveys = [x for x in all_surveys if _cint_price(x) >= price_floor(x)]
-                all_surveys.sort(key=lambda s: _score_cint_survey(s, respondent_age), reverse=True)
-                candidates = [str(s.get("SurveyNumber")) for s in all_surveys[:limit] if s.get("SurveyNumber")]
-                print(f"   ðŸ“¡ CINT offerwall (CACHED, all countries): {len(candidates)} candidates")
-                return candidates
-        else:
-            print(f"   [warn] CINT cache empty/stale, falling back to direct API call")
-    except Exception as cache_err:
-        print(f"   [warn] Cache read error: {cache_err}, falling back to API")
-    
-    # --- Fallback: Direct API call ---
-    api_key = os.getenv("CINT_API_KEY")
-    supplier_code = os.getenv("CINT_SUPPLIER_CODE", "6777")
-    
-    if not api_key or not supplier_code:
-        print("   âŒ CINT offerwall: Missing API_KEY or SUPPLIER_CODE")
-        return []
-    
-    if not country_lang_id:
-        print(f"   [warn] CINT offerwall: No CountryLanguageID mapping for '{cc}'")
-    
-    try:
-        headers = {
-            "Authorization": api_key,
-            "Accept": "application/json",
-        }
-        url = f"{CINT_API_BASE}/Supply/v1/Surveys/AllOfferwall/{supplier_code}"
-        
-        client = _get_cint_async_client()
-        resp = await client.get(url, headers=headers, timeout=10.0)
-        
-        if resp.status_code != 200:
-            print(f"   âŒ CINT offerwall API: status={resp.status_code}")
-            return []
-        
-        surveys = resp.json().get("Surveys", [])
-        print(f"   ðŸ“¡ CINT offerwall (API): {len(surveys)} total surveys")
-        
-        # Filter by country
-        if country_lang_id:
-            filtered = [s for s in surveys if s.get("CountryLanguageID") == country_lang_id]
-            print(f"   ðŸ“¡ CINT offerwall: {len(filtered)} surveys for CountryLanguageID={country_lang_id} (country={cc})")
-        else:
-            filtered = surveys
-        
-        if not filtered and country_lang_id:
-            print(f"   WARNING: CINT offerwall has no surveys for country={cc} — aborting (no cross-country fallback)")
-            return []
-
-        if not filtered:
-            print("   WARNING: CINT offerwall has no surveys available in response")
-            return []
-        
-        filtered = _apply_cint_quality_filter(filtered, respondent_age, relaxed=relaxed)
-        if price_floor:
-            filtered = [x for x in filtered if _cint_price(x) >= price_floor(x)]
-        filtered.sort(key=lambda s: _score_cint_survey(s, respondent_age), reverse=True)
-        candidates = [str(s.get("SurveyNumber")) for s in filtered[:limit] if s.get("SurveyNumber")]
-        print(f"   ðŸ“¡ CINT offerwall: Selected {len(candidates)} candidates")
-        return candidates
-        
-    except Exception as e:
-        print(f"   âŒ CINT offerwall error: {e}")
-        return []
-
-
-# US state 2-letter abbreviation â†’ Lucid/Cint profile variable 45 FIPS code
-_US_STATE_FIPS: Dict[str, str] = {
-    "AL": "1",  "AK": "2",  "AZ": "4",  "AR": "5",  "CA": "6",  "CO": "8",
-    "CT": "9",  "DE": "10", "DC": "11", "FL": "12", "GA": "13", "HI": "15",
-    "ID": "16", "IL": "17", "IN": "18", "IA": "19", "KS": "20", "KY": "21",
-    "LA": "22", "ME": "23", "MD": "24", "MA": "25", "MI": "26", "MN": "27",
-    "MS": "28", "MO": "29", "MT": "30", "NE": "31", "NV": "32", "NH": "33",
-    "NJ": "34", "NM": "35", "NY": "36", "NC": "37", "ND": "38", "OH": "39",
-    "OK": "40", "OR": "41", "PA": "42", "RI": "44", "SC": "45", "SD": "46",
-    "TN": "47", "TX": "48", "UT": "49", "VT": "50", "VA": "51", "WA": "53",
-    "WV": "54", "WI": "55", "WY": "56",
-}
-
-# ---------------------------------------------------------------------------
-# India geo profiling: Cint question library, CountryLanguageID 7 (English - India),
-# fetched from /Lookup/v1/QuestionLibrary on 2026-11-29.
-#   79400 STANDARD_State_IN   "What state or union territory do you live in?"
-#   79332 STANDARD_City_IN    "What city do you live in?" (109 cities + "Rest of India")
-#   79365 STANDARD_Postal_Code_IN  PIN code (numeric open end)
-# Keys are upper case with "&" written as "AND"; aliases cover ipinfo / old names.
-# ---------------------------------------------------------------------------
-_IN_STATE_QID = "79400"
-_IN_CITY_QID = "79332"
-_IN_PIN_QID = "79365"
-_IN_CITY_REST = "64"   # "Rest of India": a known city that is not on the list
-
-_IN_STATE_PRECODES: Dict[str, str] = {
-    "ANDAMAN AND NICOBAR ISLANDS": "1",
-    "ANDHRA PRADESH": "2",
-    "ARUNACHAL PRADESH": "3",
-    "ASSAM": "4",
-    "BIHAR": "5",
-    "CHANDIGARH": "6",
-    "CHHATTISGARH": "7",
-    "DADRA AND NAGAR HAVELI": "8",
-    "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "8",
-    "DAMAN AND DIU": "9",
-    "DELHI": "10",
-    "GOA": "11",
-    "GUJARAT": "12",
-    "HARYANA": "13",
-    "HIMACHAL PRADESH": "14",
-    "JAMMU AND KASHMIR": "15",
-    "JHARKHAND": "16",
-    "KARNATAKA": "17",
-    "KERALA": "18",
-    "LADAKH": "15",
-    "LAKSHADWEEP": "19",
-    "MADHYA PRADESH": "20",
-    "MAHARASHTRA": "21",
-    "MANIPUR": "22",
-    "MEGHALAYA": "23",
-    "MIZORAM": "24",
-    "NAGALAND": "25",
-    "NATIONAL CAPITAL TERRITORY OF DELHI": "10",
-    "NCT OF DELHI": "10",
-    "NEW DELHI": "10",
-    "ODISHA": "26",
-    "ORISSA": "26",
-    "PONDICHERRY": "27",
-    "PUDUCHERRY": "27",
-    "PUNJAB": "28",
-    "RAJASTHAN": "29",
-    "SIKKIM": "30",
-    "TAMIL NADU": "31",
-    "TELANGANA": "36",
-    "TRIPURA": "32",
-    "UTTAR PRADESH": "33",
-    "UTTARAKHAND": "34",
-    "UTTARANCHAL": "34",
-    "WEST BENGAL": "35",
-}
-
-_IN_CITY_PRECODES: Dict[str, str] = {
-    "AGRA": "1",
-    "AHMEDABAD": "2",
-    "AJMER": "3",
-    "ALIGARH": "4",
-    "ALLAHABAD": "5",
-    "AMRAVATI": "6",
-    "AMRITSAR": "7",
-    "ASANSOL": "79",
-    "AURANGABAD": "8",
-    "BANGALORE": "9",
-    "BAREILLY": "10",
-    "BELAGAVI": "11",
-    "BELGAUM": "11",
-    "BENGALURU": "9",
-    "BHAVNAGAR": "12",
-    "BHILAI": "80",
-    "BHIWANDI": "81",
-    "BHOPAL": "13",
-    "BHUBANESHWAR": "82",
-    "BHUBANESWAR": "82",
-    "BIJAPUR": "83",
-    "BIKANER": "14",
-    "BILASPUR": "84",
-    "BOKARO": "85",
-    "BOMBAY": "53",
-    "CALCUTTA": "41",
-    "CALICUT": "45",
-    "CHANDIGARH": "15",
-    "CHENNAI": "16",
-    "COCHIN": "95",
-    "COIMBATORE": "17",
-    "CUTTACK": "18",
-    "DEHRADUN": "19",
-    "DELHI": "78",
-    "DHANBAD": "20",
-    "DHARWAD": "86",
-    "DURGAPUR": "87",
-    "ERNAKULAM": "95",
-    "ERODE": "21",
-    "FARIDABAD": "22",
-    "FIROZABAD": "23",
-    "GHAZIABAD": "24",
-    "GOA": "88",
-    "GORAKHPUR": "25",
-    "GULBARGA": "26",
-    "GUNTUR": "27",
-    "GURGAON": "28",
-    "GURUGRAM": "28",
-    "GUWAHATI": "89",
-    "GWALIOR": "29",
-    "HAMIRPUR": "90",
-    "HUBBALLI": "91",
-    "HUBLI": "91",
-    "HYDERABAD": "30",
-    "INDORE": "31",
-    "JABALPUR": "32",
-    "JAIPUR": "33",
-    "JALANDHAR": "34",
-    "JAMMU": "35",
-    "JAMNAGAR": "36",
-    "JAMSHEDPUR": "92",
-    "JHANSI": "37",
-    "JODHPUR": "38",
-    "KAKINADA": "93",
-    "KALABURAGI": "26",
-    "KANNUR": "39",
-    "KANPUR": "94",
-    "KOCHI": "95",
-    "KOLHAPUR": "40",
-    "KOLKATA": "41",
-    "KOLLAM": "42",
-    "KOTA": "43",
-    "KOTTAYAM": "44",
-    "KOZHIKODE": "45",
-    "KURNOOL": "46",
-    "LUCKNOW": "47",
-    "LUDHIANA": "48",
-    "MADRAS": "16",
-    "MADURAI": "49",
-    "MALAPPURAM": "50",
-    "MANGALORE": "96",
-    "MANGALURU": "96",
-    "MATHURA": "97",
-    "MEERUT": "51",
-    "MORADABAD": "52",
-    "MUMBAI": "53",
-    "MYSORE": "54",
-    "MYSURU": "54",
-    "NAGPUR": "55",
-    "NANDED": "98",
-    "NASHIK": "56",
-    "NELLORE": "57",
-    "NEW DELHI": "78",
-    "NOIDA": "99",
-    "PALAKKAD": "58",
-    "PATNA": "59",
-    "PONDICHERRY": "100",
-    "PRAYAGRAJ": "5",
-    "PUDUCHERRY": "100",
-    "PUNE": "60",
-    "PURULIA": "101",
-    "RAIPUR": "61",
-    "RAJAHMUNDRY": "102",
-    "RAJKOT": "62",
-    "RANCHI": "63",
-    "ROURKELA": "103",
-    "SALEM": "65",
-    "SANGLI": "66",
-    "SHIMLA": "104",
-    "SILIGURI": "105",
-    "SOLAPUR": "67",
-    "SRINAGAR": "68",
-    "SURAT": "69",
-    "THIRUVANANTHAPURAM": "70",
-    "THRISSUR": "71",
-    "TIRUCHIRAPPALLI": "72",
-    "TIRUPPUR": "106",
-    "TRICHY": "72",
-    "TRIVANDRUM": "70",
-    "UJJAIN": "73",
-    "VADODARA": "74",
-    "VARANASI": "75",
-    "VASAI": "107",
-    "VASAI-VIRAR": "107",
-    "VELLORE": "108",
-    "VIJAYAPURA": "83",
-    "VIJAYAWADA": "109",
-    "VIRAR": "107",
-    "VISAKHAPATNAM": "76",
-    "VIZAG": "76",
-    "WARANGAL": "77",
-}
-
-
-def _in_geo_key(name: str) -> str:
-    return re.sub(r"\s+", " ", str(name or "").upper().replace("&", " AND ")).strip()
-
-
-def _build_geo_profiling_params(
-    country_code: str,
-    ip_region: str,
-    ip_postal: str,
-    ip_city: str = "",
-) -> Dict[str, str]:
-    """
-    Build Cint entry-link profile variable parameters from IP-resolved geo data.
-
-    Lucid/Cint standard profile variable IDs used here:
-      45  = US State  (FIPS integer code, e.g. CA â†’ 6)
-      47  = US Zip Code (5-digit string)
-      _IN_STATE_QID = India State  (fill precode map to activate)
-      _IN_CITY_QID  = India City   (fill precode map to activate)
-
-    Other countries: country is already handled via CountryLanguageID survey selection;
-    state/city variables vary per country and are added here as confirmed.
-    """
-    params: Dict[str, str] = {}
-    cc = (country_code or "").strip().upper()
-    region = (ip_region or "").strip().upper()
-    postal = (ip_postal or "").strip()
-
-    if cc == "US":
-        fips = _US_STATE_FIPS.get(region)
-        if fips:
-            params["45"] = fips
-            print(f"   ðŸ“ Geo profiling: US state {region} â†’ variable 45 = {fips}")
-        if postal and postal[:5].isdigit():
-            params["47"] = postal[:5]
-            print(f"   ðŸ“ Geo profiling: US zip â†’ variable 47 = {postal[:5]}")
-
-    elif cc == "IN":
-        state_precode = _IN_STATE_PRECODES.get(_in_geo_key(ip_region))
-        if state_precode:
-            params[_IN_STATE_QID] = state_precode
-        elif ip_region:
-            print(f"   [warn]  Geo profiling: IN state {ip_region!r} has no Cint code")
-        if ip_city:
-            params[_IN_CITY_QID] = _IN_CITY_PRECODES.get(_in_geo_key(ip_city), _IN_CITY_REST)
-        pin = re.sub(r"\D", "", postal)
-        if len(pin) == 6:
-            params[_IN_PIN_QID] = pin
-        if params:
-            print(f"   Geo profiling: IN {ip_region}/{ip_city}/{pin or '-'} -> {params}")
-
-    return params
-
-
-def _derive_cint_profiling_params(
-    birthday_day: Optional[int] = None,
-    birthday_month: Optional[int] = None,
-    birthday_year: Optional[int] = None,
-    gender: str = "",
-    extra_profile_params: Optional[Dict[str, Any]] = None,
-) -> Dict[str, str]:
-    """
-    Build CINT profile variable parameters from respondent profile data.
-
-    Known CINT/Lucid profile IDs:
-    - 42: Age (computed from DOB)
-    - 43: Gender (1=Male, 2=Female, 3=Other/NA)
-    - 45: US State (FIPS code, set via _build_geo_profiling_params)
-    - 47: US Zip Code (set via _build_geo_profiling_params)
-    """
-    params: Dict[str, str] = {}
-
-    if isinstance(extra_profile_params, dict):
-        for raw_key, raw_value in extra_profile_params.items():
-            key = str(raw_key).strip() if raw_key is not None else ""
-            value = str(raw_value).strip() if raw_value is not None else ""
-            if key and value:
-                params[key] = value
-
-    if "42" not in params and birthday_day and birthday_month and birthday_year:
-        try:
-            today = datetime.utcnow().date()
-            age = today.year - birthday_year - (
-                (today.month, today.day) < (birthday_month, birthday_day)
-            )
-            if 13 <= age <= 100:
-                params["42"] = str(age)
-        except Exception:
-            pass
-
-    if "43" not in params and gender:
-        gender_norm = str(gender).strip().lower()
-        gender_map = {
-            "m": "1",
-            "male": "1",
-            "1": "1",
-            "f": "2",
-            "female": "2",
-            "2": "2",
-            "o": "3",
-            "other": "3",
-            "non-binary": "3",
-            "nonbinary": "3",
-            "3": "3",
-        }
-        mapped = gender_map.get(gender_norm)
-        if mapped:
-            params["43"] = mapped
-
-    return params
-
-
-def _build_cint_entry_link(
-    live_link: str,
-    hashed_pid: str,
-    mid: str,
-    user_email: str = "",
-    profiling_params: Optional[Dict[str, Any]] = None,
-) -> str:
-    """
-    Build a complete, correctly signed CINT entry link.
-
-    Per Cint documentation the entry link must include:
-      - SID   : returned in live_link from the Create-Link API
-      - PID   : unique respondent identifier (we use SHA-256 of traffic_id)
-      - MID   : unique session identifier (new UUID per session)
-      - profile variables (optional): e.g. 42=AGE, 43=GENDER
-      - cint_email : respondent email, hex-encoded SHA-256 hash (required)
-      - hash  : HMAC-SHA1 of the full URL (minus &hash=…) signed with the
-                Encryption Secret Key, then base64-url-safe encoded.
-
-    The hash MUST be the last query parameter.
-    """
-    secret_key = os.getenv("CINT_WEBHOOK_SECRET", "")
-    if not secret_key:
-        print("   [warn] CINT_WEBHOOK_SECRET not set — entry link will be missing hash")
-
-    # live_link already ends with "&PID=" or "?SID=…&PID="
-    # We strip any trailing "&PID=" suffix that the API may have appended so
-    # we can build the complete param string ourselves.
-    base = live_link
-    for suffix in ("&PID=", "?PID="):
-        if base.endswith(suffix):
-            base = base[: -len(suffix)]
-            break
-
-    # Determine right separator after existing base
-    sep = "&" if "?" in base else "?"
-
-    # --- Required parameters ---
-    # PID may only contain alphanumeric, underscore, dash (max 128 chars)
-    # We truncate the 64-char hex SHA-256 to 64 chars (always safe)
-    pid_value = hashed_pid[:64]
-
-    # MID: unique per session, alphanumeric/underscore/dash, max 128 chars
-    mid_value = mid[:128]
-
-    # cint_email: SHA-256 of the lowercase email, 64-char hex string
-    if user_email:
-        email_hash = hashlib.sha256(user_email.lower().strip().encode("utf-8")).hexdigest()
-    else:
-        # Cint requires a real email — if missing, omit the parameter
-        # rather than sending a dummy/invalid hash.
-        email_hash = ""
-
-    query_items: List[tuple[str, str]] = [
-        ("PID", pid_value),
-        ("MID", mid_value),
-    ]
-
-    if email_hash:
-        query_items.append(("cint_email", email_hash))
-
-    if profiling_params:
-        reserved = {"pid", "mid", "cint_email", "hash"}
-        for raw_key, raw_value in sorted(profiling_params.items(), key=lambda kv: str(kv[0])):
-            key = str(raw_key).strip() if raw_key is not None else ""
-            value = str(raw_value).strip() if raw_value is not None else ""
-            if not key or not value:
-                continue
-            if key.lower() in reserved:
-                continue
-            query_items.append((key, value))
-
-    url_no_hash = f"{base}{sep}{urlencode(query_items)}"
-
-    # Add trailing & before hashing as per Cint requirements
-    url_to_hash = url_no_hash + "&"
-
-    # --- Hash signature (REQUIRED, must be last) ---
-    if secret_key:
-        sig = hmac.new(
-            secret_key.encode("utf-8"),
-            url_to_hash.encode("utf-8"),
-            hashlib.sha1
-        ).digest()
-        # Use URL-safe Base64 without padding as per Cint documentation
-        hash_value = base64.urlsafe_b64encode(sig).decode("utf-8").rstrip("=")
-        entry_url = f"{url_to_hash}hash={hash_value}"
-    else:
-        entry_url = url_no_hash
-
-    # Safety guard: redirect URL limit per CINT docs is 2999 chars
-    if len(entry_url) > 2999:
-        print(f"   [warn] CINT entry link exceeds 2999 chars ({len(entry_url)}) — truncation risk!")
-
-    return entry_url
-
-
-async def create_cint_entry_link(
-    survey_id: str,
-    traffic_id: str,
-    user_email: str = "",
-    profiling_params: Optional[Dict[str, Any]] = None,
-) -> str:
-    """
-    Create a respondent-specific CINT entry link (Asynchronous).
-
-    Builds a fully-compliant Cint Exchange entry link that includes:
-      PID, MID, optional profile vars (42/43/etc), cint_email,
-      and the mandatory HMAC-SHA1 hash signature.
-
-    Returns the full respondent-specific URL, or empty string on failure.
-    """
-    
-    # Quick cache check — skip surveys that dropped from the offerwall
-    try:
-        try:
-            from tasks.cint_survey_cleanup import is_survey_live
-        except ImportError:
-            from .tasks.cint_survey_cleanup import is_survey_live
-        
-        if not is_survey_live(str(survey_id)):
-            print(f"   WARNING: CINT survey {survey_id} not in offerwall cache - proceeding with API create attempt")
-    except Exception:
-        pass  # Cache unavailable — proceed anyway
-    
-    api_key = os.getenv("CINT_API_KEY")
-    supplier_code = os.getenv("CINT_SUPPLIER_CODE", "6777")
-    
-    if not api_key or not supplier_code:
-        print(f"   âŒ CINT entry link: Missing credentials (API_KEY={'set' if api_key else 'MISSING'}, SUPPLIER_CODE={supplier_code})")
-        return ""
-    
-    headers = {
-        "Authorization": api_key,
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    
-    # Callback URLs with [%PID%] placeholder — CINT replaces with our hashed PID
-    # DefaultLink: where CINT sends respondent on survey error/closed — terminates back to us
-    callback_base = CINT_CALLBACK_BASE
-    create_payload = {
-        "SupplierLinkTypeCode": "OWS",
-        "TrackingTypeCode": "NONE",
-        "DefaultLink": f"{callback_base}/cint-response?status=terminate&pid=[%PID%]&mid=[%MID%]&reason=default_link",
-        "SuccessLink": f"{callback_base}/cint-response?status=complete&pid=[%PID%]&mid=[%MID%]&revenue=[%REVENUE%]",
-        "FailureLink": f"{callback_base}/cint-response?status=terminate&pid=[%PID%]&mid=[%MID%]",
-        "OverQuotaLink": f"{callback_base}/cint-response?status=quota_full&pid=[%PID%]&mid=[%MID%]",
-        "QualityTerminationLink": f"{callback_base}/cint-response?status=quality_terminate&pid=[%PID%]&mid=[%MID%]",
-    }
-    
-    live_link = ""
-    
-    try:
-        client = _get_cint_async_client()
-        # Step 1: Try to create SupplierLink (10s timeout for speed)
-        create_url = f"{CINT_API_BASE}/Supply/v1/SupplierLinks/Create/{survey_id}/{supplier_code}"
-        
-        # Log full request payload
-        print(f"   ðŸ“¤ CINT SupplierLinks/Create REQUEST (ASYNC):")
-        print(f"      URL: {create_url}")
-        
-        resp = await client.post(create_url, json=create_payload, headers=headers, timeout=10.0)
-        
-        # Log full response
-        print(f"   ðŸ“¥ CINT SupplierLinks/Create RESPONSE:")
-        print(f"      Status: {resp.status_code}")
-        try:
-            resp_body = resp.json()
-            print(f"      Body: {resp_body}")
-        except Exception:
-            print(f"      Body (raw): {resp.text[:500]}")
-            resp_body = {}
-        
-        if resp.status_code in (200, 201):
-            sl = resp_body.get("SupplierLink", {})
-            live_link = sl.get("LiveLink", "")
-            print(f"   [ok] CINT SupplierLink CREATED for survey {survey_id}")
-            print(f"      LiveLink: {live_link}")
-            print(f"      CPI: {sl.get('CPI')}")
-        
-        elif resp.status_code == 409:
-            # Already exists — GET existing link
-            get_url = f"{CINT_API_BASE}/Supply/v1/SupplierLinks/BySurveyNumber/{survey_id}/{supplier_code}"
-            print(f"   ðŸ“¤ CINT SupplierLink already exists (409), fetching: GET {get_url}")
-            get_resp = await client.get(get_url, headers=headers, timeout=10.0)
-            
-            print(f"   ðŸ“¥ CINT GET SupplierLink RESPONSE: Status={get_resp.status_code}")
-            try:
-                get_body = get_resp.json()
-                print(f"      Body: {get_body}")
-            except Exception:
-                get_body = {}
-                print(f"      Body (raw): {get_resp.text[:500]}")
-            
-            if get_resp.status_code == 200:
-                sl = get_body.get("SupplierLink", {})
-                live_link = sl.get("LiveLink", "")
-                
-                # Check if existing link has wrong DefaultLink — update if needed
-                existing_default = sl.get("DefaultLink", "")
-                if existing_default and "cint-response" not in existing_default:
-                    print(f"   [warn] Existing SupplierLink has wrong DefaultLink: {existing_default}")
-                    print(f"   ðŸ”„ Updating SupplierLink with correct redirect URLs...")
-                    update_url = f"{CINT_API_BASE}/Supply/v1/SupplierLinks/Update/{survey_id}/{supplier_code}"
-                    update_resp = await client.put(update_url, json=create_payload, headers=headers, timeout=10.0)
-                    print(f"   ðŸ“¥ CINT SupplierLink UPDATE: Status={update_resp.status_code}")
-                
-                print(f"   [ok] CINT SupplierLink EXISTS for survey {survey_id}")
-                print(f"      LiveLink: {live_link}")
-            else:
-                print(f"   âŒ CINT GET SupplierLink failed: status={get_resp.status_code}")
-        
-        elif resp.status_code == 404:
-            print(f"   âŒ CINT survey {survey_id} not found (404) — survey closed")
-        else:
-            print(f"   âŒ CINT SupplierLink Create failed: status={resp.status_code}")
-        
-        if live_link:
-            # PID: SHA-256 of traffic_id (unique, persistent respondent identifier)
-            hashed_pid = hashlib.sha256(traffic_id.encode()).hexdigest()
-
-            # MID: unique per-session identifier (new UUID each time)
-            mid = uuid.uuid4().hex
-
-            # Build the complete, signed entry link
-            entry_url = _build_cint_entry_link(
-                live_link,
-                hashed_pid,
-                mid,
-                user_email,
-                profiling_params=profiling_params,
-            )
-            if profiling_params:
-                print(f"   CINT profiling params passed: {profiling_params}")
-            print(f"   CINT entry link (signed): {entry_url}")
-
-            # Pacing: increment active entrants counter
-            try:
-                _pacing_col = get_async_collection("cint_research", "cint_metrics")
-                await _pacing_col.update_one(
-                    {"survey_id": str(survey_id)},
-                    {"$inc": {"current_active_entrants": 1}},
-                    upsert=True,
-                )
-            except Exception:
-                pass  # non-critical
-
-            # CRITICAL: Store the hashed PID in the traffic record so /cint-response
-            # can look up the record when CINT sends [%PID%] back in the callback URL.
-            # Without this, all respondents stay INCOMPLETE forever.
-            try:
-                async_url_collection = get_async_url_parameters_collection()
-                await async_url_collection.update_one(
-                    {"_id": ObjectId(traffic_id)},
-                    {"$set": {
-                        "cint_hashed_pid": hashed_pid,
-                        "cint_mid": mid,
-                        "cint_profiling_params": profiling_params or {},
-                        "updatedAt": datetime.utcnow().isoformat()
-                    }}
-                )
-                print(f"   ðŸ’¾ Stored cint_hashed_pid={hashed_pid[:16]}... mid={mid[:8]}... for traffic_id={traffic_id}")
-            except Exception as store_err:
-                print(f"   [warn] Failed to store cint_hashed_pid (non-fatal): {store_err}")
-            
-            return entry_url
-        
-        return ""
-        
-    except Exception as e:
-        print(f"   âŒ CINT entry link error for survey {survey_id}: {e}")
-        return ""
-
-
-def _get_respondent_geo_country(traffic_record: dict) -> str:
-    """Return GeoIP-verified country code, falling back to declared countryCode."""
-    return traffic_record.get("geoIpCountry") or traffic_record.get("countryCode", "")
-
-
-async def get_random_cint_fallback_link(traffic_record: dict, traffic_id: str) -> dict:
-    """
-    Pick ONE random CINT survey that fits the respondent's country and create an entry link.
-    
-    This replaces the old waterfall logic (which tried up to 5 surveys sequentially).
-    Now we simply pick a random survey from the offerwall, create an entry link,
-    and if it fails we give up and redirect to the vendor terminate URL.
-    
-    Returns: {"survey_id": str, "entry_link": str} or None
-    """
-    # Use GeoIP-verified country to avoid CINT GeoIP mismatch terminations
-    country_code = _get_respondent_geo_country(traffic_record)
-    declared_country = traffic_record.get("countryCode", "")
-    if country_code != declared_country and declared_country:
-        print(f"   ðŸŒ CINT fallback: using geoIpCountry={country_code!r} (declared countryCode={declared_country!r})")
-
-    user_email = traffic_record.get("email", "")
-    profiling_data = traffic_record.get("profilingData", {}) or {}
-
-    cint_profiling_params = (
-        traffic_record.get("cint_profiling_params")
-        or profiling_data.get("cint_profile_params")
-        or {}
-    )
-    if not cint_profiling_params:
-        cint_profiling_params = _derive_cint_profiling_params(
-            birthday_day=profiling_data.get("birthday_day"),
-            birthday_month=profiling_data.get("birthday_month"),
-            birthday_year=profiling_data.get("birthday_year"),
-            gender=profiling_data.get("gender", ""),
-        )
-
-    # Extract respondent age for demographic pre-screening
-    respondent_age = None
-    age_str = cint_profiling_params.get("42", "")
-    if age_str:
-        try:
-            respondent_age = int(age_str)
-        except (ValueError, TypeError):
-            pass
-
-    try:
-        # Fetch live candidates from the CINT offerwall (uses cache when available)
-        # relaxed=True: use lower quality floors (CPI>=0.05, IR>=0) so low-CPI
-        # markets like India are not blocked -- any survey beats terminating the user.
-        member_floor = (_panel_member_price_floor(country_code)
-                        if str(traffic_record.get("vendorId") or "") in PANEL_VENDOR_IDS else None)
-        candidates = await fetch_cint_offerwall_candidates(country_code, limit=50, respondent_age=respondent_age, relaxed=True,
-                                                           price_floor=member_floor)
-        
-        if not candidates:
-            print(f"   [warn] CINT fallback: No candidates available for country={country_code}")
-            return None
-        
-        # Try top-3 scored surveys (candidates are sorted by _score_cint_survey)
-        top_candidates = candidates[:3]
-        survey_id = None
-        entry_link = None
-        for sid in top_candidates:
-            # Pacing check: skip if survey is at quota cap
-            _m = _get_cint_metrics(sid)
-            if _m:
-                _active = max(_m.get("current_active_entrants", 0), 0)
-                _remaining = max(_m.get("total_remaining", 9999) or 9999, 1)
-                _sys_conv = max(_m.get("functional_conversion") or _m.get("internal_conversion") or 0.10, 0.05)
-                _pacing_cap = _remaining / _sys_conv
-                if _active >= _pacing_cap:
-                    print(f"   CINT pacing: survey {sid} at cap ({_active:.0f}>={_pacing_cap:.0f}) -- skipping")
-                    continue
-            print(f"   CINT fallback: Trying survey {sid} (top {top_candidates.index(sid)+1} of {len(top_candidates)})")
-            link = await create_cint_entry_link(
-                sid,
-                traffic_id,
-                user_email=user_email,
-                profiling_params=cint_profiling_params,
-            )
-            if link:
-                survey_id = sid
-                entry_link = link
-                break
-            print(f"   CINT fallback: Entry link failed for survey {sid}, trying next")
-        
-        if not entry_link:
-            print(f"   âŒ CINT fallback: Failed to create entry link for top-{len(top_candidates)} surveys")
-            return None
-        
-        # Update traffic record with CINT fallback info
-        async_url_collection = get_async_url_parameters_collection()
-        hashed_pid = hashlib.sha256(traffic_id.encode()).hexdigest()
-        await async_url_collection.update_one(
-            {"_id": ObjectId(traffic_id)},
-            {
-                "$set": {
-                    "currentCintSurveyId": survey_id,
-                    "currentCintLink": entry_link,
-                    "cint_hashed_pid": hashed_pid,
-                    "cint_profiling_params": cint_profiling_params,
-                    "status": "CPX_TERMINATED_CINT_FALLBACK",
-                    "surveySource": "CINT_FALLBACK",
-                    "updatedAt": datetime.utcnow().isoformat(),
-                },
-            }
-        )
-        
-        print(f"   [ok] CINT fallback SUCCESS: survey {survey_id}")
-        return {
-            "survey_id": survey_id,
-            "entry_link": entry_link,
-        }
-        
-    except Exception as e:
-        print(f"   âŒ CINT fallback error: {e}")
-        import traceback
-        traceback.print_exc()
-        return None
-
-
-# ============================================
-# TASK 3: CPX Entry Guards - Single-Use ext_user_id
-# ============================================
-# This prevents the same ext_user_id from being used multiple times
-# CPX rejects traffic with: already_clicked, already_do_internal, api_standart_screen_out
-cpx_entry_guards_collection: Optional[Collection] = None
-
-# Entry guard status values
-CPX_GUARD_STATUS_CREATED = "CREATED"      # ext_user_id registered, not yet redirected
-CPX_GUARD_STATUS_REDIRECTED = "REDIRECTED"  # User redirected to CPX survey
-CPX_GUARD_STATUS_LOCKED = "LOCKED"        # Entry locked, no more redirects allowed
-
-
-def set_cpx_entry_guards_collection(collection: Collection):
-    """Set the CPX entry guards collection for single-use ext_user_id enforcement"""
-    global cpx_entry_guards_collection
-    cpx_entry_guards_collection = collection
-    print("[ok] CPX entry guards collection set for single-use ext_user_id enforcement")
-
-
-def check_cpx_entry_guard(ext_user_id: str, client_ip: str = None, user_agent: str = None) -> dict:
-    """
-    TASK 3: Check if ext_user_id can be used for CPX entry.
-    
-    Returns:
-        dict: {"allowed": bool, "reason": str, "existing_status": str or None}
-    """
-    if cpx_entry_guards_collection is None:
-        # If collection not available, allow (fail-open for backwards compatibility)
-        print("[warn] CPX entry guards collection not available - allowing entry (fail-open)")
-        return {"allowed": True, "reason": "guard_collection_not_configured", "existing_status": None}
-    
-    try:
-        existing = cpx_entry_guards_collection.find_one({"ext_user_id": ext_user_id})
-        
-        if existing:
-            status = existing.get("status", "UNKNOWN")
-            print(f"ðŸš« CPX ENTRY GUARD: ext_user_id '{ext_user_id}' already exists with status '{status}'")
-            
-            # Log the duplicate attempt
-            cpx_entry_guards_collection.update_one(
-                {"ext_user_id": ext_user_id},
-                {
-                    "$inc": {"duplicate_attempt_count": 1},
-                    "$set": {"last_duplicate_attempt": datetime.utcnow()},
-                    "$push": {
-                        "duplicate_attempts": {
-                            "timestamp": datetime.utcnow(),
-                            "client_ip": client_ip,
-                            "user_agent": user_agent[:200] if user_agent else None
-                        }
-                    }
-                }
-            )
-            
-            return {
-                "allowed": False,
-                "reason": f"ext_user_id_already_used_{status.lower()}",
-                "existing_status": status
-            }
-        
-        # ext_user_id is new, register it
-        guard_doc = {
-            "ext_user_id": ext_user_id,
-            "status": CPX_GUARD_STATUS_CREATED,
-            "created_at": datetime.utcnow(),
-            "client_ip": client_ip,
-            "user_agent": user_agent[:500] if user_agent else None,
-            "duplicate_attempt_count": 0,
-            "duplicate_attempts": []
-        }
-        
-        try:
-            cpx_entry_guards_collection.insert_one(guard_doc)
-            print(f"[ok] CPX ENTRY GUARD: Registered new ext_user_id '{ext_user_id}' with status CREATED")
-            return {"allowed": True, "reason": "new_ext_user_id", "existing_status": None}
-        except Exception as dup_err:
-            # Race condition - another request registered it first
-            if "duplicate" in str(dup_err).lower() or "E11000" in str(dup_err):
-                print(f"ðŸš« CPX ENTRY GUARD: Race condition - ext_user_id '{ext_user_id}' registered by another request")
-                return {"allowed": False, "reason": "race_condition_duplicate", "existing_status": "CREATED"}
-            raise
-            
-    except Exception as e:
-        print(f"[warn] CPX ENTRY GUARD ERROR: {e} - allowing entry (fail-open)")
-        import traceback
-        traceback.print_exc()
-        return {"allowed": True, "reason": f"guard_error_{str(e)[:50]}", "existing_status": None}
-
-
-def update_cpx_entry_guard_status(ext_user_id: str, new_status: str, survey_id: str = None, entry_link: str = None):
-    """
-    TASK 4: Update ext_user_id status after redirect.
-    
-    Call this AFTER generating the entry link but BEFORE returning to frontend.
-    """
-    if cpx_entry_guards_collection is None:
-        print("[warn] CPX entry guards collection not available - cannot update status")
-        return False
-    
-    try:
-        update_data = {
-            "status": new_status,
-            f"{new_status.lower()}_at": datetime.utcnow()
-        }
-        
-        if survey_id:
-            update_data["survey_id"] = survey_id
-        if entry_link:
-            update_data["entry_link"] = entry_link[:500]  # Truncate for storage
-        
-        result = cpx_entry_guards_collection.update_one(
-            {"ext_user_id": ext_user_id},
-            {"$set": update_data}
-        )
-        
-        if result.modified_count > 0:
-            print(f"[ok] CPX ENTRY GUARD: Updated ext_user_id '{ext_user_id}' status to '{new_status}'")
-            return True
-        else:
-            print(f"[warn] CPX ENTRY GUARD: No document found to update for ext_user_id '{ext_user_id}'")
-            return False
-            
-    except Exception as e:
-        print(f"[warn] CPX ENTRY GUARD UPDATE ERROR: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
-
-
-# ============================================
 # TASK 5: WebView Detection
 # ============================================
 WEBVIEW_SIGNATURES = [
@@ -1800,7 +461,7 @@ WEBVIEW_SIGNATURES = [
     "twitter",      # Twitter WebView
     "line/",        # LINE app
     "kakaotalk",    # KakaoTalk app
-    "timebucks",    # TimeBucks app (specific to CPX)
+    "timebucks",    # TimeBucks app
     ";wv)",         # Android WebView pattern
     "micromessenger",  # WeChat
     "snapchat",     # Snapchat
@@ -1812,7 +473,6 @@ def is_webview_user_agent(user_agent: str) -> tuple:
     """
     TASK 5: Detect if user agent indicates WebView traffic.
     
-    CPX explicitly blocks WebView traffic. We should reject before calling API.
     
     Returns:
         tuple: (is_webview: bool, detected_signature: str or None)
@@ -1824,7 +484,7 @@ def is_webview_user_agent(user_agent: str) -> tuple:
     
     for signature in WEBVIEW_SIGNATURES:
         if signature.lower() in ua_lower:
-            print(f"ðŸš« WEBVIEW DETECTED: User agent contains '{signature}' - CPX will reject this traffic")
+            print(f"ðŸš« WEBVIEW DETECTED: User agent contains '{signature}' - in-app browser")
             return True, signature
     
     return False, None
@@ -1847,322 +507,12 @@ async def _log_callback_error(request: Request, source: str, error: str) -> None
         print(f"⚠️ Could not log callback error: {log_err}")
 
 
-@router.get("/cint-response")
-async def cint_callback(
-    request: Request,
-    status: str = Query(..., description="Response status: complete, terminate, quota_full, quality_terminate"),
-    pid: str = Query(None, description="Participant ID (traffic record ID) - PRIMARY identifier"),
-    mid: str = Query(None, description="Cint session ID (MID) - for logging only"),
-    revenue: str = Query(None, description="Revenue/payout amount"),
-    rpi: str = Query(None, description="Revenue per interview (appended by Cint)"),
-    survey_id: str = Query(None, description="Cint survey number [%RSFN%]"),
-    marketplace_status: str = Query(None, description="Cint marketplace status [%InitialStatus%]"),
-    client_status: str = Query(None, description="Cint client status [%ClientStatus%]"),
-    termed_qualification_id: str = Query(None, description="Qualification ID that caused termination"),
-    termed_quota_id: str = Query(None, description="Quota ID that caused termination"),
-    reason: str = Query(None, description="Termination reason (e.g. default_link)"),
-):
-    """
-    Cint Survey Callback Handler
-    
-    URL format: /cint-response?status={status}&pid={pid}&mid={mid}&revenue={revenue}
-    
-    Cint appends additional tracking parameters via Supplier Redirect template:
-    - survey_id: [%RSFN%] — Cint survey number
-    - marketplace_status: [%InitialStatus%] — Cint's initial marketplace status
-    - client_status: [%ClientStatus%] — Client-side status
-    - termed_qualification_id: [%TermedQualificationID%] — Qual that caused term
-    - termed_quota_id: [%TermedQuotaID%] — Quota that caused term
-    - rpi: [%REVENUE%] — Revenue per interview (duplicate of revenue)
-    - Demographic data (42=AGE, 43=GENDER, etc.) — captured in full query string
-    """
-    try:
-        print(f"ðŸ“¥ Cint Callback received: status={status}, pid={pid}, mid={mid}, revenue={revenue}")
-        print(f"   ðŸ“Š Cint extras: survey_id={survey_id}, marketplace_status={marketplace_status}, client_status={client_status}")
-        if termed_qualification_id or termed_quota_id:
-            print(f"   ðŸš« Termination reason: qual_id={termed_qualification_id}, quota_id={termed_quota_id}")
-        
-        # Map Cint status to internal status
-        status_mapping = {
-            "complete": "COMPLETE",
-            "terminate": "TERMINATED",
-            "quota_full": "OVERQUOTA",
-            "quality_terminate": "QUALITY_TERM"
-        }
-        new_status = status_mapping.get(status.lower(), "TERMINATED")
-        redirect_type = "completeRD" if new_status == "COMPLETE" else "terminateRD"
-        
-        # Primary lookup key is PID (traffic record ID)
-        lookup_id = pid or mid
-        if not lookup_id:
-            await _log_callback_error(request, "cint-response", "missing_id")
-            return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=missing_id")
-        
-        # Find traffic record asynchronously
-        async_url_collection = get_async_url_parameters_collection()
-        traffic_record = None
-        
-        # CINT always sends back the SHA256 hashed PID in [%PID%] placeholder.
-        # So lookup by cint_hashed_pid is the PRIMARY path - try it first.
-        if lookup_id:
-            traffic_record = await async_url_collection.find_one({"cint_hashed_pid": lookup_id})
-            if traffic_record:
-                print(f"[ok] Found traffic record by cint_hashed_pid: {lookup_id[:16]}...")
-        
-        # Fallback: try as raw ObjectId (legacy, before hashed PID was used)
-        if not traffic_record:
-            try:
-                traffic_record = await async_url_collection.find_one({"_id": ObjectId(lookup_id)})
-                if traffic_record:
-                    print(f"[ok] Found traffic record by ObjectId: {lookup_id}")
-            except Exception:
-                pass
-        
-        # Fallback: try by respondentId
-        if not traffic_record:
-            traffic_record = await async_url_collection.find_one({"respondentId": lookup_id})
-        
-        # Fallback: try by MID
-        if not traffic_record and mid:
-            traffic_record = await async_url_collection.find_one({"cint_mid": mid})
-        
-        if not traffic_record:
-            print(f"[warn] Traffic record not found for pid={pid}, mid={mid}")
-            return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=not_found")
-        
-        # Get vendor info
-        vendor_id = traffic_record.get("vendorId")
-        respondent_id = traffic_record.get("respondentId", "")
-        
-        # Build update with core fields + Cint-appended tracking data
-        update_fields = {
-            "status": new_status,
-            "cint_mid": mid,
-            "cint_revenue": revenue or rpi,  # Use rpi as fallback
-            "cintCallbackUrl": str(request.url),
-            "updatedAt": datetime.utcnow(),
-            "completedAt": datetime.utcnow() if new_status == "COMPLETE" else None,
-        }
-        
-        # Store Cint-appended tracking data (from Supplier Redirect template)
-        if survey_id:
-            update_fields["cint_survey_id"] = survey_id
-        if marketplace_status:
-            update_fields["cint_marketplace_status"] = marketplace_status
-        if client_status:
-            update_fields["cint_client_status"] = client_status
-        if termed_qualification_id:
-            update_fields["cint_termed_qualification_id"] = termed_qualification_id
-        if termed_quota_id:
-            update_fields["cint_termed_quota_id"] = termed_quota_id
-        if reason:
-            update_fields["cint_termination_reason"] = reason
-        
-        # Update traffic status asynchronously
-        await async_url_collection.update_one(
-            {"_id": traffic_record["_id"]},
-            {"$set": update_fields}
-        )
-
-        # Enhanced metrics tracking (yield management best practices)
-        _cint_sid = survey_id or traffic_record.get("currentCintSurveyId")
-        if _cint_sid:
-            try:
-                _sid_str = str(_cint_sid)
-                _sid_int = int(_cint_sid) if str(_cint_sid).isdigit() else None
-                _metrics_col = get_async_collection("cint_research", "cint_metrics")
-                _surveys_col = get_async_collection("cint_research", "cint_surveys")
-                _buyer_stats_col = get_async_collection("cint_research", "cint_buyer_stats")
-                now = datetime.utcnow()
-
-                # Bucket outcomes separately so quality_terminate is excluded from conversion calc
-                if new_status == "COMPLETE":
-                    inc_fields = {"completions": 1, "entrants_n": 1}
-                    set_fields = {"last_completion": now}
-                elif new_status == "QUALITY_TERM":
-                    # Cint Survey Protection Services -- exclude from conversion calculation
-                    inc_fields = {"quality_term_n": 1}
-                    set_fields = {}
-                elif new_status == "OVERQUOTA":
-                    inc_fields = {"overquota_n": 1, "entrants_n": 1}
-                    set_fields = {}
-                else:  # TERMINATED
-                    inc_fields = {"terminations": 1, "entrants_n": 1}
-                    set_fields = {}
-
-                # Always decrement active entrants for pacing (min 0 enforced at read time)
-                inc_fields["current_active_entrants"] = -1
-
-                # Look up survey for buyer name, global conversion, and TLOI
-                survey_filter = {"survey_id": _sid_int} if _sid_int else {"survey_id": _cint_sid}
-                survey_doc = await _surveys_col.find_one(
-                    survey_filter,
-                    {"account_name": 1, "conversion": 1, "termination_length_of_interview": 1}
-                )
-                account_name = (survey_doc or {}).get("account_name", "")
-                global_conv_val = float((survey_doc or {}).get("conversion") or 0)
-                tloi_val = (survey_doc or {}).get("termination_length_of_interview")
-
-                if account_name:
-                    set_fields["buyer_name"] = account_name
-                if tloi_val is not None:
-                    set_fields["tloi"] = tloi_val
-
-                update_op: dict = {"$inc": inc_fields}
-                if set_fields:
-                    update_op["$set"] = set_fields
-                await _metrics_col.update_one({"survey_id": _sid_str}, update_op, upsert=True)
-
-                # Recompute functional_conversion and survey_status after update
-                updated = await _metrics_col.find_one({"survey_id": _sid_str})
-                if updated:
-                    entrants = max(updated.get("entrants_n", 0), 0)
-                    completes = max(updated.get("completions", 0), 0)
-                    current_survey_status = updated.get("survey_status", "testing")
-                    if entrants >= 20:
-                        internal_conv_val = (completes / entrants) if entrants > 0 else 0.0
-                        status_update: dict = {
-                            "internal_conversion": round(internal_conv_val, 4),
-                            "functional_conversion": round(internal_conv_val, 4),
-                        }
-                        if internal_conv_val < 0.05 and current_survey_status != "inactive":
-                            status_update["survey_status"] = "inactive"
-                            status_update["deactivated_at"] = now
-                            status_update["global_conv_at_deactivation"] = global_conv_val
-                            print(f"   CINT YIELD: Survey {_sid_str} auto-marked INACTIVE (conv={internal_conv_val:.1%} after {entrants} sessions)")
-                            # Sync pool eligibility flag (yield auto-deactivation -> survey pool)
-                            try:
-                                _surveys_col = _metrics_col.database["cint_surveys"]
-                                await _surveys_col.update_one(
-                                    {"survey_id": int(_sid_str)},
-                                    {"$set": {"is_active_in_pool": False}}
-                                )
-                            except Exception:
-                                pass
-                        elif internal_conv_val >= 0.05 and current_survey_status == "testing":
-                            status_update["survey_status"] = "active"
-                        await _metrics_col.update_one(
-                            {"survey_id": _sid_str},
-                            {"$set": status_update}
-                        )
-                    elif entrants > 0 and current_survey_status not in ("active", "inactive"):
-                        # Testing phase -- use global API conversion as functional placeholder
-                        await _metrics_col.update_one(
-                            {"survey_id": _sid_str},
-                            {"$set": {
-                                "survey_status": "testing",
-                                "functional_conversion": round(global_conv_val, 4),
-                            }}
-                        )
-
-                # Buyer stats tracking (exclude quality_terminate from buyer stats)
-                if account_name and new_status in ("COMPLETE", "TERMINATED", "OVERQUOTA"):
-                    buyer_inc_fields = {"total_sessions": 1}
-                    if new_status == "COMPLETE":
-                        buyer_inc_fields["total_completes"] = 1
-                    await _buyer_stats_col.update_one(
-                        {"buyer_name": account_name},
-                        {"$inc": buyer_inc_fields, "$set": {"last_updated": now}},
-                        upsert=True
-                    )
-                    # Recompute rolling conversion rate for buyer
-                    buyer_doc = await _buyer_stats_col.find_one({"buyer_name": account_name})
-                    if buyer_doc:
-                        b_sessions = max(buyer_doc.get("total_sessions", 1), 1)
-                        b_completes = buyer_doc.get("total_completes", 0)
-                        await _buyer_stats_col.update_one(
-                            {"buyer_name": account_name},
-                            {"$set": {"conversion_rate": round(b_completes / b_sessions, 4)}}
-                        )
-            except Exception as _yield_err:
-                print(f"   cint_metrics yield update error (non-critical): {_yield_err}")
-        
-        # Helper: resolve vendor from vendor_id (try int and string variants)
-        async def _get_vendor(vid):
-            async_vendors_col = get_async_vendors_collection()
-            v = await async_vendors_col.find_one({"vid": vid})
-            if not v and isinstance(vid, str) and vid.isdigit():
-                v = await async_vendors_col.find_one({"vid": int(vid)})
-            if not v and isinstance(vid, int):
-                v = await async_vendors_col.find_one({"vid": str(vid)})
-            return v
-
-        def _extract_redirect_url(vendor_doc, field: str, fallback: str, respondent_id_val: str) -> str:
-            """Extract redirect URL from a vendor's list field and append respondent ID."""
-            urls = vendor_doc.get(field, [])
-            vendor_variable = vendor_doc.get("vendorVariable", "id")
-            # completeRD / terminateRD are stored as lists; take first non-empty entry
-            if isinstance(urls, list):
-                base_url = next((u.strip() for u in urls if u and u.strip()), None)
-            elif isinstance(urls, str) and urls.strip():
-                base_url = urls.strip()
-            else:
-                base_url = None
-
-            if not base_url:
-                base_url = fallback
-
-            if respondent_id_val:
-                if base_url.endswith(f"&{vendor_variable}=") or base_url.endswith(f"?{vendor_variable}="):
-                    return f"{base_url}{respondent_id_val}"
-                elif f"&{vendor_variable}=" in base_url or f"?{vendor_variable}=" in base_url:
-                    separator = "&" if "?" in base_url else "?"
-                    return f"{base_url}{separator}{vendor_variable}={respondent_id_val}"
-                else:
-                    separator = "&" if "?" in base_url else "?"
-                    return f"{base_url}{separator}{vendor_variable}={respondent_id_val}"
-            return base_url
-
-        # If COMPLETE, redirect to vendor complete URL
-        if new_status == "COMPLETE":
-            redirect_url = f"{FRONTEND_URL}/thankyou"
-            if vendor_id:
-                vendor = await _get_vendor(vendor_id)
-                if vendor:
-                    redirect_url = _extract_redirect_url(vendor, "completeRD", redirect_url, respondent_id)
-                else:
-                    # No vendor found — still append respondent ID to fallback
-                    if respondent_id:
-                        separator = "&" if "?" in redirect_url else "?"
-                        redirect_url = f"{redirect_url}{separator}id={respondent_id}"
-            elif respondent_id:
-                separator = "&" if "?" in redirect_url else "?"
-                redirect_url = f"{redirect_url}{separator}id={respondent_id}"
-
-            redirect_url = _panel_signed_redirect(redirect_url, traffic_record)
-            print(f"[ok] Cint COMPLETE (ASYNC): Redirecting to {redirect_url}")
-            return RedirectResponse(url=redirect_url)
-
-        # TERMINATED / OVERQUOTA / QUALITY_TERM from Cint: redirect to vendor terminate URL
-        redirect_url = f"{FRONTEND_URL}/survey-error"
-        if vendor_id:
-            vendor = await _get_vendor(vendor_id)
-            if vendor:
-                redirect_url = _extract_redirect_url(vendor, "terminateRD", redirect_url, respondent_id)
-            else:
-                if respondent_id:
-                    separator = "&" if "?" in redirect_url else "?"
-                    redirect_url = f"{redirect_url}{separator}id={respondent_id}"
-        elif respondent_id:
-            separator = "&" if "?" in redirect_url else "?"
-            redirect_url = f"{redirect_url}{separator}id={respondent_id}"
-
-        redirect_url = _panel_signed_redirect(redirect_url, traffic_record)
-        print(f"[ok] Cint {new_status}, redirecting to {redirect_url}")
-        return RedirectResponse(url=redirect_url)
-
-    except Exception as e:
-        print(f"âŒ Cint callback error: {e}")
-        import traceback
-        traceback.print_exc()
-        return RedirectResponse(url=f"{FRONTEND_URL}/survey-error")
-
 
 # =============================================================================
 # PROJECT-BASED (ADHOC) SURVEY CALLBACKS — api=false flow
 # These endpoints are called by external survey tools (e.g. Zoho) when a
 # respondent completes, terminates, or hits quota-full on an adhoc project.
-# They mirror the /cint-response pattern: look up traffic record â†’ vendor â†’
+# Look up traffic record â†’ vendor â†’
 # build vendor redirect URL â†’ 302 redirect back to vendor.
 # =============================================================================
 
@@ -2262,7 +612,6 @@ async def _handle_project_survey_callback(
         if traffic_record.get("routingSessionId"):
             try:
                 step_by_step = survey_routing.panel_step_by_step(traffic_record)
-                fallback = None if step_by_step else survey_routing.panel_fallback_url(traffic_record, new_status)
                 if new_status == "COMPLETE":
                     await survey_routing.close_attempt(async_url_collection.database,
                                                        traffic_record["routingSessionId"], rid, new_status, final=True)
@@ -2271,13 +620,6 @@ async def _handle_project_survey_callback(
                     await survey_routing.close_attempt(async_url_collection.database,
                                                        traffic_record["routingSessionId"], rid, new_status, final=True)
                     print(f"[ok] Panel member {rid} {new_status} in our project -> back to the survey wall")
-                elif fallback:
-                    # Panel member terminated / full in our project: straight on to CPX / Cint
-                    # (the landing page again, which then skips our projects).
-                    await survey_routing.close_attempt(async_url_collection.database,
-                                                       traffic_record["routingSessionId"], rid, new_status, final=True)
-                    print(f"[ok] Panel member {rid} {new_status} in our project -> CPX / Cint")
-                    return RedirectResponse(url=fallback)
                 else:
                     next_link = await asyncio.wait_for(survey_routing.next_attempt(
                         async_url_collection, get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS),
@@ -2830,443 +1172,6 @@ async def survey_quotafull_callback(
     return await _handle_project_survey_callback(request, _extract_rid(request, rid), "quotafull")
 
 
-@router.get("/cpx-response")
-async def cpx_callback(
-    request: Request,
-    msg: str = Query(None, description="Response type: complete or out (can also be message_id)"),
-    status: str = Query(None, description="Response status: complete or out (alternative to msg)"),
-    message_id: str = Query(None, description="Message ID (alternative identifier)"),
-    trans_id: str = Query(None, description="Transaction ID (preferred, replaces message_id)"),
-    rid: str = Query(None, description="CPX respondent ID (optional, for backwards compatibility)"),
-    subid_2: Optional[str] = Query(None, alias="subid_2", description="RID passed via subid_2 from CPX"),
-    sfwid: str = Query(None, description="SFWID passed via subid_1 from CPX - PRIMARY identifier"),
-    subid_1: Optional[str] = Query(None, alias="subid_1", description="Legacy subid_1 (SFWID)"),
-    subid: Optional[str] = Query(None, alias="subid", description="Legacy subid (SFWID)")
-):
-    """
-    CPX Survey Callback Handler (LEGACY - prefer /cpx-api/cpx-postback for new integrations)
-    
-    URL formats supported:
-    - /cpx-response?msg={type}&trans_id={trans_id}&sfwid={subid_1}
-    - /cpx-response?msg={message_id}&status={status}&sfwid={subid_1}
-    
-    - msg: "complete" or "out" (terminate) OR can be message_id
-    - status: "complete" or "out" (alternative to msg for status)
-    - message_id: Message identifier
-    - trans_id: Transaction ID (preferred identifier, replaces message_id)
-    - sfwid: The SFWID (traffic record _id) passed via subid_1 - PRIMARY identifier
-    
-    Logic:
-    1. Use sfwid (from subid_1) to find the traffic record
-    2. Get the vendorId from the traffic record
-    3. Look up vendor's redirect URL (completeRD or terminateRD)
-    4. Append the original respondentId from the traffic record to vendor's redirect URL
-    5. Update traffic status and redirect to vendor
-    """
-    try:
-        if status:
-            status_code = status
-        elif msg and msg.lower() in ["complete", "out", "terminate", "quotafull", "quality_terminate"]:
-            status_code = msg
-        else:
-            status_code = "out"
-        
-        resolved_sfwid = sfwid or subid_1 or subid
-        resolved_rid = rid or subid_2
-        print(
-            f"ðŸ“¥ CPX Callback received: msg={msg}, resolved_status={status_code}, "
-            f"sfwid={resolved_sfwid}, rid={resolved_rid}"
-        )
-        
-        if not resolved_sfwid and not resolved_rid:
-            return RedirectResponse(url=f"{FRONTEND_URL}/survey-error")
-        
-        decoded_sfwid = resolved_sfwid
-        
-        if status_code.lower() == "complete":
-            new_status = "COMPLETE"
-            redirect_type = "completeRD"
-        else: 
-            new_status = "TERMINATED"
-            redirect_type = "terminateRD"
-        
-        # Async DB collections
-        async_url_collection = get_async_url_parameters_collection()
-        async_vendors_col = get_async_vendors_collection()
-        async_logs_col = get_async_cpx_callback_logs_collection()
-        
-        # Immediate callback logging (Async)
-        initial_log_id = None
-        try:
-            initial_log_entry = {
-                "timestamp": datetime.utcnow(),
-                "callback_url": str(request.url),
-                "msg_param": msg,
-                "status_code": status_code,
-                "new_status": new_status,
-                "decoded_sfwid": decoded_sfwid,
-                "rid_received": resolved_rid,
-                "trans_id": trans_id,
-                "processing_status": "pending",
-                "success": False
-            }
-            log_result = await async_logs_col.insert_one(initial_log_entry)
-            initial_log_id = log_result.inserted_id
-        except Exception as log_error:
-            print(f"[warn] Failed to log callback: {log_error}")
-        
-        # Idempotency Check (Async)
-        hour_bucket = datetime.utcnow().strftime("%Y%m%d%H")
-        callback_key = f"{decoded_sfwid}:{new_status}:{hour_bucket}"
-        
-        existing_callback = await async_logs_col.find_one({
-            "callback_key": callback_key,
-            "success": True
-        })
-        if existing_callback:
-            print(f"[warn] Duplicate CPX callback: {callback_key}")
-            existing_redirect = existing_callback.get("vendor_redirect_url")
-            if existing_redirect:
-                # The saved URL is from before the Panel token was added: sign it again,
-                # or the Panel rejects the member with "Invalid redirect token" (2026-11-29).
-                try:
-                    _dup_rec = await async_url_collection.find_one({"_id": ObjectId(decoded_sfwid)}, {"panelId": 1, "params": 1}) or {}
-                except Exception:
-                    _dup_rec = {}
-                return RedirectResponse(url=_panel_signed_redirect(existing_redirect, _dup_rec))
-            return RedirectResponse(url=f"{FRONTEND_URL}/survey-error")
-        
-        # Find traffic record asynchronously
-        traffic_record = None
-        if decoded_sfwid:
-            try:
-                traffic_record = await async_url_collection.find_one({"_id": ObjectId(decoded_sfwid)})
-            except Exception:
-                pass
-            
-            if not traffic_record:
-                traffic_record = await async_url_collection.find_one({"_id": decoded_sfwid})
-
-        # Fallback path: CPX may return only RID (vendor respondent ID) in some integrations.
-        # Use most recent traffic record for that respondent.
-        if not traffic_record and resolved_rid:
-            traffic_record = await async_url_collection.find_one(
-                {"respondentId": str(resolved_rid)},
-                sort=[("createdAt", -1)]
-            )
-            if traffic_record:
-                decoded_sfwid = str(traffic_record.get("_id"))
-                print(f"â„¹ï¸ CPX callback matched by rid fallback: rid={resolved_rid}, sfwid={decoded_sfwid}")
-        
-        if not traffic_record:
-            print(f"âŒ No traffic record found for SFWID={decoded_sfwid}, rid={resolved_rid}")
-            return RedirectResponse(url=f"{FRONTEND_URL}/survey-error")
-        
-        traffic_id = str(traffic_record["_id"])
-        vendor_id = traffic_record.get("vendorId")
-        original_respondent_id = traffic_record.get("respondentId")
-        
-        # Look up vendor asynchronously
-        vendor = None
-        vendor_redirect_url = None
-        
-        if vendor_id:
-            vendor = await async_vendors_col.find_one({"vid": vendor_id})
-            if not vendor and str(vendor_id).isdigit():
-                vendor = await async_vendors_col.find_one({"vid": int(vendor_id)})
-                
-            if vendor:
-                redirect_urls = vendor.get(redirect_type, [])
-                vendor_variable = vendor.get("vendorVariable", "rid")
-                
-                if redirect_urls and len(redirect_urls) > 0:
-                    base_url = redirect_urls[0].strip()
-                    if base_url:
-                        # Smarter URL construction to avoid double RID=
-                        if base_url.endswith(f"&{vendor_variable}=") or base_url.endswith(f"?{vendor_variable}="):
-                            vendor_redirect_url = f"{base_url}{original_respondent_id}"
-                        elif f"&{vendor_variable}=" in base_url or f"?{vendor_variable}=" in base_url:
-                            # If it's already there but has no value, we might have RID=&RID=
-                            # Best to just append if not clearly at the end
-                            if base_url.endswith(f"{vendor_variable}="):
-                                vendor_redirect_url = f"{base_url}{original_respondent_id}"
-                            else:
-                                separator = "&" if "?" in base_url else "?"
-                                vendor_redirect_url = f"{base_url}{separator}{vendor_variable}={original_respondent_id}"
-                        else:
-                            separator = "&" if "?" in base_url else "?"
-                            vendor_redirect_url = f"{base_url}{separator}{vendor_variable}={original_respondent_id}"
-
-        # Update traffic record asynchronously
-        update_data = {
-            "status": new_status,
-            "updatedAt": datetime.utcnow(),
-            "cpxCallbackUrl": str(request.url)
-        }
-        if vendor_redirect_url:
-            update_data["outUrl"] = vendor_redirect_url
-        if new_status == "COMPLETE":
-            update_data["completedAt"] = datetime.utcnow()
-        
-        await async_url_collection.update_one(
-            {"_id": ObjectId(traffic_id)},
-            {"$set": update_data}
-        )
-        
-        # Update callback log asynchronously
-        if initial_log_id:
-            try:
-                await async_logs_col.update_one(
-                    {"_id": initial_log_id},
-                    {"$set": {
-                        "callback_key": callback_key,
-                        "processing_status": "completed",
-                        "traffic_id": traffic_id,
-                        "traffic_found": traffic_record is not None,
-                        "vendor_id": vendor_id,
-                        "vendor_found": vendor is not None,
-                        "vendor_name": vendor.get("name") if vendor else None,
-                        "respondent_id": original_respondent_id,
-                        "redirect_type": redirect_type,
-                        "vendor_redirect_url": vendor_redirect_url,
-                        "success": vendor_redirect_url is not None,
-                        "completed_at": datetime.utcnow()
-                    }}
-                )
-            except Exception as log_error:
-                print(f"[warn] Failed to update CPX log: {log_error}")
-        
-        # Encrypt rid and append panel= to the redirect URL (Panel vendors only).
-        # AES-256-GCM encryption prevents URL spoofing / fabricated completions.
-        if vendor_redirect_url:
-            _panel_placeholders = {
-                "{PANEL}", "[PANEL]", "[%PANEL%]", "%PANEL%", "[PANEL%]", "{PANELIST}", "[PANELIST]"
-            }
-            _raw_panel = (
-                traffic_record.get("panelId")
-                or (traffic_record.get("params") or {}).get("panel")
-                or ""
-            )
-            _cpx_panel_id = str(_raw_panel).strip()[:50]
-            if _cpx_panel_id and _cpx_panel_id.upper() not in _panel_placeholders:
-                import os as _os2, base64 as _b642
-                from urllib.parse import (
-                    urlparse as _urlparse2, parse_qs as _parse_qs2,
-                    urlencode as _urlencode2, urlunparse as _urlunparse2,
-                )
-                from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM2
-
-                _parsed2 = _urlparse2(vendor_redirect_url)
-                _params2 = _parse_qs2(_parsed2.query, keep_blank_values=True)
-                _secret_hex2 = _os2.environ.get("REDIRECT_TOKEN_SECRET", "")
-                _rid_val2 = (_params2.get("rid") or [""])[0]
-                if _rid_val2 and _secret_hex2 and len(_secret_hex2) == 64:
-                    try:
-                        _key2 = bytes.fromhex(_secret_hex2)
-                        _nonce2 = _os2.urandom(12)
-                        _ct2 = _AESGCM2(_key2).encrypt(_nonce2, _rid_val2.encode(), None)
-                        _params2["rid"] = [_b642.urlsafe_b64encode(_nonce2 + _ct2).decode().rstrip("=")]
-                    except Exception as _enc_err2:
-                        print(f"WARNING: CPX rid encryption failed: {_enc_err2}")
-                _params2["panel"] = [_cpx_panel_id]
-                vendor_redirect_url = _urlunparse2(
-                    _parsed2._replace(query=_urlencode2({k: v[0] for k, v in _params2.items()}))
-                )
-
-        # Handle final redirect
-        if new_status == "COMPLETE":
-            if vendor_redirect_url:
-                print(f"CPX Complete (ASYNC): Redirecting to vendor: {vendor_redirect_url}")
-                return RedirectResponse(url=vendor_redirect_url)
-            else:
-                return RedirectResponse(url=f"{FRONTEND_URL}/thankyou")
-        else:
-            # CPX TERMINATED: Try to redirect to a random CINT survey as fallback
-            # (not Panel members: they go back to the survey wall after every survey)
-            try:
-                cint_result = None if survey_routing.panel_step_by_step(traffic_record) else                     await get_random_cint_fallback_link(traffic_record, traffic_id)
-                if cint_result:
-                    print(f"CINT fallback: Redirecting CPX-terminated user to Cint survey {cint_result['survey_id']}")
-                    return RedirectResponse(url=cint_result["entry_link"])
-            except Exception as cint_err:
-                print(f"WARNING: CINT fallback failed: {cint_err}")
-
-            # CINT fallback failed - redirect to vendor terminate URL
-            if vendor_redirect_url:
-                print(f"CPX terminated, CINT fallback failed: Redirecting to vendor terminate: {vendor_redirect_url}")
-                return RedirectResponse(url=vendor_redirect_url)
-            else:
-                return RedirectResponse(url=ZOHO_TERMINATE_URL)
-        
-    except Exception as e:
-        print(f"âŒ Error in CPX callback: {e}")
-        import traceback
-        traceback.print_exc()
-        
-        error_log = {
-            "timestamp": datetime.utcnow(),
-            "callback_url": str(request.url),
-            "msg_param": msg,
-            "status_param": status,
-            "sfwid_param": decoded_sfwid if 'decoded_sfwid' in locals() else resolved_sfwid,
-            "success": False,
-            "error": str(e),
-            "error_type": type(e).__name__,
-            "traceback": traceback.format_exc()
-        }
-        
-        if get_async_cpx_callback_logs_collection() is not None:
-            try:
-                # Use await for async collection
-                await get_async_cpx_callback_logs_collection().insert_one(error_log)
-                print(f"ðŸ“ Logged error to callback logs")
-            except Exception as log_err:
-                print(f"[warn] Failed to log error: {log_err}")
-        
-        # Always redirect to terminate page on error
-        return RedirectResponse(url=ZOHO_TERMINATE_URL)
-
-
-@router.get("/api/cpx-callback-logs")
-def get_cpx_callback_logs(
-    request: Request,
-    page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(50, ge=1, le=100, description="Records per page"),
-    success_filter: Optional[str] = Query(None, description="Filter by success status: true/false/all"),
-    sfwid: Optional[str] = Query(None, description="Only callbacks for this traffic record (SFWID)"),
-    q: Optional[str] = Query(None, description="Exact SFWID, respondent ID or RID received"),
-):
-    """
-    Get CPX callback logs for monitoring
-    Requires authentication
-    """
-    try:
-        # Verify session
-        session_id = request.headers.get("Authorization")
-        if not session_id:
-            raise HTTPException(status_code=401, detail="Missing session token")
-        
-        if cpx_callback_logs_collection is None:
-            raise HTTPException(status_code=503, detail="Callback logs collection not initialized")
-        
-        # Build query
-        query = {}
-        if success_filter == "true":
-            query["success"] = True
-        elif success_filter == "false":
-            query["success"] = False
-        # Traffic page: a respondent's entry row shows its callbacks (joined by SFWID).
-        and_terms = []
-        sfwid_val = (sfwid or "").strip()
-        if sfwid_val:
-            and_terms.append({"$or": [{"decoded_sfwid": sfwid_val}, {"traffic_id": sfwid_val}]})
-        q_val = (q or "").strip()
-        if q_val:
-            and_terms.append({"$or": [{"decoded_sfwid": q_val}, {"traffic_id": q_val},
-                                      {"respondent_id": q_val}, {"rid_received": q_val}]})
-        if and_terms:
-            query["$and"] = and_terms
-
-        skip = (page - 1) * page_size
-
-        # Single aggregation to get counts + paginated results in one round-trip
-        MAX_TIME_MS = 8000
-        pipeline = [
-            {"$match": query},
-            {"$sort": {"timestamp": -1}},
-            {"$facet": {
-                "metadata": [
-                    {"$group": {"_id": "$success", "count": {"$sum": 1}}}
-                ],
-                "data": [
-                    {"$skip": skip},
-                    {"$limit": page_size}
-                ]
-            }}
-        ]
-        facet_result = list(cpx_callback_logs_collection.aggregate(pipeline, maxTimeMS=MAX_TIME_MS))
-        
-        if facet_result:
-            meta = facet_result[0].get("metadata", [])
-            logs = facet_result[0].get("data", [])
-        else:
-            meta = []
-            logs = []
-
-        success_count = 0
-        failed_count = 0
-        for m in meta:
-            if m["_id"] is True:
-                success_count = m["count"]
-            elif m["_id"] is False:
-                failed_count = m["count"]
-        total = success_count + failed_count
-
-        # If filtered, total is only the matching subset
-        if success_filter == "true":
-            total = success_count
-        elif success_filter == "false":
-            total = failed_count
-        
-        total_pages = (total + page_size - 1) // page_size if total > 0 else 1
-        
-        # Convert ObjectId to string
-        for log in logs:
-            log["_id"] = str(log["_id"])
-            if log.get("timestamp"):
-                log["timestamp"] = log["timestamp"].isoformat()
-        
-        return {
-            "logs": logs,
-            "pagination": {
-                "page": page,
-                "page_size": page_size,
-                "total": total,
-                "total_pages": total_pages
-            },
-            "stats": {
-                "total": success_count + failed_count,
-                "success": success_count,
-                "failed": failed_count
-            }
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error fetching CPX callback logs: {e}")
-        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
-
-
-@router.delete("/api/cpx-callback-logs")
-def clear_cpx_callback_logs(request: Request):
-    """
-    Clear all CPX callback logs
-    Requires authentication
-    """
-    try:
-        # Verify session
-        session_id = request.headers.get("Authorization")
-        if not session_id:
-            raise HTTPException(status_code=401, detail="Missing session token")
-        
-        if cpx_callback_logs_collection is None:
-            raise HTTPException(status_code=503, detail="Callback logs collection not initialized")
-        
-        result = cpx_callback_logs_collection.delete_many({})
-        
-        return {
-            "message": "Logs cleared",
-            "deleted_count": result.deleted_count
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error clearing CPX callback logs: {e}")
-        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
-
-
 # ===================================================================================
 # ZERO-DELAY IP PREFETCH ENDPOINT
 # ===================================================================================
@@ -3286,7 +1191,7 @@ def prefetch_client_ip(request: Request):
     Benefits:
     - Instant (0ms) vs 3-9 seconds from external APIs
     - More reliable (always available, never fails)
-    - Same IP the user will have when clicking through to CPX surveys
+    - Same IP the user will have when clicking through to the survey
     
     Called by: TrafficFlowParser.jsx on component mount
     
@@ -3373,9 +1278,9 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         vendor_id = params.get('vid', '')
         country_code = normalize_country_code(params.get('cc', ''))
         _raw_rid = params.get('rid', '')
-        # Detect unsubstituted CINT/Lucid variable placeholders (e.g. old entry links
-        # that still use {RID} instead of [%RID%]).  Fall back to fedResponseID which
-        # CINT always substitutes automatically with a real UUID.
+        # Detect unsubstituted sample-exchange variable placeholders (e.g. old entry
+        # links that still use {RID} instead of [%RID%]). Fall back to fedResponseID,
+        # which those exchanges substitute with a real UUID.
         _UNSUBSTITUTED = {"{RID}", "{rid}", "[RID]", "[rid]", "{PID}", "{pid}",
                           "[%RID%]", "[%PID%]", "%RID%", "%PID%"}
         if not _raw_rid or _raw_rid in _UNSUBSTITUTED:
@@ -3391,10 +1296,6 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             api_flag == "false" and not project_number
             and str(params.get("route", "")).strip().lower() in {"1", "true", "yes"}
         )
-        enable_cint_primary_fallback = os.getenv("ENABLE_CINT_PRIMARY_FALLBACK", "false").strip().lower() in {
-            "1", "true", "yes", "on"
-        }
-        
         # Landing pre-screen terminate (asked one question per page): not living in
         # the detected country, no data consent, or under 18. Recorded as
         # PRESCREEN_TERM; the respondent goes to their vendor's terminate redirect
@@ -3452,7 +1353,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             bot_action, bot_reason, bot_attempt = bot_check.decide(data.get("botCheck"))
         if bot_action == "retry":
             # A stale question or a first wrong answer: ask again (nothing is
-            # recorded and no survey is touched, so the CPX one-call rule holds).
+            # recorded and no survey is touched).
             print(f"SECURITY RETRY ({bot_reason}, attempt {bot_attempt}) vid={vendor_id} rid={respondent_id}")
             return JSONResponse(content={
                 "allocation_success": False,
@@ -3533,17 +1434,16 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                    (':' in ip_str and all(c in '0123456789abcdefABCDEF:' for c in ip_str))
 
         if client_provided_ip and is_valid_ip(client_provided_ip):
-            # Use client-provided IP (from browser - CRITICAL for CPX compatibility)
+            # Use client-provided IP (from browser)
             client_ip = client_provided_ip
             print(f"ðŸ“ Using browser-collected IP: {client_ip} (source: {client_ip_source})")
-            print(f"   [ok] This IP will match what CPX sees when user clicks survey")
         else:
             # Fallback: Extract from server headers (may cause mismatch on mobile)
             client_ip, client_ip_source = extract_real_client_ip(request)
             print(f"ðŸ“ Using server-extracted IP: {client_ip} (source: {client_ip_source})")
             print(f"   [warn] Server IP may differ from browser IP on mobile networks")
         
-        # Extract User-Agent from request headers (for CPX fingerprint matching)
+        # Extract User-Agent from request headers
         client_user_agent = data.get('userAgent') or request.headers.get("User-Agent") or ""
         print(f"ðŸ“± User-Agent: {client_user_agent[:80]}..." if len(client_user_agent) > 80 else f"ðŸ“± User-Agent: {client_user_agent}")
         
@@ -3637,7 +1537,7 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         if user_email:
             print(f"ðŸ“§ User email: {user_email}")
 
-        # Extract CPX User Profiling Parameters (CRITICAL for survey matching)
+        # Respondent profile (date of birth, gender, postcode) for study targeting
         raw_day = data.get('birthday_day')
         raw_month = data.get('birthday_month')
         raw_year = data.get('birthday_year')
@@ -3671,29 +1571,11 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         ip_city   = (data.get('ipCity')   or '').strip()   # city from ipinfo.io
         ip_postal = (data.get('ipPostal') or '').strip()   # postal/zip from ipinfo.io
 
-        # Build geo-based profile variables (US state/zip â†’ Lucid variable IDs 45/47)
         effective_country = geo_ip_country or country_code
-        # India: a Panel member's own state / city / PIN beat the IP guess (2026-11-29).
-        _tgt = ((known or {}).get("targeting") or {}) if str(effective_country or "").upper() == "IN" else {}
-        _tgt = {k: v for k, v in _tgt.items() if str(v or "").strip().lower() not in ("", "other")}  # "Other": use the IP
-        geo_profiling_params = _build_geo_profiling_params(
-            country_code=effective_country,
-            ip_region=_tgt.get("state") or ip_region,
-            ip_postal=_tgt.get("zip_code") or zip_code or ip_postal,
-            ip_city=_tgt.get("city") or ip_city,
-        )
-
         # If URL cc is missing/placeholder, use trusted geolocation country for routing.
         if not country_code and effective_country:
             country_code = effective_country
 
-        cint_profiling_params = _derive_cint_profiling_params(
-            birthday_day=birthday_day,
-            birthday_month=birthday_month,
-            birthday_year=birthday_year,
-            gender=gender,
-            extra_profile_params=geo_profiling_params,
-        )
         profiling_data = {
             "birthday_day": birthday_day,
             "birthday_month": birthday_month,
@@ -3703,7 +1585,6 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             "ip_region": ip_region,
             "ip_city": ip_city,
             "ip_postal": ip_postal,
-            "cint_profile_params": cint_profiling_params,
         }
         # Targeting profile (state, city, PIN, children, NCCS): a panel member's
         # profile first, then what the landing page asked (services/respondent_profile.py).
@@ -3734,12 +1615,9 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         if zip_code:
             print(f"ðŸ“® User zip/postal code: {zip_code}")
 
-        if cint_profiling_params:
-            print(f"CINT profiling params prepared: {cint_profiling_params}")
-
         # Log IP extraction for debugging
         if not client_ip:
-            print("[warn] WARNING: No valid IP could be extracted! CPX API targeting may fail.")
+            print("[warn] WARNING: No valid IP could be extracted!")
         
         # ===================================================================================
         # STEP 1: CREATE TRAFFIC RECORD (SFWID) - ASYNCHRONOUS
@@ -3818,8 +1696,8 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         # ===============================================================================
         # CASE 1: PROJECT-BASED (ADHOC) FLOW (api=false & pid=<project_number>)
         # ===============================================================================
-        # SurveyFieldwork Panel members: our own projects first; CPX / Cint only when
-        # nothing fits or our projects terminate them (after=projects on the way back).
+        # SurveyFieldwork Panel members: our own projects only (CPX / Cint ended
+        # 2026-12-19). Nothing fits -> back to the survey wall with "no surveys now".
         panel_first = (panel_member and not is_project_adhoc_flow and not is_router_flow
                        and survey_routing.panel_projects_first(params))
         if (is_project_adhoc_flow or is_router_flow or panel_first) and traffic_id:
@@ -3836,7 +1714,6 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
             project_doc = None
             target = None        # the project this respondent is sent to
             route_reason = ""    # entry_link | prescreen_fail | country | router_link | project_closed
-            no_country_survey = False  # no live project at all in this person's country -> CPX / Cint
             prescreen = None
 
             if is_project_adhoc_flow:
@@ -3884,17 +1761,11 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         # Ad traffic too (stage 3, 2026-12-05): paid per complete.
                         objective="conversion" if route_reason == "panel_first" or ad_fields.get("paidAds") else "balanced",
                         same_country_any_live=route_reason == "project_closed"), timeout=5.0)
-                    # Ad Traffic never goes to CPX / Cint (owner, 2026-12-06).
-                    if not candidates and is_project_adhoc_flow and ip_country and not ad_fields.get("paidAds"):
-                        no_country_survey = not await survey_routing.routable_projects(
-                            projects_col, ip_country, same_country_any_live=True)
                 except Exception as r_err:
                     candidates = []
                     print(f"[warn] routing lookup failed for {traffic_id}: {r_err}")
                 if candidates:
                     target = candidates[0]
-                elif route_reason == "panel_first":
-                    print(f"Panel member {traffic_id}: none of our projects fits -> CPX / Cint")
                 else:
                     allocation_error = "No survey available"
 
@@ -3926,14 +1797,8 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     if target.get("_alloc"):
                         update_fields["allocation"] = target["_alloc"]
                     if route_reason == "panel_first":
-                        update_fields["panelFirst"] = True  # CPX / Cint if our projects terminate them
+                        update_fields["panelFirst"] = True
                         update_fields["surveyLoi"] = _as_loi(target.get("loi"))  # the Panel pays members by LOI
-                        # where they go if our projects terminate them: this landing link again
-                        landing_url = str(data.get("url") or "")
-                        if not landing_url.startswith("http"):
-                            from urllib.parse import urlencode as _urlencode
-                            landing_url = f"{FRONTEND_URL}/takesurvey?{_urlencode({k: v for k, v in params.items() if isinstance(v, str)})}"
-                        update_fields["panelReturnUrl"] = landing_url[:2000]
                 session_id = await survey_routing.start_session(async_url_collection.database, record, ip_country)
                 update_fields["routingSessionId"] = session_id
                 await async_url_collection.update_one({"_id": ObjectId(traffic_id)}, {"$set": update_fields})
@@ -3966,272 +1831,26 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         if session_id:
                             await survey_routing.close_attempt(async_url_collection.database, session_id,
                                                                traffic_id, "SFW_BLOCKED", final=True)
-            elif no_country_survey:
-                # Off the project's books (params.pid) so an exchange complete never counts as ours.
-                country_code = normalize_country_code(record.get("cfIpCountry") or "") or country_code
+            elif route_reason or prescreen:
                 await async_url_collection.update_one(
                     {"_id": ObjectId(traffic_id)},
-                    {"$set": {"params.api": "true", "params.pid": "", "entryPid": str(project_number),
-                              "entryType": "api_no_country_survey", "countryCode": country_code}})
-                print(f"No live project in {ip_country} for {traffic_id} -> CPX / Cint")
-            elif (route_reason or prescreen) and route_reason != "panel_first":
-                await async_url_collection.update_one(
-                    {"_id": ObjectId(traffic_id)},
-                    {"$set": {"status": "NOT_ROUTED", "notRoutedReason": route_reason or "prescreen_fail",
+                    {"$set": {"status": "NOT_ROUTED", "notRoutedReason": ("panel_no_survey" if route_reason == "panel_first"
+                                                                          else route_reason or "prescreen_fail"),
                               "updatedAt": datetime.utcnow().isoformat()}},
                 )
 
             if not allocation_success:
                 print(f"PROJECT allocation failed: {allocation_error}")
 
-        # ===============================================================================
-        # CASE 2: CPX/CINT FLOW (Standard API flow)
-        # ===============================================================================
-        elif not allocation_success and vendor_id and country_code and traffic_id:
-            print(f"ðŸ”€ Strategy: CPX ONLY at start. SFWID={traffic_id}")
-        
-        # ============================================
-        # HELPER FUNCTION: CPX Allocation (ASYNCHRONOUS)
-        # ============================================
-        async def try_cpx_allocation():
-            nonlocal allocation_success, entry_link, survey_id, actual_provider, allocation_error
-            
-            try:
-                # Log CPX routing attempt
-                print(f"ðŸ“ CPX ASYNC: IP={client_ip}, SFWID={traffic_id}")
-                
-                # Check if CPX service is available
-                if cpx_service is None:
-                    print("[warn] CPX ASYNC: CPX service not available")
-                    allocation_error = "CPX service not available"
-                    return False
-                
-                # Use internal mid context for tracking
-                import uuid
-                cpx_mid = uuid.uuid4().hex[:16]
-                
-                # Send BOTH identifiers to CPX:
-                # - ext_user_id (vendor_user_id) = SFWID for callback correlation
-                # - subid_2 = original RID for downstream vendor flow continuity
-                cpx_vendor_user_id = traffic_id
-                cpx_subid_2 = respondent_id
-                
-                # Select the correct method based on service capabilities
-                if hasattr(cpx_service, 'async_fetch_and_allocate_for_respondent'):
-                    result = await cpx_service.async_fetch_and_allocate_for_respondent(
-                        vendor_user_id=cpx_vendor_user_id,
-                        internal_tracking_id=traffic_id,
-                        subid_2=cpx_subid_2,
-                        user_ip=client_ip,
-                        user_agent=client_user_agent,
-                        country_code=country_code,
-                        email=user_email,
-                        birthday_day=birthday_day,
-                        birthday_month=birthday_month,
-                        birthday_year=birthday_year,
-                        gender=gender,
-                        zip_code=zip_code,
-                    )
-                else:
-                    # Fallback to thread if async version not yet fully ready
-                    result = await asyncio.to_thread(
-                        cpx_service.fetch_and_allocate_for_respondent,
-                        vendor_user_id=cpx_vendor_user_id,
-                        internal_tracking_id=traffic_id,
-                        subid_2=cpx_subid_2,
-                        user_ip=client_ip,
-                        user_agent=client_user_agent,
-                        country_code=country_code,
-                        email=user_email,
-                        birthday_day=birthday_day,
-                        birthday_month=birthday_month,
-                        birthday_year=birthday_year,
-                        gender=gender,
-                        zip_code=zip_code,
-                    )
-                
-                if result.get("success"):
-                    entry_link = result.get("entry_link", "")
-                    survey_id = result.get("survey_id", "")
-                    allocation_success = True
-                    actual_provider = "CPX"
-                    allocation_error = None
-                    
-                    # Update traffic record asynchronously (only if we have a valid traffic_id)
-                    if traffic_id:
-                        async_url_collection = get_async_url_parameters_collection()
-                        await async_url_collection.update_one(
-                            {"_id": ObjectId(traffic_id)},
-                            {"$set": {
-                                "status": "INCOMPLETE",
-                                "assignedSurveyId": str(survey_id),
-                                "redirectUrl": entry_link,
-                                "surveySource": "CPX",
-                                "cpx_mid": cpx_mid,
-                                # Survey length: the SurveyFieldwork Panel pays members by LOI.
-                                "surveyLoi": _as_loi((result.get("survey") or {}).get("loi") or result.get("loi")),
-                                "updatedAt": datetime.utcnow().isoformat(),
-                            }}
-                        )
-                    else:
-                        print("[warn] CPX allocation succeeded but no traffic_id to update record")
-                    return True
-                cpx_error = (
-                    result.get("error")
-                    or result.get("message")
-                    or "No CPX survey available for this respondent"
-                )
-                allocation_error = f"CPX allocation failed: {cpx_error}"
-                return False
-                    
-            except Exception as e:
-                print(f"[warn] CPX async allocation error: {e}")
-                allocation_error = f"CPX allocation exception: {str(e)}"
-                return False
+        elif traffic_id and not ad_fields.get("paidAds"):
+            # api=true vendor traffic used to go to CPX / Cint; those exchanges ended
+            # 2026-12-19, so it now gets the vendor's terminate redirect.
+            allocation_error = "No survey available"
+            await async_url_collection.update_one(
+                {"_id": ObjectId(traffic_id)},
+                {"$set": {"status": "NOT_ROUTED", "notRoutedReason": "no_exchange",
+                          "updatedAt": datetime.utcnow().isoformat()}})
 
-        
-        # ============================================
-        # HELPER FUNCTION: CINT Allocation (ASYNCHRONOUS)
-        # ============================================
-        async def try_cint_allocation():
-            nonlocal allocation_success, entry_link, survey_id, actual_provider, allocation_error
-            
-            try:
-                # Fetch fresh candidates from CINT offerwall API (Async)
-                # Use GeoIP-verified country to avoid mismatch terminations
-                effective_country = geo_ip_country or country_code
-                respondent_age_for_cint = None
-                age_str_for_cint = cint_profiling_params.get("42", "")
-                if age_str_for_cint:
-                    try:
-                        respondent_age_for_cint = int(age_str_for_cint)
-                    except (ValueError, TypeError):
-                        pass
-                if effective_country != country_code and country_code:
-                    print(f"   ðŸŒ CINT allocation: using geoIpCountry={effective_country!r} (declared: {country_code!r})")
-                member_floor = _panel_member_price_floor(effective_country) if str(vendor_id or "") in PANEL_VENDOR_IDS else None
-                candidates = await fetch_cint_offerwall_candidates(effective_country, limit=50, respondent_age=respondent_age_for_cint,
-                                                                   price_floor=member_floor)
-                
-                if not candidates:
-                    allocation_error = "CINT fallback has no candidates for this country"
-                    return False
-
-                ai_allocation_meta = {"ranked": False}  # AI re-ranking retired; kept for the traffic record shape
-
-                # Try candidates one by one until we get a working entry link
-                # user_email is accessible from the enclosing /api/store scope
-                for sid in candidates[:5]:
-                    link = await create_cint_entry_link(
-                        sid,
-                        traffic_id,
-                        user_email=user_email,
-                        profiling_params=cint_profiling_params,
-                    )
-                    if link:
-                        entry_link = link
-                        survey_id = sid
-                        allocation_success = True
-                        actual_provider = "CINT"
-                        allocation_error = None
-                        
-                        # Update traffic record asynchronously
-                        async_url_collection = get_async_url_parameters_collection()
-                        hashed_pid = hashlib.sha256(traffic_id.encode()).hexdigest()
-                        try:
-                            from tasks.cint_survey_cleanup import get_cached_offerwall as _cint_cache
-                        except ImportError:
-                            from .tasks.cint_survey_cleanup import get_cached_offerwall as _cint_cache
-                        _cint_survey = next((x for x in (_cint_cache().get("surveys") or []) if str(x.get("SurveyNumber")) == str(survey_id)), {})
-                        await async_url_collection.update_one(
-                            {"_id": ObjectId(traffic_id)},
-                            {"$set": {
-                                "status": "INCOMPLETE",
-                                "assignedSurveyId": survey_id,
-                                "redirectUrl": entry_link,
-                                "surveySource": "CINT",
-                                # Survey length: the SurveyFieldwork Panel pays members by LOI.
-                                "surveyLoi": _as_loi(_cint_survey.get("LengthOfInterview") or _cint_survey.get("BidLengthOfInterview")),
-                                "currentCintSurveyId": survey_id,
-                                "cint_hashed_pid": hashed_pid,
-                                "cint_profiling_params": cint_profiling_params,
-                                "geoIpCountry": geo_ip_country,
-                                "aiAllocation": ai_allocation_meta,
-                                "updatedAt": datetime.utcnow().isoformat(),
-                            }}
-                        )
-
-                        # Record allocation in cint_metrics for completion-weighted scoring
-                        try:
-                            metrics_col = get_async_collection("cint_research", "cint_metrics")
-                            await metrics_col.update_one(
-                                {"survey_id": survey_id},
-                                {"$inc": {"allocations": 1},
-                                 "$set": {"last_allocation": datetime.utcnow()}},
-                                upsert=True,
-                            )
-                        except Exception:
-                            pass  # non-critical — don't block allocation
-
-                        return True
-                return False
-                    
-            except Exception as e:
-                print(f"[warn] CINT async allocation error: {e}")
-                allocation_error = f"CINT allocation exception: {str(e)}"
-                return False
-        
-        # ===============================================================================
-        # EXECUTE ALLOCATION STRATEGY
-        # ===============================================================================
-        # api=false&pid=<n> is an explicit request for ONE named project. If that
-        # project could not be allocated, the correct outcome is an error - never a
-        # CPX/CINT survey. This guard previously omitted is_project_adhoc_flow, so a
-        # project that was missing, not live, or had no liveLink silently diverted the
-        # respondent into CPX: the client's project lost the complete and the traffic
-        # was attributed to the wrong source.
-        # One exception (owner, 2026-12-17): no live project at all in the respondent's country.
-        if is_project_adhoc_flow and not allocation_success and not no_country_survey:
-            print(
-                f"âŒ PROJECT flow failed for pid={project_number}; NOT falling back to "
-                f"CPX/CINT. Reason: {allocation_error}"
-            )
-        elif ad_fields.get("paidAds") and not allocation_success:
-            # Ad Traffic (owner, 2026-12-06): our projects only, never CPX / Cint.
-            # Nothing fits -> Panel recruitment (dead end below), no pixel.
-            print(f"Ad Traffic {traffic_id}: no project of ours fits -> Panel recruitment (no CPX / Cint)")
-        elif not allocation_success and vendor_id and country_code and traffic_id:
-            async def _run_allocation():
-                nonlocal allocation_success, allocation_error
-                # Try CPX allocation first (with 8s timeout)
-                try:
-                    await asyncio.wait_for(try_cpx_allocation(), timeout=8.0)
-                except asyncio.TimeoutError:
-                    print("â±ï¸ CPX allocation timed out after 8s")
-                    allocation_error = "CPX allocation timed out"
-
-                # If CPX fails and we have country code, fallback to CINT (with 12s timeout)
-                if not allocation_success and country_code:
-                    if enable_cint_primary_fallback:
-                        print("ðŸ“Œ CPX allocation failed, attempting CINT fallback (enabled via env)...")
-                        try:
-                            await asyncio.wait_for(try_cint_allocation(), timeout=12.0)
-                        except asyncio.TimeoutError:
-                            print("â±ï¸ CINT allocation timed out after 12s")
-                            allocation_error = "CINT allocation timed out"
-                    else:
-                        print("ðŸ“Œ CPX allocation failed; CINT primary fallback is disabled")
-                        if not allocation_error:
-                            allocation_error = "No CPX survey available for this respondent"
-
-            # Overall allocation timeout: 15 seconds max
-            try:
-                await asyncio.wait_for(_run_allocation(), timeout=15.0)
-            except asyncio.TimeoutError:
-                print("â±ï¸ Overall allocation timed out after 15s")
-                if not allocation_error:
-                    allocation_error = "Survey allocation timed out (15s)"
-        
         # ===============================================================================
         # BUILD RESPONSE
         # ===============================================================================
@@ -4254,11 +1873,6 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
         
         if not allocation_success:
             print(f"[warn] No allocation achieved. Error: {allocation_error}")
-            if no_country_survey:
-                await async_url_collection.update_one(
-                    {"_id": ObjectId(traffic_id)},
-                    {"$set": {"status": "NOT_ROUTED", "notRoutedReason": "no_country_survey",
-                              "updatedAt": datetime.utcnow().isoformat()}})
             # Build vendor terminate redirect so the user is sent back to vendor
             if ad_fields.get("paidAds") and not sfw_blocked and traffic_id:
                 # Ad Traffic dead end (stage 3): no survey fits -> Panel signup, credited
@@ -4274,6 +1888,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     terminate_url = _build_vendor_redirect_url(
                         vendor_doc, ["terminateRD"], ZOHO_TERMINATE_URL, respondent_id
                     )
+                    if panel_member and not sfw_blocked:
+                        # Panel member with nothing to take: the Panel shows "no surveys
+                        # right now" and records no screen-out.
+                        terminate_url = _panel_no_survey_url(terminate_url)
                     terminate_url = _panel_signed_redirect(terminate_url, {"panelId": panel_id})
                     response_data["redirect_url"] = terminate_url
                     print(f"ðŸ”€ Terminate redirect: {terminate_url}")
@@ -4297,18 +1915,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
 @router.get("/cpx/redirect")
 async def cpx_redirect(request: Request, id: str = Query(..., description="Traffic record ID")):
     """
-    Redirect to CPX survey entry link.
-    
-    The frontend calls this endpoint after successfully storing traffic data and allocating a survey.
-    This endpoint:
-    1. Retrieves the traffic record by ID
-    2. Extracts the CPX entry link from redirectUrl
-    3. Performs a 302 HTTP redirect to the survey
-    
-    The HTTP redirect (not JS redirect) is CRITICAL because:
-    - CPX needs the request origin to match expectations
-    - JS redirects can expose parameters in different ways
-    - Server-side 302 redirect preserves CPX URL integrity
+    302 to the survey entry link stored on a traffic record (the takesurvey page
+    calls this after /api/store allocated a study). The path keeps its old CPX
+    name because live landing pages and saved links use it; CPX itself ended
+    2026-12-19.
     """
     try:
         if url_parameters_collection is None:
@@ -4323,22 +1933,22 @@ async def cpx_redirect(request: Request, id: str = Query(..., description="Traff
             record = await get_async_url_parameters_collection().find_one({"_id": id})
         
         if not record:
-            print(f"âŒ CPX Redirect: Traffic record not found: {id}")
+            print(f"âŒ Survey redirect: Traffic record not found: {id}")
             raise HTTPException(status_code=404, detail=f"Traffic record not found: {id}")
         
         # Get the entry link from the record
         entry_link = (record.get("redirectUrl") or record.get("entry_link") or "").strip()
         
         if not entry_link:
-            print(f"âŒ CPX Redirect: No entry link in traffic record {id}")
+            print(f"âŒ Survey redirect: No entry link in traffic record {id}")
             raise HTTPException(status_code=400, detail="No survey entry link available")
         
-        # Validate redirect URL for safety while allowing CPX, CINT, and project links.
+        # Validate redirect URL for safety.
         parsed_entry_link = urlparse(entry_link)
 
         # Entry links are stored in three shapes and only one of them parses cleanly.
         # Supply the missing scheme and re-parse; validation still runs on the result,
-        # including the CPX host allowlist, so this never skips a check.
+        # so this never skips a check.
         #
         #   "//host/path"  protocol-relative. urlparse finds the host but leaves the
         #                  scheme empty, so it CLEARS the host check and then fails
@@ -4358,10 +1968,9 @@ async def cpx_redirect(request: Request, id: str = Query(..., description="Traff
                 parsed_entry_link = urlparse(entry_link)
 
         entry_host = (parsed_entry_link.hostname or "").lower()
-        survey_source = str(record.get("surveySource") or "").upper()
 
         if not entry_host:
-            print(f"âŒ CPX Redirect: Invalid entry link host for traffic record {id}: {entry_link[:80]}...")
+            print(f"âŒ Survey redirect: Invalid entry link host for traffic record {id}: {entry_link[:80]}...")
             raise HTTPException(
                 status_code=400,
                 detail="Survey entry link has no host (stored value is relative or malformed)",
@@ -4370,7 +1979,7 @@ async def cpx_redirect(request: Request, id: str = Query(..., description="Traff
         is_local_dev = entry_host in {"localhost", "127.0.0.1", "::1"}
         if is_local_dev:
             if parsed_entry_link.scheme not in ("http", "https"):
-                print(f"âŒ CPX Redirect: Invalid localhost scheme: {parsed_entry_link.scheme}")
+                print(f"âŒ Survey redirect: Invalid localhost scheme: {parsed_entry_link.scheme}")
                 raise HTTPException(
                     status_code=400,
                     detail=f"Survey entry link uses unsupported scheme '{parsed_entry_link.scheme}'",
@@ -4379,7 +1988,7 @@ async def cpx_redirect(request: Request, id: str = Query(..., description="Traff
             is_valid, error_msg = validate_redirect_url(entry_link, require_https=False)
             if not is_valid:
                 print(
-                    f"❌ CPX Redirect: rejected entry link for traffic record {id}: "
+                    f"Survey redirect: rejected entry link for traffic record {id}: "
                     f"{error_msg} [scheme={parsed_entry_link.scheme or '(none)'}, "
                     f"host={entry_host or '(none)'}] {entry_link[:80]}..."
                 )
@@ -4393,21 +2002,8 @@ async def cpx_redirect(request: Request, id: str = Query(..., description="Traff
                     ),
                 )
 
-        # CPX allocations must always redirect to a CPX-owned HTTPS host.
-        # Match the apex or a true subdomain, NOT a bare suffix: endswith(
-        # "cpx-research.com") alone also accepts "evilcpx-research.com", a
-        # registrable domain an attacker could own and use to capture the 302.
-        is_cpx_host = entry_host == "cpx-research.com" or entry_host.endswith(".cpx-research.com")
-        if survey_source == "CPX":
-            if parsed_entry_link.scheme != "https" or not is_cpx_host:
-                print(
-                    f"âŒ CPX Redirect: Invalid CPX host '{entry_host}' "
-                    f"(source={survey_source}, id={id})"
-                )
-                raise HTTPException(status_code=400, detail="Invalid CPX entry link domain")
-        
-        # Perform HTTP 302 redirect (preserves CPX parameters and request integrity)
-        print(f"[ok] CPX Redirect: Redirecting SFWID {id} to survey")
+        # Perform HTTP 302 redirect
+        print(f"[ok] Survey redirect: Redirecting SFWID {id} to survey")
         return RedirectResponse(url=entry_link, status_code=302)
         
     except HTTPException:
@@ -4416,7 +2012,7 @@ async def cpx_redirect(request: Request, id: str = Query(..., description="Traff
         print(f"âŒ Error in /cpx/redirect: {e}")
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"CPX redirect error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Survey redirect error: {str(e)}")
 
 
 @router.get("/api/traffic/stats")
@@ -4567,7 +2163,7 @@ def assign_survey_batch(
     Body:
     {
         "survey_id": "57572480",
-        "survey_url": "https://click.cpx-research.com/index.php",
+        "survey_url": "https://survey.example.com/start",
         "client_id": "10754",
         "batch_size": 100
     }
@@ -5018,13 +2614,7 @@ def export_traffic_records(
                 # URL Fields
                 "redirect_url": record.get("redirectUrl", ""),  # Survey entry URL
                 "out_url": record.get("outUrl", ""),  # Client redirect URL (with respondent appended)
-                "cpx_callback_url": record.get("cpxCallbackUrl", ""),  # Callback URL from CPX
-                # Cint Fields
                 "survey_source": record.get("surveySource", ""),
-                "cint_entry_link": record.get("currentCintLink", ""),
-                "cint_callback_url": record.get("cintCallbackUrl", ""),
-                "cint_survey_id": record.get("currentCintSurveyId", ""),
-                "cint_hashed_pid": record.get("cint_hashed_pid", ""),
                 # Timestamps
                 "created_at": created_at.isoformat() if created_at else None,
                 "updated_at": updated_at.isoformat() if updated_at else None,
@@ -5105,9 +2695,7 @@ def export_traffic_csv(
         ("Country Code", "countryCode"), ("Respondent ID", "respondentId"),
         ("Panelist ID", "panelId"), ("Survey ID", "assignedSurveyId"), ("Survey Source", "surveySource"),
         ("Redirect URL", "redirectUrl"), ("Client URL (Out URL)", "outUrl"),
-        ("Return URL", "projectCallbackUrl"), ("CPX Callback URL", "cpxCallbackUrl"),
-        ("Cint Entry Link", "currentCintLink"), ("Cint Callback URL", "cintCallbackUrl"),
-        ("Cint Survey ID", "currentCintSurveyId"), ("Cint Hashed PID", "cint_hashed_pid"),
+        ("Return URL", "projectCallbackUrl"),
         ("Created At", "createdAt"), ("Assigned At", "assignedAt"), ("Completed At", "completedAt"),
     ]
     projection = {field: 1 for _, field in columns}
@@ -5139,391 +2727,6 @@ def export_traffic_csv(
     filename = f"traffic_export_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
     return StreamingResponse(_rows(), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename={filename}"})
-
-
-# ============================================
-# CPX DIAGNOSTIC ENDPOINTS
-# ============================================
-
-@router.get("/api/debug/cpx-test")
-def test_cpx_multi_country(
-    request: Request,
-    countries: str = Query("IN,US,GB,CA", description="Comma-separated ISO2 country codes to test"),
-    test_ip: Optional[str] = Query(None, description="Optional test IP (defaults to request IP)"),
-):
-    """
-    CPX Multi-Country Diagnostic Endpoint
-    
-    Tests CPX API availability for multiple countries to diagnose screenout issues.
-    This helps identify if the root cause is CPX survey inventory availability
-    for specific regions (e.g., India).
-    
-    Returns count_available_surveys for each country tested.
-    """
-    import requests
-    import hashlib
-    import json
-    
-    try:
-        # Get CPX credentials from environment or cpx_service
-        app_id = os.getenv("CPX_APP_ID", "")
-        secure_hash_key = os.getenv("CPX_SECURE_HASH_KEY", "")
-        
-        if not app_id or not secure_hash_key:
-            # Try to get from cpx_service if injected
-            if cpx_service:
-                app_id = cpx_service.app_id
-                secure_hash_key = cpx_service.secure_hash_key
-        
-        if not app_id or not secure_hash_key:
-            raise HTTPException(status_code=503, detail="CPX credentials not configured")
-        
-        # Get test IP (use provided or extract from request)
-        client_ip = test_ip or request.headers.get("CF-Connecting-IP") or \
-                    request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or \
-                    request.headers.get("X-Real-IP") or \
-                    (request.client.host if request.client else "127.0.0.1")
-        
-        user_agent = request.headers.get("User-Agent", "Mozilla/5.0 Diagnostic Test")
-        
-        # Parse countries
-        country_list = [c.strip().upper() for c in countries.split(",") if c.strip()]
-        
-        results = {
-            "timestamp": datetime.utcnow().isoformat(),
-            "test_ip": client_ip,
-            "user_agent": user_agent[:80],
-            "countries_tested": country_list,
-            "results": {},
-            "summary": {
-                "total_tested": 0,
-                "with_surveys": 0,
-                "without_surveys": 0,
-                "errors": 0
-            }
-        }
-        
-        CPX_API_URL = "https://live-api.cpx-research.com/api/get-surveys.php"
-        
-        for country in country_list:
-            results["summary"]["total_tested"] += 1
-            
-            # Generate test ext_user_id
-            test_ext_user_id = f"diagnostic_test_{country}_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
-            secure_hash = hashlib.md5(f"{test_ext_user_id}-{secure_hash_key}".encode()).hexdigest()
-            
-            params = {
-                "app_id": app_id,
-                "ext_user_id": test_ext_user_id,
-                "output_method": "api",
-                "ip_user": client_ip,
-                "user_agent": user_agent,
-                "limit": 100,
-                "secure_hash": secure_hash,
-                "user_country_code": country,
-            }
-            
-            try:
-                response = requests.get(CPX_API_URL, params=params, timeout=15)
-                response.raise_for_status()
-                data = response.json()
-                
-                count = data.get("count_available_surveys", 0)
-                status = data.get("status", "unknown")
-                message = data.get("message_not_found", "")
-                surveys = data.get("surveys", []) or data.get("info", [])
-                
-                country_result = {
-                    "count_available_surveys": count,
-                    "status": status,
-                    "message": message,
-                    "survey_count_in_response": len(surveys) if surveys else 0,
-                    "sample_survey": None,
-                    "error": None
-                }
-                
-                # Include sample survey info (without href for security)
-                if surveys and len(surveys) > 0:
-                    sample = surveys[0]
-                    country_result["sample_survey"] = {
-                        "id": sample.get("id"),
-                        "title": sample.get("survey_title", sample.get("title", ""))[:50],
-                        "loi": sample.get("loi"),
-                        "payout_publisher_usd": sample.get("payout_publisher_usd"),
-                        "conversion_rate": sample.get("conversion_rate")
-                    }
-                    results["summary"]["with_surveys"] += 1
-                else:
-                    results["summary"]["without_surveys"] += 1
-                
-                results["results"][country] = country_result
-                
-            except Exception as e:
-                results["results"][country] = {
-                    "count_available_surveys": 0,
-                    "status": "error",
-                    "message": str(e),
-                    "survey_count_in_response": 0,
-                    "sample_survey": None,
-                    "error": str(e)
-                }
-                results["summary"]["errors"] += 1
-        
-        # Add diagnostic conclusion
-        if results["summary"]["with_surveys"] == 0:
-            results["diagnosis"] = "CRITICAL: No surveys found for ANY country. Check CPX credentials or account status."
-        elif "IN" in results["results"] and results["results"]["IN"]["count_available_surveys"] == 0:
-            other_countries_with_surveys = [c for c in country_list if c != "IN" and 
-                                            results["results"].get(c, {}).get("count_available_surveys", 0) > 0]
-            if other_countries_with_surveys:
-                results["diagnosis"] = f"ROOT CAUSE IDENTIFIED: CPX has NO survey inventory for India (IN), but has surveys for {', '.join(other_countries_with_surveys)}. This explains the screenouts for Indian traffic."
-            else:
-                results["diagnosis"] = "No India surveys and no surveys for other tested countries."
-        else:
-            india_count = results["results"].get("IN", {}).get("count_available_surveys", 0)
-            results["diagnosis"] = f"India has {india_count} surveys available. Screenouts may be due to filter settings or entry guard blocks."
-        
-        return results
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error in CPX multi-country test: {e}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"CPX diagnostic error: {str(e)}")
-
-
-@router.get("/api/debug/entry-guard-stats")
-def get_entry_guard_stats(
-    request: Request,
-    hours: int = Query(24, ge=1, le=168, description="Hours to look back (1-168)"),
-):
-    """
-    Entry Guard Analytics Endpoint
-    
-    Shows statistics about CPX entry guards to diagnose if duplicate
-    ext_user_id blocking is contributing to screenouts.
-    """
-    try:
-        if cpx_entry_guards_collection is None:
-            raise HTTPException(status_code=503, detail="Entry guards collection not initialized")
-        
-        # Time window for recent stats
-        since = datetime.utcnow() - timedelta(hours=hours)
-        
-        # Get overall counts by status
-        status_counts = {}
-        for status in [CPX_GUARD_STATUS_CREATED, CPX_GUARD_STATUS_REDIRECTED, CPX_GUARD_STATUS_LOCKED]:
-            status_counts[status] = cpx_entry_guards_collection.count_documents({"status": status})
-        
-        # Get recent entries
-        recent_count = cpx_entry_guards_collection.count_documents({"created_at": {"$gte": since}})
-        
-        # Get entries with duplicate attempts
-        with_duplicates = cpx_entry_guards_collection.count_documents({"duplicate_attempt_count": {"$gt": 0}})
-        
-        # Get top duplicates (most blocked)
-        top_duplicates = list(
-            cpx_entry_guards_collection.find(
-                {"duplicate_attempt_count": {"$gt": 0}},
-                {"ext_user_id": 1, "duplicate_attempt_count": 1, "status": 1, "created_at": 1, "client_ip": 1}
-            ).sort("duplicate_attempt_count", -1).limit(10)
-        )
-        
-        for doc in top_duplicates:
-            doc["_id"] = str(doc["_id"])
-            if doc.get("created_at"):
-                doc["created_at"] = doc["created_at"].isoformat()
-        
-        # Get recent entries with IPs (for geo analysis)
-        recent_entries = list(
-            cpx_entry_guards_collection.find(
-                {"created_at": {"$gte": since}},
-                {"ext_user_id": 1, "status": 1, "client_ip": 1, "created_at": 1}
-            ).sort("created_at", -1).limit(20)
-        )
-        
-        for entry in recent_entries:
-            entry["_id"] = str(entry["_id"])
-            if entry.get("created_at"):
-                entry["created_at"] = entry["created_at"].isoformat()
-        
-        # Total count
-        total_guards = cpx_entry_guards_collection.count_documents({})
-        
-        return {
-            "timestamp": datetime.utcnow().isoformat(),
-            "time_window_hours": hours,
-            "total_guards": total_guards,
-            "status_breakdown": status_counts,
-            "recent_entries_count": recent_count,
-            "entries_with_duplicate_attempts": with_duplicates,
-            "duplicate_rate": round((with_duplicates / total_guards * 100), 2) if total_guards > 0 else 0,
-            "top_blocked_ext_user_ids": top_duplicates,
-            "recent_entries": recent_entries,
-            "diagnosis": f"{'HIGH' if with_duplicates > total_guards * 0.2 else 'LOW'} duplicate rate ({with_duplicates}/{total_guards}). " + 
-                        ("Entry guards may be blocking legitimate traffic." if with_duplicates > total_guards * 0.2 else "Entry guard blocking is not a significant factor.")
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error fetching entry guard stats: {e}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Entry guard stats error: {str(e)}")
-
-
-@router.get("/api/debug/cpx-diagnostic-logs")
-def get_cpx_diagnostic_logs(
-    request: Request,
-    hours: int = Query(24, ge=1, le=168, description="Hours to look back (1-168)"),
-    country: Optional[str] = Query(None, description="Filter by country code (e.g., IN, US)"),
-    outcome: Optional[str] = Query(None, description="Filter by outcome (surveys_found, no_surveys_after_filter)"),
-    page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(50, ge=1, le=100, description="Records per page"),
-):
-    """
-    Get CPX diagnostic logs showing filter outcomes and survey availability.
-    
-    This helps identify if screenouts are due to:
-    - No CPX surveys for the region
-    - Over-restrictive filter settings
-    - Specific rejection reasons (LOI, CPI, IR)
-    """
-    from db import cpx as _cpx_db
-
-    try:
-        # Connect to cpx_diagnostic_logs
-        cpx_db = _cpx_db()
-        diagnostic_logs = cpx_db["cpx_diagnostic_logs"]
-        
-        # Time window
-        since = datetime.utcnow() - timedelta(hours=hours)
-        
-        # Build query
-        query = {"timestamp": {"$gte": since}}
-        if country:
-            query["country_code"] = country.upper()
-        if outcome:
-            query["outcome"] = outcome
-        
-        # Get total count
-        total = diagnostic_logs.count_documents(query)
-        
-        # Calculate pagination
-        skip = (page - 1) * page_size
-        total_pages = (total + page_size - 1) // page_size if total > 0 else 1
-        
-        # Fetch logs (newest first)
-        logs = list(
-            diagnostic_logs.find(query)
-            .sort("timestamp", -1)
-            .skip(skip)
-            .limit(page_size)
-        )
-        
-        # Convert ObjectId to string
-        for log in logs:
-            log["_id"] = str(log["_id"])
-            if log.get("timestamp"):
-                log["timestamp"] = log["timestamp"].isoformat()
-        
-        # Aggregations for summary
-        country_stats = list(diagnostic_logs.aggregate([
-            {"$match": {"timestamp": {"$gte": since}}},
-            {"$group": {
-                "_id": "$country_code",
-                "total_requests": {"$sum": 1},
-                "surveys_found": {"$sum": {"$cond": [{"$eq": ["$outcome", "surveys_found"]}, 1, 0]}},
-                "no_surveys": {"$sum": {"$cond": [{"$eq": ["$outcome", "no_surveys_after_filter"]}, 1, 0]}},
-                "avg_cpx_surveys": {"$avg": "$cpx_response.surveys_returned"},
-                "avg_after_filter": {"$avg": "$filter_results.surveys_after_filter"}
-            }},
-            {"$sort": {"total_requests": -1}}
-        ]))
-        
-        # Get filter rejection breakdown
-        rejection_totals = list(diagnostic_logs.aggregate([
-            {"$match": {"timestamp": {"$gte": since}}},
-            {"$group": {
-                "_id": None,
-                "total_loi_rejected": {"$sum": "$filter_results.rejection_stats.loi_too_high"},
-                "total_cpi_rejected": {"$sum": "$filter_results.rejection_stats.cpi_too_low"},
-                "total_ir_rejected": {"$sum": "$filter_results.rejection_stats.ir_too_low"},
-                "total_no_href": {"$sum": "$filter_results.rejection_stats.no_href"},
-            }}
-        ]))
-        
-        rejection_summary = rejection_totals[0] if rejection_totals else {
-            "total_loi_rejected": 0,
-            "total_cpi_rejected": 0,
-            "total_ir_rejected": 0,
-            "total_no_href": 0
-        }
-        if "_id" in rejection_summary:
-            del rejection_summary["_id"]
-        
-        return {
-            "timestamp": datetime.utcnow().isoformat(),
-            "time_window_hours": hours,
-            "filters_applied": {
-                "country": country,
-                "outcome": outcome
-            },
-            "country_summary": country_stats,
-            "rejection_summary": rejection_summary,
-            "logs": logs,
-            "pagination": {
-                "page": page,
-                "page_size": page_size,
-                "total": total,
-                "total_pages": total_pages
-            },
-            "diagnosis": _generate_diagnostic_summary(country_stats, rejection_summary) if country_stats else "No diagnostic data available"
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error fetching CPX diagnostic logs: {e}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Diagnostic logs error: {str(e)}")
-
-
-def _generate_diagnostic_summary(country_stats: list, rejection_summary: dict) -> str:
-    """Generate a human-readable diagnostic summary"""
-    summary_parts = []
-    
-    # Check India specifically
-    india_stats = next((s for s in country_stats if s["_id"] == "IN"), None)
-    if india_stats:
-        success_rate = round((india_stats["surveys_found"] / india_stats["total_requests"] * 100), 1) if india_stats["total_requests"] > 0 else 0
-        if success_rate < 10:
-            summary_parts.append(f"CRITICAL: India survey success rate is only {success_rate}% ({india_stats['surveys_found']}/{india_stats['total_requests']})")
-        elif success_rate < 50:
-            summary_parts.append(f"WARNING: India survey success rate is low at {success_rate}%")
-    
-    # Check rejection reasons
-    total_rejections = sum([
-        rejection_summary.get("total_loi_rejected", 0),
-        rejection_summary.get("total_cpi_rejected", 0),
-        rejection_summary.get("total_ir_rejected", 0),
-        rejection_summary.get("total_no_href", 0)
-    ])
-    
-    if total_rejections > 0:
-        cpi_pct = round((rejection_summary.get("total_cpi_rejected", 0) / total_rejections * 100), 1) if total_rejections > 0 else 0
-        if cpi_pct > 50:
-            summary_parts.append(f"CPI filter is rejecting {cpi_pct}% of surveys. Consider lowering min_cpi.")
-        
-        loi_pct = round((rejection_summary.get("total_loi_rejected", 0) / total_rejections * 100), 1) if total_rejections > 0 else 0
-        if loi_pct > 50:
-            summary_parts.append(f"LOI filter is rejecting {loi_pct}% of surveys. Consider increasing max_loi.")
-    
-    return " | ".join(summary_parts) if summary_parts else "No critical issues detected"
 
 
 # ============================================================================
@@ -5564,7 +2767,7 @@ async def vendor_takesurvey(
         placeholder_tokens = {"{CC}", "[CC]", "[%CC%]", "%CC%", "[CC%]", "{COUNTRY}", "[COUNTRY]"}
 
         api_flag = str(api or "").strip().lower()
-        # All traffic (both CPX/CINT api=true and project-based api=false&pid)
+        # All traffic (api=true and project-based api=false&pid)
         # must go through the frontend parsing page first. The /api/store endpoint
         # already handles the project flow when pid is present (is_project_adhoc_flow).
         is_project_flow = False  # always route through frontend

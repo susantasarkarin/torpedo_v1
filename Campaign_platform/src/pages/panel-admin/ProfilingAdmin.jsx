@@ -27,7 +27,7 @@ const primary = { ...btn, background: "#e8910a", borderColor: "#e8910a", color: 
 
 const LIST_LABELS = { insurers: "Insurers", banks: "Banks & card issuers", vehicle_makes: "Vehicle makes" }
 const COUNTRY_LABELS = { IN: "India", UK: "United Kingdom", US: "United States" }
-const TIER_LABELS = { null: "No tier yet", 0: "Tier 0 · exchange (Cint / CPX)", 1: "Tier 1 · specialist", 2: "Tier 2 · qual & field" }
+const TIER_LABELS = { null: "No tier yet", 0: "Tier 0 · exchange", 1: "Tier 1 · specialist", 2: "Tier 2 · qual & field" }
 const RULES = {
   QC_02: "Module too fast — reset",
   QC_03: "Straight-lining — reset",

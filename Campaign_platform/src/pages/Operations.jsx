@@ -34,8 +34,6 @@ function Operations() {
     total_api_false: 0,
     daily: [],
     active_users_total: 0,
-    completes_by_source: { CPX: 0, CINT: 0, UNKNOWN: 0 },
-    ir_by_source: { CPX: 0, CINT: 0 },
     country_clicks: [],
   });
   const [recentActivity, setRecentActivity] = useState([]);
@@ -119,8 +117,6 @@ function Operations() {
             total_api_false: Number(statsData.total_api_false || 0),
             daily: Array.isArray(statsData.daily) ? statsData.daily : [],
             active_users_total: Number(statsData.active_users_total || 0),
-            completes_by_source: statsData.completes_by_source || { CPX: 0, CINT: 0, UNKNOWN: 0 },
-            ir_by_source: statsData.ir_by_source || { CPX: 0, CINT: 0 },
             country_clicks: Array.isArray(statsData.country_clicks) ? statsData.country_clicks : [],
           });
           loadedAnyDashboardData = true;
@@ -289,12 +285,6 @@ function Operations() {
       const incomplete = Number(item?.incomplete || 0);
       const terminate = Number(item?.terminate || 0);
       const quotaFull = Number(item?.quota_full ?? item?.quotaFull ?? 0);
-      const cpxEntrants = Number(item?.cpx_entrants || 0);
-      const cpxComplete = Number(item?.cpx_complete || 0);
-      const cintEntrants = Number(item?.cint_entrants || 0);
-      const cintComplete = Number(item?.cint_complete || 0);
-      const irCpx = Number(item?.ir_cpx ?? (cpxEntrants > 0 ? (cpxComplete / cpxEntrants) * 100 : 0));
-      const irCint = Number(item?.ir_cint ?? (cintEntrants > 0 ? (cintComplete / cintEntrants) * 100 : 0));
       const outs = Number(item?.outs ?? Math.max(0, clicks - complete));
       const users = Number(item?.active_users || 0);
       return {
@@ -305,12 +295,6 @@ function Operations() {
         incomplete,
         terminate,
         quotaFull,
-        cpxEntrants,
-        cpxComplete,
-        cintEntrants,
-        cintComplete,
-        irCpx,
-        irCint,
         completes: complete,
         outs,
         users,
@@ -330,12 +314,6 @@ function Operations() {
           incomplete: 0,
           terminate: 0,
           quotaFull: 0,
-          cpxEntrants: 0,
-          cpxComplete: 0,
-          cintEntrants: 0,
-          cintComplete: 0,
-          irCpx: 0,
-          irCint: 0,
           completes: 0,
           outs: 0,
           users: 0,
@@ -344,27 +322,15 @@ function Operations() {
     }
 
     const getStatusCount = (statusKey) => Number(trafficStats?.by_status?.[statusKey] || 0);
-    const getApiTrueCount = (statusKey) => Number(trafficStats?.by_status_api_true?.[statusKey] || 0);
     const getApiFalseCount = (statusKey) => Number(trafficStats?.by_status_api_false?.[statusKey] || 0);
     const totalTrafficRecords = Number(trafficStats?.total || 0);
-    const totalApiTrue  = Number(trafficStats?.total_api_true  || 0);
     const totalApiFalse = Number(trafficStats?.total_api_false || 0);
     const completeCount = getStatusCount("Complete");
     const incompleteCount = getStatusCount("Incomplete");
     const quotaFullCount = getStatusCount("Quota Full");
     const terminateCount = getStatusCount("Terminate");
-    const cpxCompletes = Number(trafficStats?.completes_by_source?.CPX || 0);
-    const cintCompletes = Number(trafficStats?.completes_by_source?.CINT || 0);
 
     const totalCompletes = dailyPerformance.reduce((sum, day) => sum + day.complete, 0);
-    const cpxEntrantsTotal = dailyPerformance.reduce((sum, day) => sum + day.cpxEntrants, 0);
-    const cpxCompleteTotal = dailyPerformance.reduce((sum, day) => sum + day.cpxComplete, 0);
-    const cintEntrantsTotal = dailyPerformance.reduce((sum, day) => sum + day.cintEntrants, 0);
-    const cintCompleteTotal = dailyPerformance.reduce((sum, day) => sum + day.cintComplete, 0);
-    const fallbackCpxIR = cpxEntrantsTotal > 0 ? (cpxCompleteTotal / cpxEntrantsTotal) * 100 : 0;
-    const fallbackCintIR = cintEntrantsTotal > 0 ? (cintCompleteTotal / cintEntrantsTotal) * 100 : 0;
-    const overallCpxIR = Number(trafficStats?.ir_by_source?.CPX ?? fallbackCpxIR);
-    const overallCintIR = Number(trafficStats?.ir_by_source?.CINT ?? fallbackCintIR);
 
     const topCountries = (Array.isArray(trafficStats?.country_clicks) ? trafficStats.country_clicks : [])
       .map((entry) => ({
@@ -406,76 +372,8 @@ function Operations() {
           </div>
         </div>
 
-        {/* ── API Studies (CINT / CPX) ──────────────────────────────── */}
-        <div className="ops-kpi-section-label">API Studies (CINT / CPX)</div>
-        <div className="ops-kpi-grid">
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">Total</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon info">T</span>
-              <span className="ops-kpi-value">{formatNumber(totalApiTrue)}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">Completes</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon success">C</span>
-              <span className="ops-kpi-value">{formatNumber(getApiTrueCount("Complete"))}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">Partial</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon warning">P</span>
-              <span className="ops-kpi-value">{formatNumber(getApiTrueCount("Incomplete"))}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">Quota Full</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon info">Q</span>
-              <span className="ops-kpi-value">{formatNumber(getApiTrueCount("Quota Full"))}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">Terminate</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon danger">X</span>
-              <span className="ops-kpi-value">{formatNumber(getApiTrueCount("Terminate"))}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">CPX Completes</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon success">P</span>
-              <span className="ops-kpi-value">{formatNumber(cpxCompletes)}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">CINT Completes</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon info">N</span>
-              <span className="ops-kpi-value">{formatNumber(cintCompletes)}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">CPX IR %</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon success">%</span>
-              <span className="ops-kpi-value">{formatPercent(overallCpxIR)}</span>
-            </div>
-          </div>
-          <div className="ops-kpi-card">
-            <div className="ops-kpi-label">CINT IR %</div>
-            <div className="ops-kpi-value-row">
-              <span className="ops-kpi-icon info">%</span>
-              <span className="ops-kpi-value">{formatPercent(overallCintIR)}</span>
-            </div>
-          </div>
-        </div>
-
         {/* ── Non-API Studies (Projects) ────────────────────────────── */}
-        <div className="ops-kpi-section-label" style={{ marginTop: "1.25rem" }}>Non-API Studies (Projects)</div>
+        <div className="ops-kpi-section-label">Non-API Studies (Projects)</div>
         <div className="ops-kpi-grid">
           <div className="ops-kpi-card">
             <div className="ops-kpi-label">Total</div>
@@ -550,43 +448,6 @@ function Operations() {
           </div>
 
           <div className="ops-side-panels">
-            <div className="ops-panel ops-side-card">
-              <div className="ops-side-title">Daily IR % (Complete / Entrants)</div>
-              <div className="ops-ir-summary">
-                <div className="ops-ir-item">
-                  <span className="ops-ir-dot cint"></span>
-                  <span className="ops-ir-label">CINT</span>
-                  <strong>{formatPercent(overallCintIR)}</strong>
-                </div>
-                <div className="ops-ir-item">
-                  <span className="ops-ir-dot cpx"></span>
-                  <span className="ops-ir-label">CPX</span>
-                  <strong>{formatPercent(overallCpxIR)}</strong>
-                </div>
-              </div>
-              <div className="ops-mini-chart">
-                <ResponsiveContainer width="100%" height={92}>
-                  <LineChart data={dailyPerformance} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                    <Line
-                      type="monotone"
-                      dataKey="irCint"
-                      stroke="#22c55e"
-                      strokeWidth={2}
-                      dot={false}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="irCpx"
-                      stroke="#4f7df4"
-                      strokeWidth={2}
-                      dot={false}
-                    />
-                    <Tooltip formatter={(value) => formatPercent(value)} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
             <div className="ops-panel ops-side-card">
               <div className="ops-side-title">Daily Completes</div>
               <div className="ops-side-value">{formatNumber(totalCompletes)}</div>

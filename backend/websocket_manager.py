@@ -2,10 +2,10 @@
 WebSocket Connection Manager
 
 Singleton class for managing WebSocket connections across the application.
-Supports multiple channels (cint_surveys, cpx_surveys, sync_progress) and
+Supports multiple channels (sync_progress and others) and
 provides broadcast and personal messaging capabilities.
 
-Priority-based broadcasting ensures critical survey updates (CPX/CINT) are
+Priority-based broadcasting ensures critical survey updates are
 never blocked by high-volume sync progress updates.
 """
 
@@ -28,7 +28,7 @@ class BroadcastPriority(IntEnum):
     Priority levels for WebSocket broadcasts.
     Lower numbers = higher priority (processed first).
     """
-    SURVEY_UPDATE = 1    # CPX/CINT survey updates - highest priority
+    SURVEY_UPDATE = 1    # survey updates - highest priority
     HEARTBEAT = 2        # Keep-alive pings
     SYNC_PROGRESS = 3    # Email sync progress - lowest priority (high volume)
 
@@ -45,8 +45,6 @@ class PrioritizedBroadcast:
 
 # Channel to priority mapping
 CHANNEL_PRIORITIES = {
-    "cint_surveys": BroadcastPriority.SURVEY_UPDATE,
-    "cpx_surveys": BroadcastPriority.SURVEY_UPDATE,
     "sync_progress": BroadcastPriority.SYNC_PROGRESS,
 }
 
@@ -70,8 +68,6 @@ class ConnectionManager:
     
     # Connection limits per channel
     MAX_CONNECTIONS_PER_CHANNEL = {
-        "cint_surveys": 100,
-        "cpx_surveys": 100,
         "sync_progress": 50,  # Lower limit for high-volume channel
     }
     DEFAULT_MAX_CONNECTIONS = 100
@@ -102,8 +98,6 @@ class ConnectionManager:
         
         # Supported channels
         self.CHANNELS = {
-            "cint_surveys": "CINT survey updates",
-            "cpx_surveys": "CPX survey updates", 
             "sync_progress": "Email sync progress updates",
             "lead_generation": "AI lead generation agent progress",
         }
@@ -343,7 +337,7 @@ class ConnectionManager:
     ) -> None:
         """
         Queue a broadcast with priority. Higher priority messages (lower numbers)
-        are processed first, ensuring CPX/CINT updates are never blocked by sync progress.
+        are processed first, ensuring survey updates are never blocked by sync progress.
         
         Args:
             channel: Channel to broadcast to

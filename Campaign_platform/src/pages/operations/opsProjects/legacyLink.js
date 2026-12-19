@@ -10,27 +10,9 @@ const callbackBase = () =>
     ? window.location.origin.replace(/\/$/, "")
     : "https://surveyfieldwork.com";
 
-const isCint = (liveLink) => {
-  const link = String(liveLink || "").trim().toLowerCase();
-  if (!link) return false;
-  try {
-    const host = new URL(link).hostname;
-    if (host.includes("samplicio.us") || host.includes("cint") || host.includes("luc.id")) return true;
-  } catch {
-    // malformed URL: fall through to the substring check
-  }
-  return link.includes("cint");
-};
-
-export const systemPages = (liveLink) => {
+// `liveLink` is kept for callers; every client gets the same return pages.
+export const systemPages = (liveLink) => { // eslint-disable-line no-unused-vars
   const base = callbackBase();
-  if (isCint(liveLink)) {
-    return {
-      completePage: `${base}/cint-response?status=complete&pid=[%PID%]&mid=[%MID%]&revenue=[%REVENUE%]`,
-      terminatePage: `${base}/cint-response?status=terminate&pid=[%PID%]&mid=[%MID%]`,
-      quotaFullPage: `${base}/cint-response?status=quota_full&pid=[%PID%]&mid=[%MID%]`,
-    };
-  }
   return {
     completePage: `${base}/surveycomplete?rid={RID}`,
     terminatePage: `${base}/surveyterminate?rid={RID}`,

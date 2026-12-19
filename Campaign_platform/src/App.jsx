@@ -13,7 +13,6 @@ import Login from "./pages/Login"
 import TrafficFlowParser from "./pages/user/TrafficFlowParser"
 import SurveyError from "./pages/user/SurveyError"
 import AdPixelThankYou from "./pages/user/AdPixelThankYou"
-import SurveyResponse from "./pages/user/SurveyResponse"
 import MysteryShopperForm from "./pages/user/MysteryShopperForm"
 
 // ============== PANEL MODULE (Lazy Loaded) ==============
@@ -78,11 +77,8 @@ const QREPage = lazy(() => import("./pages/operations/QREPage"))
 const ProjectsPage = lazy(() => import("./pages/operations/ProjectsPage"))
 const ProjectDetail = lazy(() => import("./pages/operations/ProjectDetail"))
 const ProjectQualifications = lazy(() => import("./pages/operations/ProjectQualifications"))
-const SurveyPool = lazy(() => import("./pages/operations/surveyPool/SurveyPool"))
-const PotentialClients = lazy(() => import("./pages/operations/PotentialClients"))
 const RateCard = lazy(() => import("./pages/operations/RateCard"))
-const YieldManagement = lazy(() => import("./pages/operations/YieldManagement"))
-// Traffic entries (the CPX callback log page was removed from the UI)
+// Traffic entries
 const TrafficPage = lazy(() => import("./pages/operations/TrafficPage"))
 const AccountsPage = lazy(() => import("./pages/operations/AccountsPage"))
 const OpsProjectsList = lazy(() => import("./pages/operations/opsProjects/OpsProjectsList"))
@@ -173,7 +169,6 @@ const CrmTasks = lazy(() => import("./pages/crm/CrmTasks"))
 const CrmReports = lazy(() => import("./pages/crm/CrmReports"))
 
 // Surveys
-const SurveyRevenue = lazy(() => import("./pages/surveys/SurveyRevenue"))
 import FeedbackHost from "./components/FeedbackHost"
 const NotFound = lazy(() => import("./pages/NotFound"))
 const MarketingWebsites = lazy(() => import("./pages/marketing/MarketingWebsites"))
@@ -270,8 +265,6 @@ function App() {
       <Route path="/survey-error" element={<SurveyError />} />
       <Route path="/nosurvey" element={<SurveyError />} />
       <Route path="/adpixel" element={<AdPixelThankYou />} />
-      <Route path="/response" element={<SurveyResponse />} />
-      <Route path="/survey-response" element={<SurveyResponse />} />
 
       {/* ============== SURVEY PANEL ROUTES ============== */}
       {/* Panel Public Pages (no auth required) */}
@@ -433,12 +426,9 @@ function App() {
         <Route path="operations/ops-projects/:projectId" element={<RedirectOpsProjectSurveys />} />
         <Route path="operations/ops-projects/:projectId/report" element={<RedirectOpsProjectReport />} />
         <Route path="operations/ops-projects/:projectId/surveys/:surveyId" element={<RedirectOpsSurveySources />} />
-        <Route path="operations/survey-pool" element={<LazyPage><SurveyPool /></LazyPage>} />
-        <Route path="operations/potential-clients" element={<LazyPage><PotentialClients /></LazyPage>} />
         <Route path="operations/rate-card" element={<LazyPage><RateCard /></LazyPage>} />
-        <Route path="operations/yield-management" element={<LazyPage><YieldManagement /></LazyPage>} />
         <Route path="operations/traffic" element={<LazyPage><TrafficPage /></LazyPage>} />
-        {/* old Outbound Traffic (CPX callback log) address: removed from the UI, goes to Traffic */}
+        {/* old Outbound Traffic address: removed from the UI, goes to Traffic */}
         <Route path="operations/reports" element={<Navigate to="/admin/operations/traffic" replace />} />
         <Route path="operations/qre" element={<LazyPage><QREPage /></LazyPage>} />
 
@@ -495,7 +485,6 @@ function App() {
         <Route path="crm/reports" element={<LazyPage><CrmReports /></LazyPage>} />
 
         {/* Surveys - revenue intelligence */}
-        <Route path="surveys/revenue" element={<LazyPage><SurveyRevenue /></LazyPage>} />
 
         {/* Unknown admin pages stay inside the app instead of bouncing to login */}
         <Route path="*" element={<LazyPage><NotFound /></LazyPage>} />

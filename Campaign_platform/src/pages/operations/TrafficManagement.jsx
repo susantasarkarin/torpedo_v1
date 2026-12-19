@@ -488,22 +488,8 @@ export default function TrafficManagement({ embedded = false }) {
                                     <span
                                       className="source-badge"
                                       style={{
-                                        backgroundColor:
-                                          record.surveySource === "CPX"
-                                            ? "#e3f2fd"
-                                            : record.surveySource === "CINT"
-                                              ? "#fff3e0"
-                                              : record.surveySource === "CINT_FALLBACK"
-                                                ? "#fce4ec"
-                                                : "#f5f3ef",
-                                        color:
-                                          record.surveySource === "CPX"
-                                            ? "#1565c0"
-                                            : record.surveySource === "CINT"
-                                              ? "#e65100"
-                                              : record.surveySource === "CINT_FALLBACK"
-                                                ? "#c62828"
-                                                : "#333",
+                                        backgroundColor: "#f5f3ef",
+                                        color: "#333",
                                         padding: "2px 8px",
                                         borderRadius: "4px",
                                         fontSize: "14px",
@@ -531,41 +517,6 @@ export default function TrafficManagement({ embedded = false }) {
                                 <code className="redirect-url">N/A</code>
                               )}
                             </div>
-                            {record.cpxCallbackUrl && (
-                              <div className="expanded-section">
-                                <h4>📥 CPX Callback URL</h4>
-                                <code className="redirect-url">{record.cpxCallbackUrl}</code>
-                              </div>
-                            )}
-                            {record.currentCintLink && (
-                              <div className="expanded-section">
-                                <h4>🔶 Cint Entry Link</h4>
-                                <code className="redirect-url">{record.currentCintLink}</code>
-                                {record.currentCintSurveyId && (
-                                  <div style={{ marginTop: "6px", fontSize: "14px", color: "#6c757d" }}>
-                                    <strong>Cint Survey ID:</strong> {record.currentCintSurveyId}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                            {record.cintCallbackUrl && (
-                              <div className="expanded-section">
-                                <h4>📥 Cint Callback URL</h4>
-                                <code className="redirect-url">{record.cintCallbackUrl}</code>
-                                {(record.cint_mid || record.cint_revenue) && (
-                                  <div style={{ marginTop: "6px", fontSize: "14px", color: "#6c757d" }}>
-                                    {record.cint_mid && <span><strong>MID:</strong> {record.cint_mid} </span>}
-                                    {record.cint_revenue && <span><strong>Revenue:</strong> {record.cint_revenue}</span>}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                            {record.cint_hashed_pid && (
-                              <div className="expanded-section">
-                                <h4>🔑 Cint Hashed PID</h4>
-                                <code className="redirect-url" style={{ fontSize: "14px" }}>{record.cint_hashed_pid}</code>
-                              </div>
-                            )}
                             <div className="expanded-section">
                               <h4>⚠️ Survey Error Redirect</h4>
                               {(() => {

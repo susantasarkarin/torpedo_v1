@@ -1,7 +1,7 @@
 """RFQ handling, steps 2-7 of CRM plan 3.4, with pricing from 3.5.
 
 extract (Qwen via the gateway, code-checked) -> client defaults -> missing
-critical fields -> price each CAWI line from the live Cint rate card.
+critical fields -> price each CAWI line from the frozen rate card (pricing.rate_card_rows).
 
 Pure apart from the injected `run` (platform_core.ladder.run). Nothing is sent from
 here: a missing-info reply and every quote are Review Queue drafts until the

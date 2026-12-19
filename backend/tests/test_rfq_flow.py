@@ -81,13 +81,13 @@ def test_code_check_drops_required_but_keeps_invented_numbers():
 def test_rate_card_uses_verified_ids_only():
     assert rate_card.country_of(8) == "GB" and rate_card.country_of("27") is None
     assert rate_card.country_of("ENG_IN") == "IN"
-    from routers.cint import CINT_COUNTRY_LANGUAGE_MAP
-    assert CINT_COUNTRY_LANGUAGE_MAP[8] == "GB" and CINT_COUNTRY_LANGUAGE_MAP[16] == "BR"
+    from routers.pricing import COUNTRY_LANGUAGE_MAP
+    assert COUNTRY_LANGUAGE_MAP[8] == "GB" and COUNTRY_LANGUAGE_MAP[16] == "BR"
 
 
 @pytest.fixture
 def dbs(monkeypatch):
-    d = {n: FakeDB() for n in ("crm_db", "email_automation", "torpedo_gmail", "cint_research", "finance_db")}
+    d = {n: FakeDB() for n in ("crm_db", "email_automation", "torpedo_gmail", "pricing", "finance_db")}
     monkeypatch.setattr(runner, "_gd", lambda: (lambda name: d[name]))
     monkeypatch.setattr(runner, "_bu", lambda aid, opp: "SFW")
     monkeypatch.setattr(config_store, "get", lambda section, db=None: config_store.defaults(section))

@@ -71,23 +71,17 @@ class TrafficService:
     def __init__(
         self,
         traffic_collection: Any,
-        surveys_collection: Any,
         async_traffic_collection: Optional[Any] = None,
-        async_surveys_collection: Optional[Any] = None
     ):
         """
         Initialize Traffic Service
         
         Args:
             traffic_collection: MongoDB collection for traffic records (Sync)
-            surveys_collection: MongoDB collection for CPX surveys (Sync)
             async_traffic_collection: Motor collection for traffic records (Async)
-            async_surveys_collection: Motor collection for CPX surveys (Async)
         """
         self.traffic_collection = traffic_collection
-        self.surveys_collection = surveys_collection
         self.async_traffic_collection = async_traffic_collection
-        self.async_surveys_collection = async_surveys_collection
         # project stats filter on params.pid; without this index every
         # project's stats scanned all ~716k traffic records (2 s each)
         try:
@@ -188,7 +182,7 @@ class TrafficService:
             url: Full URL that was accessed
             user_agent: Browser user agent
             params: All URL parameters
-            client_ip: Client IP address for CPX targeting
+            client_ip: Client IP address
             ip_source: Source of the IP (e.g., 'CF-Connecting-IP', 'X-Forwarded-For')
             device_fingerprint: Device fingerprint hash
             fingerprint_source: Source of the fingerprint (e.g., 'client', 'server')
@@ -414,107 +408,6 @@ class TrafficService:
             
         except Exception as e:
             print(f"❌ Error in batch assignment: {e}")
-            return {
-                "success": False,
-                "survey_id": survey_id,
-                "total_records": 0,
-                "assigned": 0,
-                "failed": 0,
-                "error": str(e)
-            }
-    
-    def batch_assign_surveys_with_entry_links(
-        self,
-        survey_id: str,
-        cpx_service: Any,
-        client_id: str,
-        batch_size: int = 100,
-        href: str = ""
-    ) -> Dict[str, Any]:
-        """
-        Assign a survey to a batch of NEW traffic records with dynamically generated entry links.
-        Each respondent gets a unique entry_link with their respondent_id as ext_user_id.
-        
-        Args:
-            survey_id: Survey ID to assign
-            cpx_service: CPX service instance for generating entry links
-            client_id: Client ID for the survey
-            batch_size: Number of records to process (default: 100)
-            href: The CPX click-tracking URL (click.cpx-research.com) to use for entry links
-            
-        Returns:
-            Dictionary with assignment statistics
-        """
-        try:
-            # Get batch of NEW traffic records
-            traffic_batch = self.get_new_traffic_batch(batch_size)
-            
-            if not traffic_batch:
-                return {
-                    "success": True,
-                    "survey_id": survey_id,
-                    "total_records": 0,
-                    "assigned": 0,
-                    "failed": 0,
-                    "message": "No NEW traffic records available"
-                }
-            
-            assigned_count = 0
-            failed_count = 0
-            redirect_urls = []
-            
-            for traffic in traffic_batch:
-                try:
-                    traffic_id = traffic["_id"]
-                    country_code = traffic.get("countryCode", "")
-                    respondent_id = traffic.get("respondentId", "")
-                    
-                    # Generate unique entry link using CPX click-tracking URL (click.cpx-research.com)
-                    # Use traffic_id (SFWID) as subid_1 so we can look up the record on postback callback
-                    entry_link = cpx_service.generate_entry_link(
-                        survey_id=survey_id,
-                        respondent_id=traffic_id,  # Use SFWID as subid_1 for callback tracking
-                        href=href  # Pass CPX click-tracking URL
-                    )
-                    
-                    if not entry_link:
-                        print(f"⚠️ No href available for survey {survey_id}, skipping traffic {traffic_id}")
-                        failed_count += 1
-                        continue
-                    
-                    # Use CPX entry link verbatim (no additional params)
-                    redirect_url = entry_link
-                    
-                    # Assign survey and update status
-                    if self.assign_survey_to_traffic(traffic_id, survey_id, redirect_url):
-                        assigned_count += 1
-                        redirect_urls.append({
-                            "traffic_id": traffic_id,
-                            "respondent_id": respondent_id,
-                            "redirect_url": redirect_url
-                        })
-                    else:
-                        failed_count += 1
-                        
-                except Exception as e:
-                    print(f"❌ Error processing traffic record {traffic.get('_id')}: {e}")
-                    failed_count += 1
-            
-            result = {
-                "success": True,
-                "survey_id": survey_id,
-                "total_records": len(traffic_batch),
-                "assigned": assigned_count,
-                "failed": failed_count,
-                "redirect_urls": redirect_urls[:10],  # Return first 10 for verification
-                "message": f"Assigned {assigned_count} traffic records to survey {survey_id} with unique entry links"
-            }
-            
-            print(f"✅ Batch assignment with entry links complete: {assigned_count} assigned, {failed_count} failed")
-            return result
-            
-        except Exception as e:
-            print(f"❌ Error in batch assignment with entry links: {e}")
             return {
                 "success": False,
                 "survey_id": survey_id,

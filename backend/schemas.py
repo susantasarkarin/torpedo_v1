@@ -341,10 +341,6 @@ class CampaignUpdate(BaseModel):
 class AppSettingsUpdate(BaseModel):
     """Application settings update request."""
     mongo_uri: Optional[str] = None
-    cpx_app_id: Optional[str] = None
-    cpx_ext_user_id: Optional[str] = None
-    cpx_secure_hash_key: Optional[str] = None
-    cpx_api_timeout: Optional[int] = Field(None, ge=5, le=120)
     openai_api_key: Optional[str] = None
     google_sheets_service_account: Optional[str] = None
 
@@ -407,24 +403,3 @@ class IMAPAccountUpdate(BaseModel):
     use_ssl: Optional[bool] = None
     folders: Optional[List[str]] = None
     is_active: Optional[bool] = None
-
-
-# ============== CPX SURVEY SCHEMAS ==============
-
-class CPXSurveyBase(BaseModel):
-    """Base CPX survey fields."""
-    survey_id: str
-    name: Optional[str] = None
-    loi: int = Field(ge=1, description="Length of interview in minutes")
-    cpi: float = Field(ge=0, description="Cost per interview")
-    ir: Optional[float] = Field(None, ge=0, le=100, description="Incidence rate")
-    quota: Optional[int] = Field(None, ge=0)
-    status: str = "active"
-
-
-class CPXSurveyFilter(BaseModel):
-    """CPX survey filter criteria."""
-    max_loi: Optional[int] = Field(None, ge=1, le=120)
-    min_cpi: Optional[float] = Field(None, ge=0)
-    min_ir: Optional[float] = Field(None, ge=0, le=100)
-    status: Optional[str] = None

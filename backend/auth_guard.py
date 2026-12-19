@@ -77,8 +77,8 @@ def internal_key_allowed(method: str, path: str) -> bool:
 PUBLIC = [re.compile(p) for p in (
     r"^/store/?$", r"^/routing/inapp-event$", r"^/prefetch-ip",
     r"^/adpixel/", r"^/panel(/|$)", r"^/panel-join", r"^/confirm",
-    r"^/webhooks?/", r"^/panel-ses", r"^/sns", r"^/cint/webhook", r"^/cint-response", r"^/cpx-response",
-    r"^/cpx-postback", r"^/vendor-response", r"^/response", r"^/survey-status",
+    r"^/webhooks?/", r"^/panel-ses", r"^/sns",
+    r"^/vendor-response", r"^/response", r"^/survey-status",
     r"^/surveycomplete", r"^/surveyterminate", r"^/surveyquotafull", r"^/surveysecurity",
     r"^/login", r"^/logout", r"^/auth/", r"^/token", r"^/register",
     r"^/cold-outreach/unsubscribe/", r"^/unsubscribe", r"^/sales-outreach/event$",

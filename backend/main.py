@@ -43,8 +43,6 @@ from utils import validate_redirect_url
 # Session store for Redis-backed sessions
 from session_store import get_session_store, SessionStore, SESSION_TTL_SECONDS as REDIS_SESSION_TTL
 from routers import traffic as traffic_router
-from routers import cpx_api as cpx_api_router
-from routers import cpx_app as cpx_router
 from routers import finance as finance_router
 from routers import settings as settings_router
 from routers import gmail as gmail_router
@@ -56,11 +54,7 @@ from routers import users as users_router
 from routers import roles as roles_router
 from routers import approvals as approvals_router
 from routers import auth_handler as auth_handler_router
-from app.services.cpx_service import CPXService
-from routers import survey_allocation as survey_allocation_router
 from routers import panel as panel_router
-from routers import cint as cint_router
-from app.integrations.cint_integration import CintIntegration
 from leads import router as leads_router
 from routers import mail_operations as mail_operations_router
 from routers import prompt_management as prompt_management_router
@@ -89,8 +83,6 @@ load_dotenv(_FilePath(__file__).resolve().parent / ".env", override=False)
 # ----------------------------
 #changes 4
 API_BASE = os.getenv("API_BASE", "http://139.59.32.72:8000")
-# CINT webhook callback URL (must be publicly accessible for CINT servers)
-CINT_WEBHOOK_CALLBACK_URL = os.getenv("CINT_WEBHOOK_CALLBACK_URL", "http://139.59.32.72:8000/api/cint/webhooks/opportunities") 
 
 # MONGO_URI can be set via .env or configured via Settings UI (profile > settings)
 # Default to localhost if not provided
@@ -126,9 +118,9 @@ contacts_collection = db["contacts"]
 templates_collection = db["templates"]
 reports_collection = db["reports"]
 projects_collection = db["projects"]
-vendors_collection = db["vendors"]  # Vendors collection for CPX callback handling
+vendors_collection = db["vendors"]
 
-# CPX and settings collections
+# Settings collection
 try:
     settings_db = client["torpedo_settings"]
     app_settings_collection = settings_db["app_settings"]
@@ -136,16 +128,6 @@ try:
 except Exception as e:
     app_settings_collection = None
     print(f"⚠️ Settings collection initialization issue: {e}")
-
-try:
-    cpx_db = client["cpx_research"]
-    cpx_surveys_collection = cpx_db["cpx_surveys"]
-    cpx_filters_collection = cpx_db["cpx_filters"]
-    print("✅ CPX collections initialized")
-except Exception as e:
-    cpx_surveys_collection = None
-    cpx_filters_collection = None
-    print(f"⚠️ CPX collections initialization issue: {e}")
 
 # Auth endpoints are handled by the `routers/auth_handler.py` APIRouter.
 # The router is mounted both at `/` and `/api` for backward compatibility
@@ -170,7 +152,7 @@ APP_NAME = "Campaign Platform API"
 app = FastAPI(
     title=APP_NAME,
     version=APP_VERSION,
-    description="Campaign Platform Backend API - Leads, Traffic, Finance, CPX Integration"
+    description="Campaign Platform Backend API - Leads, Traffic, Finance"
 )
 
 app.add_middleware(
@@ -475,53 +457,20 @@ async def system_health():
 if url_parameters_collection is not None:
     traffic_router.set_url_parameters_collection(url_parameters_collection)
     
-    # Initialize Traffic Service if CPX surveys are also available
-    if cpx_surveys_collection is not None:
-        try:
-            from app.services.traffic_service import TrafficService
-            traffic_service_instance = TrafficService(
-                traffic_collection=url_parameters_collection,
-                surveys_collection=cpx_surveys_collection
-            )
-            traffic_router.set_traffic_service(traffic_service_instance)
-            print("✅ Traffic service initialized")
-        except Exception as e:
-            print(f"⚠️ Traffic service initialization issue: {e}")
-    
-    # Inject Survey Allocation Service into traffic router
     try:
-        from app.services.survey_allocation_service import get_survey_allocation_service
-        survey_allocation_service_instance = get_survey_allocation_service()
-        traffic_router.set_survey_allocation_service(survey_allocation_service_instance)
-        print("✅ Survey allocation service injected into traffic router")
+        from app.services.traffic_service import TrafficService
+        traffic_service_instance = TrafficService(traffic_collection=url_parameters_collection)
+        traffic_router.set_traffic_service(traffic_service_instance)
+        print("✅ Traffic service initialized")
     except Exception as e:
-        print(f"⚠️ Survey allocation service injection issue: {e}")
+        print(f"⚠️ Traffic service initialization issue: {e}")
 
-# ============================================
-# CPX Callback/Postback Collections (MUST be before router inclusion)
-# ============================================
-# Inject vendors collection into traffic router for CPX callback handling
+# Vendors (terminate / complete redirects) for the traffic router
 try:
     traffic_router.set_vendors_collection(vendors_collection)
     print("✅ Vendors collection injected into traffic router")
 except Exception as e:
     print(f"⚠️ Vendors collection injection issue: {e}")
-
-# Initialize CPX callback logs collection and inject into traffic router
-try:
-    cpx_callback_logs_collection = traffic_db["cpx_callback_logs"]
-    traffic_router.set_cpx_callback_logs_collection(cpx_callback_logs_collection)
-    print("✅ CPX callback logs collection initialized")
-except Exception as e:
-    print(f"⚠️ CPX callback logs collection issue: {e}")
-
-# Initialize CPX S2S postback logs collection for redirect verification
-try:
-    cpx_postback_logs_for_traffic = traffic_db["cpx_postback_logs"]
-    traffic_router.set_cpx_postback_logs_collection(cpx_postback_logs_for_traffic)
-    print("✅ CPX postback logs injected into traffic router for S2S verification")
-except Exception as e:
-    print(f"⚠️ CPX postback logs injection issue: {e}")
 
 app.include_router(traffic_router.router)
 app.include_router(traffic_router.router, prefix="/api")
@@ -555,171 +504,6 @@ except Exception as e:
         f"Router mount failed: Finance router. Refusing to start a partially "
         f"loaded application. Original error: {e}"
     ) from e
-
-def get_cpx_config() -> Dict[str, Any]:
-    """Load CPX configuration from app settings with env fallbacks."""
-    stored = {}
-    try:
-        if app_settings_collection is not None:
-            stored = app_settings_collection.find_one({"_id": "app_config"}) or {}
-    except Exception as e:
-        print(f"⚠️ Could not load CPX settings from database: {e}")
-        stored = {}
-
-    return {
-        "cpx_app_id": stored.get("cpx_app_id", os.getenv("CPX_APP_ID", "")),
-        "cpx_ext_user_id": stored.get("cpx_ext_user_id", os.getenv("CPX_EXT_USER_ID", "")),
-        "cpx_secure_hash_key": stored.get("cpx_secure_hash_key", os.getenv("CPX_SECURE_HASH_KEY", "")),
-        "cpx_api_timeout": stored.get("cpx_api_timeout", int(os.getenv("CPX_API_TIMEOUT", "30"))),
-        "cpx_fetch_limit": stored.get("cpx_fetch_limit", int(os.getenv("CPX_FETCH_LIMIT", "1000"))),
-    }
-
-
-def get_survey_filter_settings() -> Dict[str, Any]:
-    """
-    Get survey filter settings from settings database.
-    Used for CPX filtering, cleanup, and refresh scheduling.
-    """
-    defaults = {
-        "max_loi": 30,  # Increased from 20 to show more surveys
-        "min_cpi": 0.3,  # Lowered from 1.0 to show more surveys
-        "min_incidence": 10,  # Lowered from 60 to show more surveys
-        "deletion_period_days": 7,
-        "auto_refresh_enabled": True,
-        "refresh_interval_seconds": 60,  # 1 minute
-    }
-
-    if app_settings_collection is not None:
-        try:
-            stored = app_settings_collection.find_one({"_id": "survey_filters"})
-            if stored:
-                return {
-                    "max_loi": stored.get("max_loi", defaults["max_loi"]),
-                    "min_cpi": stored.get("min_cpi", defaults["min_cpi"]),
-                    "min_incidence": stored.get("min_incidence", defaults["min_incidence"]),
-                    "deletion_period_days": stored.get("deletion_period_days", defaults["deletion_period_days"]),
-                    "auto_refresh_enabled": stored.get("auto_refresh_enabled", defaults["auto_refresh_enabled"]),
-                    "refresh_interval_seconds": stored.get("refresh_interval_seconds", defaults["refresh_interval_seconds"]),
-                }
-        except Exception as e:
-            print(f"⚠️ Could not read survey filter settings: {e}")
-
-    return defaults
-
-
-# CPX Research router
-if cpx_surveys_collection is not None and cpx_filters_collection is not None:
-    # Get CPX config from settings database (with env vars as fallback)
-    cpx_config = get_cpx_config()
-    
-    # Initialize CPX service with database collections
-    cpx_service = CPXService(
-        app_id=cpx_config["cpx_app_id"],
-        ext_user_id=cpx_config["cpx_ext_user_id"],
-        secure_hash_key=cpx_config["cpx_secure_hash_key"],
-        api_timeout=cpx_config["cpx_api_timeout"],
-        fetch_limit=cpx_config.get("cpx_fetch_limit", 1000),
-        surveys_collection=cpx_surveys_collection,
-        filters_collection=cpx_filters_collection,
-        settings_collection=app_settings_collection,  # Pass settings collection for filter settings
-        survey_allocation_service=survey_allocation_service_instance,  # Inject survey allocation service for metrics
-    )
-    cpx_router.set_cpx_service(cpx_service)
-    traffic_router.set_cpx_service(cpx_service)  # Inject CPX service into traffic router for survey allocation
-    app.include_router(cpx_router.router)
-    print("✅ CPX Research router initialized")
-    print("✅ CPX service injected into traffic router")
-else:
-    print("⚠️ CPX Research router not initialized due to database connection issue")
-
-# Cint Integration Setup
-try:
-    from database_setup_cint import setup_cint_database
-    # Initialize Cint database collections
-    setup_cint_database(mongo_uri=MONGO_URI)
-    print("✅ Cint database collections initialized")
-    
-    # Initialize CintIntegration with environment variables or defaults
-    cint_integration = CintIntegration.load_from_env()
-    cint_integration.initialize()
-    
-    # Wire up services to router for dependency injection
-    cint_router.set_cint_service(cint_integration.cint_service)
-    cint_router.set_cint_allocation_ext(cint_integration.allocation_extension)
-    traffic_router.set_cint_service(cint_integration.cint_service)  # Inject CINT service into traffic router for survey allocation
-    
-    # Register Cint router
-    app.include_router(cint_router.router, prefix="/api/cint", tags=["Cint Research"])
-    print("✅ Cint Research router initialized")
-    print(f"✅ Cint integration active (Supplier Code: {cint_integration.supplier_code})")
-except Exception as e:
-    print(f"⚠️ Cint Research setup failed: {e}")
-    import traceback
-    traceback.print_exc()
-
-
-# ============================================
-#CPX API Router (trans_id based flow - no message_id)
-# ============================================
-try:
-    # Initialize survey_transactions collection for the new CPX API flow
-    survey_transactions_collection = traffic_db["survey_transactions"]
-    cpx_postback_logs_collection = traffic_db["cpx_postback_logs"]
-    
-    # ============================================
-    # CPX ENTRY GUARD COLLECTION (TASK 3 - Single-Use ext_user_id)
-    # ============================================
-    # This collection prevents ext_user_id reuse which causes CPX to reject traffic
-    # with errors like: already_clicked, already_do_internal, api_standart_screen_out
-    cpx_entry_guards_collection = traffic_db["cpx_entry_guards"]
-    
-    # Create indexes for CPX entry guards
-    try:
-        # Unique index on ext_user_id to prevent reuse
-        cpx_entry_guards_collection.create_index("ext_user_id", unique=True, background=True)
-        cpx_entry_guards_collection.create_index("status", background=True)
-        cpx_entry_guards_collection.create_index("created_at", background=True)
-        # TTL index to auto-expire old entries after 7 days
-        cpx_entry_guards_collection.create_index("created_at", expireAfterSeconds=604800, background=True)
-        print("✅ CPX entry guards collection initialized with unique ext_user_id index")
-    except Exception as idx_err:
-        print(f"⚠️ CPX entry guards index may already exist: {idx_err}")
-    
-    # Inject into traffic router
-    traffic_router.set_cpx_entry_guards_collection(cpx_entry_guards_collection)
-    
-    # Create unique index on trans_id to prevent duplicate transactions
-    # This is CRITICAL for idempotency and fraud prevention
-    try:
-        survey_transactions_collection.create_index("trans_id", unique=True, background=True)
-        print("✅ Unique index on trans_id created/verified")
-    except Exception as idx_err:
-        print(f"⚠️ trans_id index may already exist or error: {idx_err}")
-    
-    # Create index on subid for faster lookups by SFWID
-    try:
-        survey_transactions_collection.create_index("subid", background=True)
-        survey_transactions_collection.create_index("status", background=True)
-        survey_transactions_collection.create_index("created_at", background=True)
-        print("✅ Additional indexes on survey_transactions created/verified")
-    except Exception as idx_err:
-        print(f"⚠️ Additional indexes warning: {idx_err}")
-    
-    # Inject collections into cpx_api_router
-    cpx_api_router.set_survey_transactions_collection(survey_transactions_collection)
-    cpx_api_router.set_cpx_postback_logs_collection(cpx_postback_logs_collection)
-    cpx_api_router.set_url_parameters_collection(url_parameters_collection)  # Traffic records
-    cpx_api_router.set_vendors_collection(vendors_collection)  # Vendors for postback forwarding
-    
-    # Include the CPX API router (trans_id based flow)
-    app.include_router(cpx_api_router.router)
-    print("✅ CPX API router initialized (trans_id flow)")
-    print("✅ Survey transactions collection initialized")
-    print("✅ CPX vendor postback forwarding enabled")
-except Exception as e:
-    print(f"⚠️ CPX API router not initialized: {e}")
-    import traceback
-    traceback.print_exc()
 
 # Settings router
 try:
@@ -829,34 +613,15 @@ except Exception as e:
         f"loaded application. Original error: {e}"
     ) from e
 
-# Survey Allocation & Quality Control Engine router
-try:
-    app.include_router(survey_allocation_router.router)
-    print("✅ Survey Allocation router included")
-except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
-    raise RuntimeError(
-        f"Router mount failed: Survey Allocation router. Refusing to start a partially "
-        f"loaded application. Original error: {e}"
-    ) from e
 
-# Survey Pool Management router (sync/activate surveys from CPX/CINT)
+# Rate card (frozen rates; RFQ pricing and Operations > Rate Card)
 try:
-    from routers import survey_pool as survey_pool_router
-    app.include_router(survey_pool_router.router, prefix="/api")
-    print("✅ Survey Pool router included")
+    from routers import pricing as pricing_router
+    app.include_router(pricing_router.router, prefix="/api/pricing", tags=["Pricing"])
+    print("✅ Pricing router included")
 except Exception as e:
-    # FAIL THE BOOT (TOR-05). A router that cannot mount used to print a
-    # warning and let the process come up "healthy" — /docs still returned
-    # 200, the deploy health poll passed, and an entire module was simply
-    # missing until a user hit a 404. systemd Restart=always plus the
-    # previous release still serving is a strictly better outcome.
     raise RuntimeError(
-        f"Router mount failed: Survey Pool router. Refusing to start a partially "
+        f"Router mount failed: Pricing router. Refusing to start a partially "
         f"loaded application. Original error: {e}"
     ) from e
 
@@ -1493,7 +1258,7 @@ except Exception as e:
     ) from e
 
 # ----------------------------
-# APScheduler for CPX refresh job
+# APScheduler
 # ----------------------------
 # APScheduler's defaults (10 threads, misfire_grace_time=1s) dropped any run
 # that started >1s late: with ~60 jobs sharing the pool, Skrapp re-find was
@@ -1510,52 +1275,6 @@ try:
     _attach_job_runs(scheduler)
 except Exception as _e:
     print(f"⚠️ job run log not attached: {_e}")
-cpx_refresh_job: Optional[Any] = None
-
-def refresh_cpx_inventory():
-    """
-    ⛔ DISABLED - CPX CANNOT BE REFRESHED IN BACKGROUND JOBS
-    
-    CPX Research binds survey hrefs to:
-      - ext_user_id (stable vendor ID)
-      - IP address (real client IP)  
-      - User-Agent (real browser UA)
-    
-    Background jobs cannot provide real client IP/UA, so any surveys
-    fetched here would produce UNUSABLE hrefs that fail on click.
-    
-    The ONLY valid way to get CPX surveys is via HTTP request:
-      cpx_service.fetch_and_allocate_for_respondent(
-          vendor_user_id=rid,
-          internal_tracking_id=sfwid,
-          user_ip=real_client_ip,
-          user_agent=real_browser_ua
-      )
-    
-    This job now only performs cleanup of old survey metadata.
-    """
-    if cpx_service is None:
-        print("⚠️ CPX service not initialized, skipping cleanup")
-        return
-    
-    try:
-        print(f"🔄 [CPX] Starting scheduled cleanup at {datetime.utcnow().isoformat()}")
-        
-        # Get filter settings from database
-        filter_settings = get_survey_filter_settings()
-        deletion_days = filter_settings.get("deletion_period_days", 7)
-        
-        # Cleanup surveys older than configured days (metadata only)
-        cpx_service.cleanup_old_surveys(days=deletion_days)
-        
-        # ⛔ DO NOT fetch new surveys - CPX requires real client IP/UA
-        # surveys = cpx_service.fetch_cpx_surveys()  # DISABLED
-        
-        print(f"✅ [CPX] Cleanup complete. Note: Survey fetch disabled - use HTTP context.")
-    except Exception as e:
-        print(f"❌ [CPX] Cleanup failed: {str(e)}")
-        traceback.print_exc()
-
 
 def background_gmail_sync():
     """
@@ -1613,149 +1332,6 @@ def background_gmail_sync():
         
     except Exception as e:
         print(f"❌ [Gmail] Background sync failed: {str(e)}")
-        traceback.print_exc()
-
-
-def cint_health_check():
-    """
-    Background job to check Cint subscription health and auto-resubscribe if needed.
-    Also runs click-based cleanup for unclicked surveys.
-    Runs every 30 minutes to ensure webhook is active.
-    """
-    import asyncio
-    
-    async def _check_and_resubscribe():
-        try:
-            print(f"🔄 [Cint] Health check at {datetime.utcnow().isoformat()}")
-            
-            if not cint_integration or not cint_integration.cint_service:
-                print("⚠️ [Cint] Integration not initialized")
-                return
-            
-            # Run click-based cleanup for unclicked surveys (older than 3 days with 0 clicks)
-            try:
-                deleted_count = cint_integration.cint_service.cleanup_unclicked_surveys(days=3)
-                if deleted_count > 0:
-                    print(f"🗑️ [Cint] Cleaned up {deleted_count} unclicked surveys")
-            except Exception as cleanup_error:
-                print(f"⚠️ [Cint] Cleanup error: {cleanup_error}")
-            
-            # Check current subscription status
-            status_result = await cint_integration.cint_service.get_opportunities_subscription()
-            
-            if status_result.get("success"):
-                print("✅ [Cint] Webhook subscription is active")
-            else:
-                # Subscription not found or expired, re-subscribe
-                print("⚠️ [Cint] Subscription inactive, attempting to resubscribe...")
-                
-                from app.models.cint import OpportunitiesSubscriptionConfig
-                
-                config = OpportunitiesSubscriptionConfig(
-                    callback_url=CINT_WEBHOOK_CALLBACK_URL,
-                    include_quotas=True,
-                    payload_max_size_mb=10,
-                    payload_max_survey_count=1000,
-                    send_interval_seconds=30,
-                    opportunities_filters=[],
-                )
-                
-                result = await cint_integration.cint_service.create_opportunities_subscription(config)
-                
-                if result.get("success"):
-                    print(f"✅ [Cint] Resubscribed successfully: {CINT_WEBHOOK_CALLBACK_URL}")
-                else:
-                    print(f"❌ [Cint] Resubscribe failed: {result.get('error')}")
-                    
-        except Exception as e:
-            print(f"❌ [Cint] Health check failed: {str(e)}")
-            traceback.print_exc()
-    
-    # Run the async function
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.create_task(_check_and_resubscribe())
-        else:
-            loop.run_until_complete(_check_and_resubscribe())
-    except RuntimeError:
-        # No event loop, create one
-        asyncio.run(_check_and_resubscribe())
-
-
-def refresh_cint_inventory():
-    """
-    Background job to refresh CINT survey inventory from offerwall API.
-    
-    This is a FALLBACK mechanism in case webhooks are not working.
-    Polls the legacy Fulcrum AllOfferwall API and syncs surveys to MongoDB.
-    
-    Runs every 5 minutes (configurable) to ensure fresh survey inventory.
-    """
-    import asyncio
-    
-    async def _fetch_and_sync():
-        try:
-            print(f"🔄 [Cint] Starting survey inventory refresh at {datetime.utcnow().isoformat()}")
-            
-            if not cint_integration or not cint_integration.cint_service:
-                print("⚠️ [Cint] Integration not initialized, skipping refresh")
-                return
-            
-            # Fetch and sync surveys from offerwall API
-            result = await cint_integration.cint_service.sync_surveys_from_offerwall(apply_filters=False)
-            
-            if result.get("success"):
-                fetched = result.get("stats", {}).get("fetched", 0)
-                stored = result.get("stats", {}).get("stored", 0)
-                print(f"✅ [Cint] Refresh complete: {fetched} fetched, {stored} stored/updated")
-            else:
-                print(f"⚠️ [Cint] Refresh returned no success: {result}")
-                
-        except Exception as e:
-            print(f"❌ [Cint] Inventory refresh failed: {str(e)}")
-            traceback.print_exc()
-    
-    # Run the async function
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.create_task(_fetch_and_sync())
-        else:
-            loop.run_until_complete(_fetch_and_sync())
-    except RuntimeError:
-        # No event loop, create one
-        asyncio.run(_fetch_and_sync())
-
-
-def background_survey_sync():
-    """
-    Background job to sync and activate surveys from CPX/CINT pools.
-    
-    This job evaluates surveys against filter criteria and marks eligible
-    surveys as is_active_in_pool=True, making them available for traffic allocation.
-    
-    Runs every 10 minutes to ensure surveys are properly activated.
-    """
-    try:
-        print(f"🔄 [Survey Pool] Starting sync at {datetime.utcnow().isoformat()}")
-        
-        from app.services.activation_service import get_activation_service
-        
-        service = get_activation_service()
-        stats = service.sync_and_activate_surveys()
-        
-        cpx_activated = stats.get("cpx_activated", 0)
-        cint_activated = stats.get("cint_activated", 0)
-        total_activated = cpx_activated + cint_activated
-        
-        if total_activated > 0:
-            print(f"✅ [Survey Pool] Sync complete: {total_activated} surveys activated (CPX: {cpx_activated}, CINT: {cint_activated})")
-        else:
-            print(f"ℹ️ [Survey Pool] Sync complete: No new surveys to activate")
-            
-    except Exception as e:
-        print(f"❌ [Survey Pool] Sync failed: {str(e)}")
         traceback.print_exc()
 
 
@@ -1843,7 +1419,6 @@ def background_historic_email_sync():
 @app.on_event("startup")
 async def startup_event():
     """Initialize scheduler and start background jobs"""
-    global cpx_refresh_job
 
     # Prove the app came up whole BEFORE anything else runs (TOR-05). Mount
     # failures now raise at import, but two mount sites stay deliberately
@@ -1864,62 +1439,6 @@ async def startup_event():
     # AUTO_CREATE_INDEXES=true. Run `python indexes.py` in a maintenance
     # window to actually build them.
     audit_indexes_async()
-
-    # Auto-subscribe to Cint webhook on startup
-    try:
-        from app.models.cint import OpportunitiesSubscriptionConfig, OpportunitiesSubscriptionFilter
-        
-        # Check if Cint integration is available
-        if cint_integration and cint_integration.cint_service:
-            # Check current subscription status
-            status_result = await cint_integration.cint_service.get_opportunities_subscription()
-            
-            if status_result.get("success"):
-                print("✅ Cint webhook already subscribed")
-            else:
-                # Create subscription if not already subscribed (404 means no subscription exists)
-                print("📡 Subscribing to Cint opportunities webhook...")
-                
-                # Use public callback URL (CINT servers must be able to reach this)
-                callback_url = CINT_WEBHOOK_CALLBACK_URL
-                
-                # Configure subscription to receive opportunities from major English locales
-                config = OpportunitiesSubscriptionConfig(
-                    callback_url=callback_url,
-                    include_quotas=True,
-                    payload_max_size_mb=10,
-                    payload_max_survey_count=1000,  # Min required: 1000
-                    send_interval_seconds=30,  # Max allowed: 30 seconds
-                    opportunities_filters=[],  # Uses default: eng_us, eng_gb, eng_ca, eng_au
-                )
-                
-                result = await cint_integration.cint_service.create_opportunities_subscription(config)
-                
-                if result.get("success"):
-                    print(f"✅ Cint webhook subscription created: {callback_url}")
-                else:
-                    print(f"⚠️ Cint webhook subscription failed: {result.get('error')}")
-    except ImportError:
-        print("⚠️ Cint models not available for auto-subscription")
-    except Exception as e:
-        print(f"⚠️ Cint webhook subscription error: {e}")
-        import traceback
-        traceback.print_exc()
-
-    # Initialize Cint yield management (seed thresholds + bootstrap metrics stubs)
-    try:
-        if cint_integration and cint_integration.cint_service:
-            from app.services.yield_init import initialize_yield_management
-
-            yield_summary = await initialize_yield_management()
-            print(
-                f"✅ Yield management initialized "
-                f"(thresholds_seeded={yield_summary['thresholds_seeded']})"
-            )
-    except Exception as e:
-        print(f"⚠️ Yield management initialization error: {e}")
-        import traceback
-        traceback.print_exc()
 
     # Start Email Sync workers (runs in background even when user navigates away)
     try:
@@ -1943,40 +1462,11 @@ async def startup_event():
         import traceback
         traceback.print_exc()
     
-    if cpx_service is not None:
-        try:
-            # Get refresh settings from database
-            filter_settings = get_survey_filter_settings()
-            auto_refresh = filter_settings.get("auto_refresh_enabled", True)
-            refresh_interval = filter_settings.get("refresh_interval_seconds", 60)
-            
-            if auto_refresh:
-                # Start scheduler for periodic refreshes
-                scheduler.start()
-                cpx_refresh_job = scheduler.add_job(
-                    refresh_cpx_inventory,
-                    IntervalTrigger(seconds=refresh_interval),
-                    id="cpx_refresh",
-                    name="CPX Survey Inventory Refresh",
-                    replace_existing=True
-                )
-                print(f"✅ CPX refresh job scheduled (every {refresh_interval} seconds)")
-                # Schedule initial fetch as background task (non-blocking)
-                import asyncio
-                asyncio.create_task(asyncio.to_thread(refresh_cpx_inventory))
-                print("🚀 Initial CPX survey fetch scheduled (running in background)")
-            else:
-                print("⚠️ CPX auto-refresh is disabled in settings")
-        except Exception as e:
-            print(f"❌ Failed to schedule CPX refresh job: {str(e)}")
-            traceback.print_exc()
-
-    # Ensure the APScheduler is running even when CPX auto-refresh is disabled,
-    # so that Gmail sync, Cint health check, outreach send processor, etc. can register.
+    # Start the APScheduler so Gmail sync, outreach send processor, etc. can register.
     try:
         if not scheduler.running:
             scheduler.start()
-            print("✅ APScheduler started (CPX auto-refresh disabled, starting for other jobs)")
+            print("✅ APScheduler started")
     except Exception as e:
         print(f"⚠️ Could not start APScheduler: {e}")
 
@@ -1998,64 +1488,6 @@ async def startup_event():
             print("⚠️ Scheduler not running, Gmail sync job not scheduled")
     except Exception as e:
         print(f"⚠️ Could not schedule Gmail sync job: {e}")
-    
-    # ----------------------------
-    # Cint Health Check & Auto-Resubscribe (every 30 minutes)
-    # ----------------------------
-    try:
-        if scheduler.running and cint_integration and cint_integration.cint_service:
-            scheduler.add_job(
-                cint_health_check,
-                IntervalTrigger(seconds=1800),  # Every 30 minutes
-                id="cint_health_check",
-                name="Cint Health Check & Auto-Resubscribe",
-                replace_existing=True
-            )
-            print("✅ Cint health check job scheduled (every 30 minutes)")
-    except Exception as e:
-        print(f"⚠️ Could not schedule Cint health check job: {e}")
-    
-    # ----------------------------
-    # Cint Survey Inventory Refresh (every 5 minutes - fallback for webhooks)
-    # ----------------------------
-    try:
-        if scheduler.running and cint_integration and cint_integration.cint_service:
-            scheduler.add_job(
-                refresh_cint_inventory,
-                IntervalTrigger(seconds=300),  # Every 5 minutes
-                id="cint_inventory_refresh",
-                name="Cint Survey Inventory Refresh",
-                replace_existing=True
-            )
-            print("✅ Cint inventory refresh job scheduled (every 5 minutes)")
-            
-            # Schedule initial fetch as background task (non-blocking)
-            import asyncio
-            asyncio.create_task(asyncio.to_thread(refresh_cint_inventory))
-            print("🚀 Initial Cint survey fetch scheduled (running in background)")
-    except Exception as e:
-        print(f"⚠️ Could not schedule Cint inventory refresh job: {e}")
-    
-    # ----------------------------
-    # Survey Pool Sync & Activation (every 10 minutes)
-    # ----------------------------
-    try:
-        if scheduler.running:
-            scheduler.add_job(
-                background_survey_sync,
-                IntervalTrigger(seconds=600),  # Every 10 minutes
-                id="survey_pool_sync",
-                name="Survey Pool Sync & Activation",
-                replace_existing=True
-            )
-            print("✅ Survey pool sync job scheduled (every 10 minutes)")
-            
-            # Run initial sync on startup (non-blocking)
-            import threading
-            threading.Thread(target=background_survey_sync, daemon=True).start()
-            print("🚀 Initial survey pool sync scheduled (running in background)")
-    except Exception as e:
-        print(f"⚠️ Could not schedule survey pool sync job: {e}")
     
     # ----------------------------
     # Historic Email Backfill (every 30 seconds, rate-limited)
@@ -2853,15 +2285,12 @@ async def startup_event():
     print("   • /finance       - Finance module (invoices, vendors)")
     print("   • /settings      - Application settings")
     print("   • /gmail         - Gmail API integration")
-    print("   • /cpx           - CPX Research surveys")
-    print("   • /survey-allocation - Survey allocation engine")
+    print("   • /api/pricing   - Rate card (frozen rates)")
     print("   • /              - Traffic flow (root level)")
     print("   • /api/v1/email-sync - Email sync (background workers)")
     print("")
     print("🔄 BACKGROUND JOBS:")
     if scheduler.running:
-        print(f"   • CPX Survey Refresh: Active (every {filter_settings.get('refresh_interval_seconds', 60)}s)")
-        print("   • Cint Survey Refresh: Active (every 5 minutes)")
         print("   • Gmail Background Sync: Active (every 5 minutes)")
         print("   • Historic Email Backfill: Active (every 30 seconds, rate-limited)")
         if email_classify_enabled:
@@ -2869,8 +2298,7 @@ async def startup_event():
         else:
             print("   • Email Classification: Disabled (EMAIL_CLASSIFICATION_ENABLED=false)")
     else:
-        print("   • CPX Survey Refresh: Inactive")
-        print("   • Cint Survey Refresh: Inactive")
+        print("   • Scheduler: Inactive")
     # Check email sync workers status
     try:
         from email_sync.router import get_orchestrator

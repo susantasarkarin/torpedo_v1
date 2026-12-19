@@ -27,12 +27,9 @@ celery_app = Celery(
         'backend.tasks.sales_tasks',
         'backend.tasks.traffic_tasks',
         'backend.tasks.outreach_tasks',
-        'backend.tasks.enrichment_tasks',
         'backend.tasks.linkedin_tasks',
-        'backend.tasks.cint_survey_scoring',
         'backend.tasks.panel_tasks',
         'backend.tasks.crm_spine_tasks',
-        'backend.tasks.yield_tasks',
         'backend.tasks.mail_pool_ai_tasks',
         'backend.tasks.intelligence_agent_tasks',
         'backend.app.tasks.outreach_tasks',
@@ -100,7 +97,7 @@ celery_app.conf.update(
         Queue('finance', routing_key='finance.#'),
         Queue('sales', routing_key='sales.#'),
         Queue('traffic', routing_key='traffic.#'),
-        Queue('surveys', routing_key='surveys.#'),  # Dedicated queue for CPX/CINT - never blocked by email sync
+        Queue("surveys", routing_key="surveys.#"),
         Queue('linkedin_automation', routing_key='linkedin.#'),  # LinkedIn account automation
     ),
     
@@ -117,8 +114,6 @@ celery_app.conf.update(
         'backend.tasks.traffic_tasks.*': {'queue': 'traffic', 'routing_key': 'traffic.task'},
         'backend.tasks.outreach_tasks.*': {'queue': 'api_tasks', 'routing_key': 'outreach.#'},
         'backend.tasks.linkedin_tasks.*': {'queue': 'linkedin_automation', 'routing_key': 'linkedin.#'},
-        # Route survey tasks to dedicated queue
-        'backend.tasks.traffic_tasks.fetch_and_broadcast_cpx_surveys': {'queue': 'surveys', 'routing_key': 'surveys.cpx'},
     },
     
     # Beat scheduler (for periodic tasks)
@@ -173,17 +168,6 @@ celery_app.conf.update(
         # single switch is on -- see sales/mail_ai_switch.py. Paused 2026-09-19:
         # the legacy scan timed out on ~all real calls and, worse, fabricated RFQs.
         **mail_ai_beat_entries(),
-        'yield-abandoned-session-sweep': {
-            # Hourly: count never-returned Cint redirects as abandoned
-            # entrants so conversion reflects wasted clicks and the
-            # auto-deactivation can fire for callback-silent surveys.
-            'task': 'backend.tasks.yield_tasks.sweep_abandoned_cint_sessions',
-            'schedule': 3600.0,
-            # NOTE: no running worker consumes the 'surveys' queue on prod
-            # (only default / linkedin_automation / sales,ai_processing) —
-            # anything routed there never executes. Keep this on 'default'.
-            'options': {'queue': 'default'},
-        },
         'crm-spine-nightly-reconcile': {
             # 8:00 AM IST = 02:30 UTC — re-converge crm_db against finance/
             # sales/QRE source collections (backfills, renames, deletions).
@@ -218,15 +202,6 @@ celery_app.conf.update(
             # panelist_id -- see that module's docstring.
             'task': 'backend.tasks.intelligence_agent_tasks.run_panel_intelligence',
             'schedule': crontab(hour=7, minute=0),
-            'options': {'queue': 'default'},
-        },
-        'cint-intelligence-daily': {
-            # 12:45 PM IST = 07:15 UTC. Recommend mode only: scores real
-            # Cint buyer performance and creates human-review tasks for
-            # underperformers -- never calls the Cint API, never changes
-            # allocation or pricing.
-            'task': 'backend.tasks.intelligence_agent_tasks.run_cint_intelligence',
-            'schedule': crontab(hour=7, minute=15),
             'options': {'queue': 'default'},
         },
         'panel-health-check': {

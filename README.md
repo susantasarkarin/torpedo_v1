@@ -22,7 +22,7 @@ through `backend/db.py` (RUNBOOK, "Mongo access").
 backend/                FastAPI application (one uvicorn process serves everything)
   main.py               App entry point — router mounts and APScheduler jobs
   routers/              HTTP surface, one module per domain
-  app/services/         CRM spine (crm_service, spine_connector) + CINT/CPX
+  app/services/         CRM spine (crm_service, spine_connector) and shared services
   leads/                Lead generation: ICP -> search -> enrich -> classify
   sales/                Mail-pool AI desk, outreach pipeline
   services/             Panel acquisition, drips, funnel, health

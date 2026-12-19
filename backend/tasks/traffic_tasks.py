@@ -619,38 +619,3 @@ def bulk_inbox_operation(
     except Exception as e:
         logger.error(f"Error performing bulk inbox operation: {e}")
         raise
-
-
-# ============== CPX SURVEY FETCH TASK ==============
-
-@celery_app.task(
-    bind=True,
-    name='backend.tasks.traffic_tasks.fetch_cpx_surveys',
-    max_retries=0,  # No retries - this task is DISABLED
-)
-def fetch_cpx_surveys(
-    self,
-    force_refresh: bool = False
-) -> Dict[str, Any]:
-    """
-    ⛔ DISABLED - CPX CANNOT BE FETCHED IN BACKGROUND JOBS
-    
-    CPX Research binds survey hrefs to ext_user_id + IP + User-Agent.
-    Background jobs cannot provide real client context, so any surveys
-    fetched here would produce UNUSABLE hrefs that fail on click.
-    
-    Use fetch_and_allocate_for_respondent() from HTTP request context instead.
-    
-    Raises:
-        RuntimeError: Always - CPX background fetching is not allowed
-    """
-    task_id = self.request.id
-    logger.error(
-        f"CPX FATAL: Task {task_id} attempted to fetch CPX surveys in background. "
-        "This is architecturally invalid - CPX requires real client IP/UA."
-    )
-    raise RuntimeError(
-        "CPX FATAL: Cannot fetch CPX surveys in background job. "
-        "CPX binds hrefs to client IP/UA which background jobs cannot provide. "
-        "Use fetch_and_allocate_for_respondent() from HTTP context instead."
-    )

@@ -1,4 +1,4 @@
-"""CPI pricing from the live Cint rate card (CRM plan 3.5).
+"""CPI pricing from the frozen rate card, last Cint pool as of 2026-12-19 (CRM plan 3.5).
 
 Pure functions, no I/O: callers pass the rate-card rows and the config. The
 config values below are the owner's defaults (2026-10-24); in Phase 3 they are

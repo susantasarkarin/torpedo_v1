@@ -644,102 +644,11 @@ INDEXES = {
             ([('date', 1), ('bu', 1)], {}),
         ],
     },
-    "cint_research": {
-        # database_setup_cint.py (setup_cint_database, default db name cint_research)
-        "cint_surveys": [
-            ([('survey_id', 1)], {'unique': True}),
-            ([('is_active', 1)], {}),
-            ([('is_live', 1)], {}),
-            ([('country_language', 1)], {}),
-            ([('buyer_id', 1)], {}),
-            ([('message_reason', 1)], {}),
-            ([('received_at', -1)], {}),
-            ([('total_remaining', 1)], {}),
-            ([('survey_id', 1), ('is_active', 1)], {}),
-        ],
-        "cint_entry_links": [
-            ([('survey_id', 1)], {'unique': True}),
-            ([('created_at', -1)], {}),
-            ([('updated_at', -1)], {}),
-        ],
-        "cint_settings": [
-            ([('user_id', 1)], {}),
-            ([('supplier_code', 1)], {}),
-            ([('is_active', 1)], {}),
-        ],
-        "cint_filters": [
-            ([('user_id', 1)], {}),
-            ([('name', 1)], {}),
-        ],
-        "cint_metrics": [
-            ([('survey_id', 1)], {'unique': True}),
-            ([('last_updated', -1)], {}),
-            ([('last_allocation', -1)], {}),
-        ],
-        "cint_subscriptions": [
-            ([('supplier_code', 1)], {'unique': True}),
-            ([('status', 1)], {}),
-            ([('last_webhook_received_at', -1)], {}),
-        ],
-        "cint_buyer_stats": [
-            ([('buyer_name', 1)], {'unique': True}),
-            ([('conversion_rate', -1)], {}),
-            ([('last_updated', -1)], {}),
-        ],
-        "cint_respondent_outcomes": [
-            ([('respondent_id', 1)], {}),
-            ([('session_id', 1)], {'unique': True}),
-            ([('survey_id', 1)], {}),
-            ([('marketplace_status', 1)], {}),
-            ([('client_status', 1)], {}),
-            ([('received_at', -1)], {}),
-            ([('entry_date', -1), ('last_date', -1)], {}),
-        ],
-        "respondents": [
-            ([('provider', 1)], {}),
-            ([('supplier_code', 1)], {}),
-        ],
-        "surveys": [
-            ([('provider', 1)], {}),
-            ([('provider', 1), ('external_id', 1)], {}),
-            ([('provider', 1), ('is_active', 1)], {}),
-        ],
-        "allocation_log": [
-            ([('respondent_id', 1)], {}),
-            ([('survey_id', 1)], {}),
-            ([('provider', 1)], {}),
-            ([('timestamp', -1)], {}),
-            ([('status', 1)], {}),
-            ([('timestamp', 1)], {'expireAfterSeconds': 2592000}),
-        ],
-    },
-    "survey_allocation": {
-        # 2026-11-16: survey_metrics lives in survey_allocation, not cint_research.
-        # Prod: survey_id unique (survey_allocation_service._create_indexes), no duplicates.
-        "survey_metrics": [
-            ([('survey_id', 1)], {'unique': True}),
-        ],
-    },
-    "cpx_research": {
-        "cpx_surveys": [
-            ('survey_id', {'unique': True}),
-            ('status', {}),
-            ('loi', {}),
-            ('cpi', {}),
-            ('last_updated', {}),
-            ([('loi', 1), ('cpi', -1)], {}),
-            ("payout", {}),
-            ("country", {}),
-            ("category", {}),
-            ([("country", 1), ("last_updated", -1)], {}),
-        ],
-        "cpx_filters": [
-            ('name', {}),
-        ],
-        "cpx_diagnostic_logs": [
-            ([("timestamp", 1)], {"expireAfterSeconds": 604800}),
-            ("country_code", {}),
-            ("outcome", {}),
+    "pricing": {
+        # scripts/freeze_rate_card.py: frozen rate card (RFQ pricing, Operations > Rate Card)
+        "rate_card_rows": [
+            ('country_language', {}),
+            ([('is_live', 1), ('is_active', 1)], {}),
         ],
     },
     "traffic_flow_db": {
@@ -748,15 +657,8 @@ INDEXES = {
             ('status', {}),
             ('createdAt', {}),
             ('callback_key', {'unique': True, 'sparse': True}),
-            ('cint_hashed_pid', {}),
             ([('createdAt', -1), ('status', 1)], {}),
             ([('vendorId', 1), ('status', 1), ('createdAt', -1)], {'name': 'url_params_vendor_status_date'}),
-        ],
-        "cpx_callback_logs": [
-            ('timestamp', {}),
-            ('transaction_id', {}),
-            ('status', {}),
-            ([('timestamp', -1)], {}),
         ],
     },
     "ai_governance": {
@@ -972,7 +874,7 @@ def drop_all_indexes(db_manager=None, confirm=False):
 
     client = db_manager.client
 
-    databases = ["email_automation", "finance_db", "traffic_flow_db", "cpx_research", "torpedo_settings"]
+    databases = ["email_automation", "finance_db", "traffic_flow_db", "torpedo_settings"]
 
     for db_name in databases:
         db = client[db_name]

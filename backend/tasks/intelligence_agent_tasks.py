@@ -1,8 +1,9 @@
 """
-Periodic wrappers for the deterministic panel/Cint intelligence agents
-(agents/panel_intelligence_agent.py, agents/cint_intelligence_agent.py).
+Periodic wrapper for the deterministic panel intelligence agent
+(agents/panel_intelligence_agent.py). The Cint intelligence agent was removed
+with the Cint business (2026-12-19).
 
-Both agents are zero-AI/model, run in "recommend" autonomy mode only
+The agent is zero-AI/model, run in "recommend" autonomy mode only
 (generates/mirrors real analysis and creates human-review tasks via
 app.services.ai_engine -- never autonomously changes a panelist record,
 buyer relationship, allocation, or campaign), and were validated against
@@ -15,9 +16,7 @@ panel_invitation_log has NO index on panelist_id, so the agent's per-batch
 $in aggregation is currently an unindexed collection scan over 3.46M
 documents regardless of batch size. Capping keeps each run's cost bounded
 until that index exists; the cap should be raised (or removed) once it
-does. cint_intelligence_agent's aggregation groups the whole cint_surveys
-collection directly (no unindexed lookup by a per-item id list), so it
-does not need the same caution.
+does.
 """
 
 import logging
@@ -46,24 +45,4 @@ def run_panel_intelligence(self, limit: int = None):
         return result
     except Exception as e:
         logger.error(f"[panel-intelligence] daily run failed: {e}", exc_info=True)
-        raise self.retry(exc=e)
-
-
-@celery_app.task(
-    name="backend.tasks.intelligence_agent_tasks.run_cint_intelligence",
-    bind=True,
-    max_retries=1,
-    default_retry_delay=1800,
-)
-def run_cint_intelligence(self, limit: int = None):
-    """Daily: score real Cint buyer performance, flag underperformers.
-    Recommend mode only -- creates review tasks, never touches the Cint API,
-    allocation, or pricing."""
-    try:
-        from agents.cint_intelligence_agent import run
-        result = run(autonomy_mode="recommend", limit=limit, dry_run=False)
-        logger.info(f"[cint-intelligence] daily run done: {result}")
-        return result
-    except Exception as e:
-        logger.error(f"[cint-intelligence] daily run failed: {e}", exc_info=True)
         raise self.retry(exc=e)

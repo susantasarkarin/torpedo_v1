@@ -24,7 +24,6 @@ LEGACY_DIRECT_CALLERS = {  # remove entries as callers move to platform_core.lad
     "leads/mail_summaries.py",
     "leads/ai_email_agents.py",
     "leads/email_classifier.py",
-    "leads/web_search_enrichment.py",
     "outreach_engine/ai_context_generator.py",
     "routers/cold_outreach_router.py",
     "routers/crm.py",

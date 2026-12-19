@@ -140,17 +140,14 @@ export const MODULES = [
           { label: "Ad Traffic", icon: "📣", to: "/admin/operations/ad-traffic" },
           { label: "Projects", icon: "📂", to: "/admin/operations/projects" },
           { label: "Survey Dashboards", icon: "🧮", to: "/admin/operations/survey-dashboards" },
-          { label: "Survey Pool", icon: "📋", to: "/admin/operations/survey-pool" },
-          { label: "Potential Client", icon: "💼", to: "/admin/operations/potential-clients" },
           { label: "Rate Card", icon: "💵", to: "/admin/operations/rate-card" },
-          { label: "Yield Management", icon: "📈", to: "/admin/operations/yield-management" },
           { label: "QRE", icon: "🔬", to: "/admin/operations/qre" },
         ],
       },
       {
         label: "Traffic",
         items: [
-          // Respondent entries (was Inbound Traffic; Outbound/CPX callbacks removed from the UI)
+          // Respondent entries
           { label: "Traffic", icon: "🚦", to: "/admin/operations/traffic", also: ["/admin/operations/reports"] },
         ],
       },

@@ -124,37 +124,21 @@ def country_routing_enabled() -> bool:
 
 
 def panel_projects_first(params: Dict[str, Any]) -> bool:
-    """SurveyFieldwork Panel members try our own projects before CPX / Cint (2026-10-21).
-    after=projects marks the return trip once our projects are used up."""
-    if not routing_enabled() or str(os.getenv("PANEL_PROJECTS_FIRST", "true")).strip().lower() in {"0", "false", "no", "off"}:
-        return False
-    return str((params or {}).get("after") or "").strip().lower() != "projects"
+    """SurveyFieldwork Panel members are offered our own projects (2026-10-21). Since
+    CPX / Cint ended (2026-12-19) those are the only surveys they get; `params` is
+    kept for callers."""
+    return routing_enabled() and str(os.getenv("PANEL_PROJECTS_FIRST", "true")).strip().lower() not in {"0", "false", "no", "off"}
 
 
 def panel_step_by_step(record: Dict[str, Any]) -> bool:
     """SurveyFieldwork Panel members take one step per click (owner, 2026-11-29):
     profile questions, then one of our Operations studies per click while any fits,
-    then CPX / Cint, and after every survey result they go back to the survey wall --
-    no automatic jump to the next study, to CPX, or from CPX to Cint.
-    PANEL_STEP_BY_STEP=false brings back the old chain."""
+    and after every survey result they go back to the survey wall -- no automatic
+    jump to the next study. PANEL_STEP_BY_STEP=false lets routing chain to the next study."""
     if str(os.getenv("PANEL_STEP_BY_STEP", "true")).strip().lower() in {"0", "false", "no", "off"}:
         return False
     pid = str(record.get("panelId") or (record.get("params") or {}).get("panel") or "").strip()
     return bool(pid) and not pid.startswith(("[", "{", "%"))
-
-
-def panel_fallback_url(record: Dict[str, Any], outcome: str) -> Optional[str]:
-    """Where a panel member goes when our project terminated them or was full: their
-    landing link again with after=projects, which sends them on to CPX / Cint (one
-    try of our projects, then the exchanges). None for anyone else, or a security
-    terminate."""
-    url = str(record.get("panelReturnUrl") or record.get("url") or "")
-    if not record.get("panelFirst") or outcome not in ("TERMINATED", "OVERQUOTA") or not url.startswith("http"):
-        return None
-    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-    parts = urlsplit(url)
-    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "after"] + [("after", "projects")]
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
 
 
 def max_attempts() -> int:
@@ -561,7 +545,7 @@ _COPY_FIELDS = (
     "ipSource", "userAgent", "deviceFingerprint", "panelId", "profilingData", "qualificationAnswers",
     "traffic_source", "adTracking", "sfwVisitorId", "sfwSignals", "sfwScore", "sfwBand", "sfwFlags",
     "sfwQ", "sfwH", "firstName", "lastName", "phone", "contactEmail", "verifyConsent", "panelConsent",
-    "paidAds", "routingSessionId", "panelFirst", "panelReturnUrl",
+    "paidAds", "routingSessionId", "panelFirst",
 )
 
 

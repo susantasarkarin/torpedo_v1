@@ -40,10 +40,6 @@ function Settings() {
   // App Settings state
   const [appSettings, setAppSettings] = useState({
     mongo_uri: "",
-    cpx_app_id: "",
-    cpx_ext_user_id: "",
-    cpx_secure_hash_key: "",
-    cpx_api_timeout: 30,
     anthropic_api_key: "",
     google_sheets_service_account: "",
   })
@@ -72,27 +68,12 @@ function Settings() {
   const [workspaceSignatures, setWorkspaceSignatures] = useState([])
   const [signaturesLoading, setSignaturesLoading] = useState(false)
 
-  // Survey Allocation Settings state
-  const [allocationSettings, setAllocationSettings] = useState({
-    batch_size: 100,
-    buffer_multiplier: 1.2,
-    max_incomplete_rate: 40.0,
-    min_incidence_rate: 10.0,
-    minimum_entrants_for_evaluation: 50,
-    auto_pause_enabled: true,
-    pause_cooldown_minutes: 30,
-    prefer_high_ir_surveys: true,
-    prefer_high_cpi_surveys: false,
-  })
-
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState({ type: "", text: "" })
-  const [activeTab, setActiveTab] = useState("app") // "app", "allocation", "ai-config"
+  const [activeTab, setActiveTab] = useState("app") // "app", "ai-config"
   const [testingMongo, setTestingMongo] = useState(false)
-  const [testingCpx, setTestingCpx] = useState(false)
   const [rateLimitsLoading, setRateLimitsLoading] = useState(true)
-  const [allocationError, setAllocationError] = useState(null)
 
   // Mail Operations state
 
@@ -116,9 +97,6 @@ function Settings() {
   }, [])
 
   useEffect(() => {
-    if (activeTab === "allocation") {
-      loadAllocationSettings()
-    }
     if (activeTab === "ai-config") {
       loadBuConfigs()
     }
@@ -215,62 +193,6 @@ function Settings() {
 
 
 
-  const loadAllocationSettings = async () => {
-    setAllocationError(null)
-    try {
-      const token = getAuthToken()
-      const response = await authFetch(buildApiUrl(`/survey-allocation/settings`), {
-        headers: { Authorization: token }
-      })
-      if (response.ok) {
-        const contentType = response.headers.get("content-type") || ""
-        if (!contentType.includes("application/json")) {
-          setAllocationError("Server returned an unexpected response. The survey allocation API may be unavailable.")
-          return
-        }
-        const data = await response.json()
-        setAllocationSettings(prev => ({ ...prev, ...data.settings }))
-      } else {
-        setAllocationError(`Failed to load allocation settings (HTTP ${response.status})`)
-      }
-    } catch (error) {
-      console.error("Error loading allocation settings:", error)
-      setAllocationError("Failed to load allocation settings. Check your connection.")
-    }
-  }
-
-  const saveAllocationSettings = async () => {
-    setSaving(true)
-    setMessage({ type: "", text: "" })
-
-    try {
-      const token = getAuthToken()
-      const response = await authFetch(buildApiUrl(`/survey-allocation/settings`), {
-        method: "POST",
-        headers: {
-          Authorization: token,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(allocationSettings)
-      })
-
-      if (response.ok) {
-        setMessage({ type: "success", text: "Allocation settings saved successfully!" })
-      } else {
-        const error = await response.json()
-        setMessage({ type: "error", text: getErrorMessage(error, "Failed to save allocation settings") })
-      }
-    } catch (error) {
-      console.error("Error saving allocation settings:", error)
-      setMessage({ type: "error", text: "Failed to save allocation settings" })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleAllocationSettingChange = (key, value) => {
-    setAllocationSettings(prev => ({ ...prev, [key]: value }))
-  }
 
   const loadAllSettings = async () => {
     setLoading(false) // Show page immediately with defaults; update when data arrives
@@ -378,37 +300,6 @@ function Settings() {
       setMessage({ type: "error", text: "Connection test failed" })
     } finally {
       setTestingMongo(false)
-    }
-  }
-
-  const testCpxCredentials = async () => {
-    setTestingCpx(true)
-    setMessage({ type: "", text: "" })
-
-    try {
-      const token = getAuthToken()
-      const response = await authFetch(buildApiUrl(`/settings/test-cpx`), {
-        method: "POST",
-        headers: {
-          Authorization: token,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          cpx_app_id: appSettings.cpx_app_id,
-          cpx_ext_user_id: appSettings.cpx_ext_user_id,
-          cpx_secure_hash_key: appSettings.cpx_secure_hash_key
-        })
-      })
-
-      const data = await response.json()
-      setMessage({
-        type: data.success ? "success" : "error",
-        text: data.message
-      })
-    } catch (error) {
-      setMessage({ type: "error", text: "Credential test failed" })
-    } finally {
-      setTestingCpx(false)
     }
   }
 
@@ -564,13 +455,6 @@ function Settings() {
           Settings
         </button>
         <button
-          className={`tab-button ${activeTab === "allocation" ? "active" : ""}`}
-          onClick={() => setActiveTab("allocation")}
-        >
-          <span className="tab-icon">📊</span>
-          Survey Allocation
-        </button>
-        <button
           className={`tab-button ${activeTab === "ai-config" ? "active" : ""}`}
           onClick={() => setActiveTab("ai-config")}
         >
@@ -606,59 +490,6 @@ function Settings() {
                     >
                       {testingMongo ? "Testing..." : "Test"}
                     </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="settings-group">
-                <h3>📊 CPX Research Settings</h3>
-                <div className="setting-row">
-                  <label>App ID</label>
-                  <input
-                    type="text"
-                    placeholder={maskedSettings.cpx_app_id || "10754"}
-                    value={appSettings.cpx_app_id}
-                    onChange={(e) => handleAppSettingChange("cpx_app_id", e.target.value)}
-                  />
-                </div>
-                <div className="setting-row">
-                  <label>External User ID</label>
-                  <input
-                    type="text"
-                    placeholder={maskedSettings.cpx_ext_user_id || "user_id"}
-                    value={appSettings.cpx_ext_user_id}
-                    onChange={(e) => handleAppSettingChange("cpx_ext_user_id", e.target.value)}
-                  />
-                </div>
-                <div className="setting-row">
-                  <label>Secure Hash Key</label>
-                  <div className="input-with-button">
-                    <input
-                      type="password"
-                      placeholder={maskedSettings.cpx_secure_hash_key_masked || "Enter secure hash key"}
-                      value={appSettings.cpx_secure_hash_key}
-                      onChange={(e) => handleAppSettingChange("cpx_secure_hash_key", e.target.value)}
-                    />
-                    <button
-                      className="test-button"
-                      onClick={testCpxCredentials}
-                      disabled={testingCpx}
-                    >
-                      {testingCpx ? "Testing..." : "Test"}
-                    </button>
-                  </div>
-                </div>
-                <div className="setting-row">
-                  <label>API Timeout</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="5"
-                      max="120"
-                      value={appSettings.cpx_api_timeout}
-                      onChange={(e) => handleAppSettingChange("cpx_api_timeout", parseInt(e.target.value))}
-                    />
-                    <span className="unit">seconds</span>
                   </div>
                 </div>
               </div>
@@ -890,164 +721,6 @@ function Settings() {
                 disabled={saving}
               >
                 {saving ? "Saving…" : "Save All Settings"}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {activeTab === "allocation" && (
-          <div className="settings-section">
-            <h2>Survey Allocation & Quality Control</h2>
-            <p className="section-description">
-              Configure allocation batch sizes, quality thresholds, and auto-pause rules.
-            </p>
-
-            {allocationError && (
-              <div className="settings-message error" style={{ marginBottom: '1rem' }}>
-                ⚠ {allocationError}
-                <button
-                  onClick={loadAllocationSettings}
-                  style={{ marginLeft: '1rem', background: 'none', border: '1px solid currentColor', padding: '2px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.875rem' }}
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-
-            <div className="settings-grid">
-              <div className="settings-group">
-                <h3>📦 Batch Settings</h3>
-                <div className="setting-row">
-                  <label>Batch Size</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="1"
-                      max="1000"
-                      value={allocationSettings.batch_size}
-                      onChange={(e) => handleAllocationSettingChange("batch_size", parseInt(e.target.value))}
-                    />
-                    <span className="unit">allocs</span>
-                  </div>
-                </div>
-                <div className="setting-row">
-                  <label>Buffer Multiplier</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="1.0"
-                      max="2.0"
-                      step="0.1"
-                      value={allocationSettings.buffer_multiplier}
-                      onChange={(e) => handleAllocationSettingChange("buffer_multiplier", parseFloat(e.target.value))}
-                    />
-                    <span className="unit">x</span>
-                  </div>
-                  <p className="setting-hint">Extra buffer (1.2 = 20% more)</p>
-                </div>
-              </div>
-
-              <div className="settings-group">
-                <h3>📈 Quality Thresholds</h3>
-                <div className="setting-row">
-                  <label>Max Incomplete Rate</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={allocationSettings.max_incomplete_rate}
-                      onChange={(e) => handleAllocationSettingChange("max_incomplete_rate", parseFloat(e.target.value))}
-                    />
-                    <span className="unit">%</span>
-                  </div>
-                </div>
-                <div className="setting-row">
-                  <label>Min Incidence Rate</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={allocationSettings.min_incidence_rate}
-                      onChange={(e) => handleAllocationSettingChange("min_incidence_rate", parseFloat(e.target.value))}
-                    />
-                    <span className="unit">%</span>
-                  </div>
-                </div>
-                <div className="setting-row">
-                  <label>Min Entrants for Eval</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="10"
-                      max="500"
-                      value={allocationSettings.minimum_entrants_for_evaluation}
-                      onChange={(e) => handleAllocationSettingChange("minimum_entrants_for_evaluation", parseInt(e.target.value))}
-                    />
-                    <span className="unit">users</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="settings-group">
-                <h3>⏸️ Auto-Pause</h3>
-                <div className="setting-row" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={allocationSettings.auto_pause_enabled}
-                    onChange={(e) => handleAllocationSettingChange("auto_pause_enabled", e.target.checked)}
-                    style={{ width: '18px', height: '18px' }}
-                  />
-                  <label style={{ margin: 0 }}>Enable Auto-Pause</label>
-                </div>
-                <div className="setting-row">
-                  <label>Cooldown Period</label>
-                  <div className="input-with-unit">
-                    <input
-                      type="number"
-                      min="5"
-                      max="1440"
-                      value={allocationSettings.pause_cooldown_minutes}
-                      onChange={(e) => handleAllocationSettingChange("pause_cooldown_minutes", parseInt(e.target.value))}
-                      disabled={!allocationSettings.auto_pause_enabled}
-                    />
-                    <span className="unit">min</span>
-                  </div>
-                  <p className="setting-hint">Time before auto-resume</p>
-                </div>
-              </div>
-
-              <div className="settings-group">
-                <h3>🎯 Allocation Preferences</h3>
-                <div className="setting-row" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={allocationSettings.prefer_high_ir_surveys}
-                    onChange={(e) => handleAllocationSettingChange("prefer_high_ir_surveys", e.target.checked)}
-                    style={{ width: '18px', height: '18px' }}
-                  />
-                  <label style={{ margin: 0 }}>Prefer High IR Surveys</label>
-                </div>
-                <div className="setting-row" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={allocationSettings.prefer_high_cpi_surveys}
-                    onChange={(e) => handleAllocationSettingChange("prefer_high_cpi_surveys", e.target.checked)}
-                    style={{ width: '18px', height: '18px' }}
-                  />
-                  <label style={{ margin: 0 }}>Prefer High CPI Surveys</label>
-                </div>
-              </div>
-            </div>{/* End settings-grid */}
-
-            <div className="settings-actions">
-              <button
-                className="save-button"
-                onClick={saveAllocationSettings}
-                disabled={saving}
-              >
-                {saving ? "Saving…" : "Save Allocation Settings"}
               </button>
             </div>
           </div>

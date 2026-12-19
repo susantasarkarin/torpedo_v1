@@ -23,8 +23,8 @@ function RateCard() {
     try {
       const countryParam = country || countryFilter;
       const apiUrl = countryParam 
-        ? `${buildApiUrl("/api/cint/surveys/rate-card")}?country=${countryParam}`
-        : buildApiUrl("/api/cint/surveys/rate-card");
+        ? `${buildApiUrl("/api/pricing/rate-card")}?country=${countryParam}`
+        : buildApiUrl("/api/pricing/rate-card");
       
       console.log("Fetching rate card from:", apiUrl);
       
@@ -87,7 +87,7 @@ function RateCard() {
       <div className="page-header">
         <div>
           <h1 className="cx-page-title">Rate Card</h1>
-          <p>Based on all Cint study pool entries (active + inactive). Rates shown are the exact averages from the backend.</p>
+          <p>Frozen rates: the last Cint study pool (active + inactive), saved on 19 Dec 2026 when Cint business ended. Used for RFQ pricing until a new vendor's rates are loaded.</p>
           {lastRefresh && (
             <p className="last-refresh">Last updated: {formatTime(lastRefresh)} (auto-refreshes every 5 min)</p>
           )}

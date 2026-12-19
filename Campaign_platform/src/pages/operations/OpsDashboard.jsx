@@ -19,8 +19,6 @@ const RANGES = [
 const SOURCES = [
   { value: "all", label: "All sources" },
   { value: "project", label: "Project links" },
-  { value: "cpx", label: "CPX" },
-  { value: "cint", label: "Cint" },
 ]
 const STATUS_LABELS = {
   complete: "Complete",

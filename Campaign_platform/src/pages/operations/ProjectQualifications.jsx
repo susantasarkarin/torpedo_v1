@@ -116,7 +116,7 @@ export default function ProjectQualifications() {
         </ul>
         <small className="pp-hint">
           Also needed per member: same IP country, quota not yet full, and their profile matches any qualifications below.
-          Each member gets one try at our projects, then CPX / Cint.
+          Our projects are the only surveys members are offered.
         </small>
       </section>
 

@@ -3657,7 +3657,7 @@ async def websocket_sync_endpoint(websocket: WebSocket):
     
     This is the preferred method over SSE for sync progress as it:
     - Supports bidirectional communication
-    - Has lower priority than survey updates (CPX/CINT)
+    - Has lower priority than survey updates
     - Includes server-side throttling to prevent flooding
     
     Messages received:
@@ -3928,7 +3928,7 @@ async def sync_progress_stream():
     
     **DEPRECATED**: This SSE endpoint is deprecated in favor of the WebSocket endpoint
     at `/gmail/ws/sync`. The WebSocket endpoint provides better performance with
-    priority-based broadcasting that ensures survey updates (CPX/CINT) are not
+    priority-based broadcasting that ensures survey updates are not
     blocked by sync progress updates. This endpoint will be removed in a future release.
     """
     # Log deprecation usage for monitoring

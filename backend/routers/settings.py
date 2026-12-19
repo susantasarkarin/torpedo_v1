@@ -98,10 +98,6 @@ async def get_app_settings(request: Request = None) -> Dict[str, Any]:
         # It is loaded from environment variables and not user-editable.
         settings = {
             "mongo_uri": stored.get("mongo_uri", os.getenv("MONGO_URI", "")),
-            "cpx_app_id": stored.get("cpx_app_id", os.getenv("CPX_APP_ID", "")),
-            "cpx_ext_user_id": stored.get("cpx_ext_user_id", os.getenv("CPX_EXT_USER_ID", "")),
-            "cpx_secure_hash_key": stored.get("cpx_secure_hash_key", os.getenv("CPX_SECURE_HASH_KEY", "")),
-            "cpx_api_timeout": stored.get("cpx_api_timeout", int(os.getenv("CPX_API_TIMEOUT", "30"))),
             "anthropic_api_key": stored.get("anthropic_api_key", os.getenv("ANTHROPIC_API_KEY", "")),
             "google_sheets_service_account": stored.get("google_sheets_service_account", os.getenv("GOOGLE_SHEETS_SERVICE_ACCOUNT", "")),
             # Skrapp.io API keys (3 accounts, 150 searches/month each)
@@ -113,7 +109,6 @@ async def get_app_settings(request: Request = None) -> Dict[str, Any]:
         # Mask sensitive fields for display
         masked_settings = {**settings}
         sensitive_fields = [
-            "cpx_secure_hash_key",
             "anthropic_api_key",
             "google_sheets_service_account",
             "skrapp_api_key_1", "skrapp_api_key_2", "skrapp_api_key_3"
@@ -147,7 +142,6 @@ async def save_app_settings(
     Body:
     {
         "mongo_uri": "...",
-        "cpx_app_id": "...",
         ...
     }
     """
@@ -161,7 +155,6 @@ async def save_app_settings(
         # Note: session_secret is intentionally excluded - it's server-side only
         allowed_keys = [
             "mongo_uri",
-            "cpx_app_id", "cpx_ext_user_id", "cpx_secure_hash_key", "cpx_api_timeout",
             "anthropic_api_key",
             # Legacy Gemini keys (kept for backward compat)
             "gemini_api_key_1", "gemini_api_key_2", "gemini_api_key_3", "gemini_api_key_4",
@@ -312,58 +305,6 @@ async def test_mongo_connection(
     except Exception as e:
         return {"success": False, "message": f"Connection failed: {str(e)}"}
 
-
-@router.post("/test-cpx")
-async def test_cpx_credentials(
-    data: Dict[str, Any] = Body(...),
-    request: Request = None
-) -> Dict[str, Any]:
-    """Test CPX API credentials"""
-    try:
-        session_id = request.headers.get("Authorization")
-        if not session_id:
-            raise HTTPException(status_code=401, detail="Missing session token")
-        
-        import requests
-        import hashlib
-        
-        app_id = data.get("cpx_app_id", "")
-        ext_user_id = data.get("cpx_ext_user_id", "")
-        secure_hash_key = data.get("cpx_secure_hash_key", "")
-        
-        if not all([app_id, ext_user_id, secure_hash_key]):
-            raise HTTPException(status_code=400, detail="All CPX credentials are required")
-        
-        # Generate request hash
-        request_id = f"test_{datetime.utcnow().timestamp()}"
-        secure_hash = hashlib.md5(f"{ext_user_id}-{secure_hash_key}".encode()).hexdigest()
-        
-        # Test API call - Using live-api per CPX documentation
-        url = "https://live-api.cpx-research.com/api/get-surveys.php"
-        params = {
-            "app_id": app_id,
-            "ext_user_id": ext_user_id,
-            "secure_hash": secure_hash,
-            "request_id": request_id,
-            "output_method": "api"
-        }
-        
-        response = requests.get(url, params=params, timeout=10)
-        
-        if response.status_code == 200:
-            return {"success": True, "message": "CPX credentials are valid"}
-        else:
-            return {"success": False, "message": f"CPX API returned status {response.status_code}"}
-    
-    except HTTPException:
-        raise
-    except Exception as e:
-        return {"success": False, "message": f"Test failed: {str(e)}"}
-
-
-# ============================================
-# Logs Endpoint
-# ============================================
 
 @router.get("/logs")
 async def get_deployment_logs(
@@ -751,144 +692,3 @@ async def delete_email_signature(email: str, request: Request) -> Dict[str, Any]
 # ============================================
 # API Prompt Documentation
 # ============================================
-
-
-# ============================================
-# CPX Diagnostic Endpoints
-# ============================================
-
-@router.get("/cpx-filters")
-async def get_cpx_filter_settings(request: Request = None) -> Dict[str, Any]:
-    """
-    Get CPX survey filter settings for diagnostic purposes.
-    
-    Shows current filter values (max_loi, min_cpi, min_ir) that affect
-    which CPX surveys are available to users. Over-restrictive filters
-    may cause high screenout rates in lower-CPI markets like India.
-    """
-    try:
-        session_id = request.headers.get("Authorization")
-        if not session_id:
-            raise HTTPException(status_code=401, detail="Missing session token")
-        
-        # Get filter settings from survey_filters document
-        filters = app_settings_collection.find_one({"_id": "survey_filters"})
-        
-        # Default values
-        defaults = {
-            "max_loi": 20,
-            "min_cpi": 1.0,
-            "min_ir": 0,
-            "deletion_period_days": 7,
-            "auto_refresh_enabled": True,
-            "refresh_interval_seconds": 60
-        }
-        
-        if filters:
-            current_settings = {
-                "max_loi": filters.get("max_loi", defaults["max_loi"]),
-                "min_cpi": filters.get("min_cpi", defaults["min_cpi"]),
-                "min_ir": filters.get("min_ir", defaults["min_ir"]),
-                "deletion_period_days": filters.get("deletion_period_days", defaults["deletion_period_days"]),
-                "auto_refresh_enabled": filters.get("auto_refresh_enabled", defaults["auto_refresh_enabled"]),
-                "refresh_interval_seconds": filters.get("refresh_interval_seconds", defaults["refresh_interval_seconds"]),
-                "last_updated": filters.get("last_updated", "never").isoformat() if hasattr(filters.get("last_updated", "never"), 'isoformat') else str(filters.get("last_updated", "never"))
-            }
-        else:
-            current_settings = defaults.copy()
-            current_settings["last_updated"] = "never (using defaults)"
-        
-        # Market analysis
-        analysis = {
-            "india_market_analysis": {
-                "typical_cpi_range": "$0.10 - $0.50",
-                "current_min_cpi": current_settings["min_cpi"],
-                "impact": "HIGH - Most India surveys filtered out" if current_settings["min_cpi"] > 0.3 else "LOW - India surveys should pass filter",
-                "recommendation": "Set min_cpi to 0.10 or lower for India traffic" if current_settings["min_cpi"] > 0.3 else "Filter settings OK for India"
-            },
-            "us_market_analysis": {
-                "typical_cpi_range": "$0.50 - $2.00",
-                "current_min_cpi": current_settings["min_cpi"],
-                "impact": "LOW" if current_settings["min_cpi"] <= 1.0 else "MEDIUM - Some US surveys filtered out",
-                "recommendation": "Current settings acceptable for US market"
-            },
-            "loi_analysis": {
-                "current_max_loi": current_settings["max_loi"],
-                "impact": "LOW" if current_settings["max_loi"] >= 15 else "HIGH - Many surveys filtered out",
-                "recommendation": "Max LOI of 15-20 minutes is reasonable" if current_settings["max_loi"] >= 15 else "Consider increasing max_loi to 15-20 minutes"
-            }
-        }
-        
-        return {
-            "success": True,
-            "current_settings": current_settings,
-            "defaults": defaults,
-            "market_analysis": analysis,
-            "diagnosis": (
-                "POTENTIAL ISSUE: min_cpi filter is too restrictive for India market. "
-                "India surveys typically pay $0.10-$0.50. Consider lowering min_cpi to 0.10."
-            ) if current_settings["min_cpi"] > 0.3 else (
-                "Filter settings appear reasonable for multi-region traffic."
-            )
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error fetching CPX filter settings: {str(e)}")
-
-
-@router.post("/cpx-filters")
-async def update_cpx_filter_settings(
-    request: Request,
-    data: Dict[str, Any] = Body(...)
-) -> Dict[str, Any]:
-    """
-    Update CPX survey filter settings.
-    
-    Adjusts max_loi, min_cpi, min_ir values that control which
-    CPX surveys are available to users.
-    """
-    try:
-        session_id = request.headers.get("Authorization")
-        if not session_id:
-            raise HTTPException(status_code=401, detail="Missing session token")
-        
-        # Validate inputs
-        allowed_fields = ["max_loi", "min_cpi", "min_ir", "deletion_period_days", "auto_refresh_enabled", "refresh_interval_seconds"]
-        update_data = {k: v for k, v in data.items() if k in allowed_fields}
-        
-        if not update_data:
-            raise HTTPException(status_code=400, detail="No valid fields to update. Allowed: " + ", ".join(allowed_fields))
-        
-        # Add timestamp
-        update_data["last_updated"] = datetime.utcnow()
-        
-        # Update in MongoDB
-        result = app_settings_collection.update_one(
-            {"_id": "survey_filters"},
-            {"$set": update_data},
-            upsert=True
-        )
-        
-        # Get updated settings
-        updated = app_settings_collection.find_one({"_id": "survey_filters"})
-        
-        return {
-            "success": True,
-            "message": "CPX filter settings updated",
-            "updated_fields": list(update_data.keys()),
-            "current_settings": {
-                "max_loi": updated.get("max_loi"),
-                "min_cpi": updated.get("min_cpi"),
-                "min_ir": updated.get("min_ir"),
-                "deletion_period_days": updated.get("deletion_period_days"),
-                "auto_refresh_enabled": updated.get("auto_refresh_enabled"),
-                "refresh_interval_seconds": updated.get("refresh_interval_seconds"),
-            }
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error updating CPX filter settings: {str(e)}")

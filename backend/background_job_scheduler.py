@@ -1,5 +1,5 @@
 """
-Background jobs that run inside the backend: Cint survey clean-up, mail
+Background jobs that run inside the backend: mail
 classification and backfill, website posts, vendor sync, new records into the
 record list, and the mail pool figures.
 """
@@ -54,22 +54,6 @@ def initialize_scheduler(loop=None):
     
     try:
         scheduler = get_scheduler()
-        
-        # CINT survey pool cleanup every 5 minutes
-        # Refreshes offerwall cache + marks stale surveys inactive in DB
-        try:
-            from tasks.cint_survey_cleanup import async_cint_survey_cleanup
-            
-            scheduler.add_job(
-                async_cint_survey_cleanup,
-                CronTrigger(minute="*/5"),
-                id="cint_survey_cleanup",
-                name="CINT Survey Pool Cleanup",
-                max_instances=1
-            )
-            logger.info("[Scheduler] Added CINT survey pool cleanup (every 5 min)")
-        except Exception as e:
-            logger.warning(f"[Scheduler] Could not add CINT cleanup job: {e}")
         
         # Email metadata classification — classify inbound Gmail Workspace emails
         # via AI and auto-move CLIENT/VENDOR leads to sales leads every 2 hours.

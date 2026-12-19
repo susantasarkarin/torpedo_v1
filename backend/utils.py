@@ -574,9 +574,8 @@ def extract_real_client_ip(request) -> tuple:
     """
     Extract the real client IP from request headers.
     
-    CRITICAL FOR CPX: Must return IPv4 when available!
-    CPX validates that the IP in API call matches the IP when user clicks survey.
-    If we send IPv6 but user connects with IPv4, CPX rejects with api_standart_screen_out.
+    Returns IPv4 when available (survey platforms commonly match on the IPv4
+    address the respondent clicks through with).
     
     Checks headers in priority order:
     1. CF-Connecting-IP (Cloudflare) - PREFER IPv4
@@ -619,8 +618,7 @@ def extract_real_client_ip(request) -> tuple:
     if not all_ips:
         return "0.0.0.0", "unknown"
     
-    # CRITICAL: Prefer IPv4 over IPv6 for CPX compatibility
-    # CPX tracking uses IPv4, if we send IPv6 but user clicks with IPv4, we get rejected
+    # Prefer IPv4 over IPv6
     ipv4_ips = [(ip, src) for ip, src in all_ips if _is_ipv4(ip)]
     
     if ipv4_ips:

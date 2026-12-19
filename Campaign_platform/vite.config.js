@@ -32,13 +32,4 @@ export default defineConfig({
     // Increase chunk size warning limit (split chunks are expected)
     chunkSizeWarningLimit: 600,
   },
-  server: {
-    proxy: {
-      // Proxy CPX callback to backend
-      '/cpx-response': {
-        target: 'http://localhost:8000',
-        changeOrigin: true,
-      },
-    },
-  },
 })

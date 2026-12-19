@@ -1,9 +1,7 @@
 import TrafficManagement from "./TrafficManagement"
 import "./TrafficPage.css"
 
-// Traffic module (owner 2026-11-18): respondent entries. The CPX callback log was
-// removed from the UI (it covered CPX traffic only); its API, /api/cpx-callback-logs,
-// is kept in the backend.
+// Traffic module (owner 2026-11-18): respondent entries.
 export default function TrafficPage() {
   return (
     <div className="traffic-page">

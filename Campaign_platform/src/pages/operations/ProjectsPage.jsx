@@ -85,20 +85,6 @@ function ProjectsPage() {
     return Number(((completes / respondents) * 100).toFixed(2));
   };
 
-  const detectProviderFromLiveLink = (liveLink) => {
-    if (!liveLink) return "cpx";
-    const link = String(liveLink).trim().toLowerCase();
-    try {
-      const host = new URL(link).hostname.toLowerCase();
-      if (host.includes("samplicio.us") || host.includes("cint") || host.includes("luc.id")) {
-        return "cint";
-      }
-    } catch {
-      // Fallback to substring checks for malformed URLs.
-    }
-    return link.includes("cint") ? "cint" : "cpx";
-  };
-
   const getProjectCallbackBase = () => {
     if (typeof window !== "undefined" && window.location?.origin) {
       return window.location.origin.replace(/\/$/, "");
@@ -106,18 +92,9 @@ function ProjectsPage() {
     return "https://surveyfieldwork.com";
   };
 
+  // eslint-disable-next-line no-unused-vars
   const getSystemGeneratedPages = (liveLink) => {
     const base = getProjectCallbackBase();
-    const provider = detectProviderFromLiveLink(liveLink);
-
-    if (provider === "cint") {
-      return {
-        completePage: `${base}/cint-response?status=complete&pid=[%PID%]&mid=[%MID%]&revenue=[%REVENUE%]`,
-        terminatePage: `${base}/cint-response?status=terminate&pid=[%PID%]&mid=[%MID%]`,
-        quotaFullPage: `${base}/cint-response?status=quota_full&pid=[%PID%]&mid=[%MID%]`,
-      };
-    }
-
     return {
       completePage: `${base}/surveycomplete?rid={RID}`,
       terminatePage: `${base}/surveyterminate?rid={RID}`,

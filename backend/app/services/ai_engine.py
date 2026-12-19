@@ -76,11 +76,6 @@ DEFAULT_AGENTS: Dict[str, Dict[str, Any]] = {
         "default_mode": AutonomyMode.RECOMMEND.value,
         "low_risk_actions": ["create_lead", "create_account", "log_activity"],
     },
-    "survey_revenue_agent": {
-        "description": "Ranks surveys by expected revenue per entrant and recommends the best.",
-        "default_mode": AutonomyMode.RECOMMEND.value,
-        "low_risk_actions": ["create_task", "log_activity"],
-    },
     "opportunity_scoring_agent": {
         "description": "Scores open opportunities and recommends a next-best-action.",
         "default_mode": AutonomyMode.OBSERVE.value,
@@ -88,11 +83,6 @@ DEFAULT_AGENTS: Dict[str, Dict[str, Any]] = {
     },
     "panel_intelligence_agent": {
         "description": "Mirrors panel activity into the CRM spine and flags fraud/anomaly signals.",
-        "default_mode": AutonomyMode.RECOMMEND.value,
-        "low_risk_actions": ["create_task", "log_activity"],
-    },
-    "cint_intelligence_agent": {
-        "description": "Scores real Cint buyer (account_name) performance from conversion/deactivation history and flags underperformers for review.",
         "default_mode": AutonomyMode.RECOMMEND.value,
         "low_risk_actions": ["create_task", "log_activity"],
     },

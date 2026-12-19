@@ -35,19 +35,17 @@ DB_OUTREACH = "torpedo"                # outreach v2: outreach_leads_v2, outreac
 DB_PANEL = "campaign_platform"         # survey panel: panelists, invitations, rewards
 DB_SETTINGS = "torpedo_settings"       # app_settings, config, support tickets
 DB_LEGACY = "email_automation"         # legacy catch-all; being drained, see the restructure plan
-DB_CINT = "cint_research"
-DB_CPX = "cpx_research"
 DB_TRAFFIC = "traffic_flow_db"
 DB_AI_GOVERNANCE = "ai_governance"
 
 __all__ = [
     "get_client", "get_async_client",
     "crm", "finance", "mail", "outreach", "panel", "settings", "legacy",
-    "cint", "cpx", "traffic", "ai_governance", "by_name",
+    "traffic", "ai_governance", "by_name",
     "crm_async", "finance_async", "mail_async", "outreach_async", "panel_async",
-    "settings_async", "legacy_async", "cint_async", "cpx_async", "traffic_async", "by_name_async",
+    "settings_async", "legacy_async", "traffic_async", "by_name_async",
     "DB_CRM", "DB_FINANCE", "DB_MAIL", "DB_OUTREACH", "DB_PANEL", "DB_SETTINGS", "DB_LEGACY",
-    "DB_CINT", "DB_CPX", "DB_TRAFFIC", "DB_AI_GOVERNANCE",
+    "DB_TRAFFIC", "DB_AI_GOVERNANCE",
 ]
 
 
@@ -59,8 +57,6 @@ def outreach():       return _get_database(DB_OUTREACH)
 def panel():          return _get_database(DB_PANEL)
 def settings():       return _get_database(DB_SETTINGS)
 def legacy():         return _get_database(DB_LEGACY)
-def cint():           return _get_database(DB_CINT)
-def cpx():            return _get_database(DB_CPX)
 def traffic():        return _get_database(DB_TRAFFIC)
 def ai_governance():  return _get_database(DB_AI_GOVERNANCE)
 
@@ -78,8 +74,6 @@ def outreach_async():  return _get_async_database(DB_OUTREACH)
 def panel_async():     return _get_async_database(DB_PANEL)
 def settings_async():  return _get_async_database(DB_SETTINGS)
 def legacy_async():    return _get_async_database(DB_LEGACY)
-def cint_async():      return _get_async_database(DB_CINT)
-def cpx_async():       return _get_async_database(DB_CPX)
 def traffic_async():   return _get_async_database(DB_TRAFFIC)
 
 

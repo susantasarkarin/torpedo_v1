@@ -204,7 +204,6 @@ def get_async_collection(db_name: str, collection_name: str) -> AsyncIOMotorColl
 DB_EMAIL_AUTOMATION = "email_automation"
 DB_FINANCE = "finance_db"
 DB_TRAFFIC = "traffic_flow_db"
-DB_CPX = "cpx_research"
 DB_SETTINGS = "torpedo_settings"
 
 # Collection names - Email Automation
@@ -226,11 +225,6 @@ COL_BILLING_VENDORS = "billing_vendors"
 
 # Collection names - Traffic
 COL_URL_PARAMETERS = "url_parameters"
-COL_CPX_CALLBACK_LOGS = "cpx_callback_logs"
-
-# Collection names - CPX
-COL_CPX_SURVEYS = "cpx_surveys"
-COL_CPX_FILTERS = "cpx_filters"
 
 # Collection names - Settings
 COL_APP_SETTINGS = "app_settings"
@@ -256,11 +250,6 @@ def get_finance_db() -> Database:
 def get_traffic_db() -> Database:
     """Get the traffic flow database."""
     return get_database(DB_TRAFFIC)
-
-
-def get_cpx_db() -> Database:
-    """Get the CPX research database."""
-    return get_database(DB_CPX)
 
 
 def get_settings_db() -> Database:
@@ -315,11 +304,6 @@ def get_app_settings_collection() -> Collection:
     return get_collection(DB_SETTINGS, COL_APP_SETTINGS)
 
 
-def get_cpx_surveys_collection() -> Collection:
-    """Get the CPX surveys collection."""
-    return get_collection(DB_CPX, COL_CPX_SURVEYS)
-
-
 def get_url_parameters_collection() -> Collection:
     """Get the URL parameters collection (traffic flow db)."""
     return get_collection(DB_TRAFFIC, COL_URL_PARAMETERS)
@@ -328,11 +312,6 @@ def get_url_parameters_collection() -> Collection:
 def get_async_url_parameters_collection() -> AsyncIOMotorCollection:
     """Get the async URL parameters collection (traffic flow db)."""
     return get_async_collection(DB_TRAFFIC, COL_URL_PARAMETERS)
-
-
-def get_async_cpx_callback_logs_collection() -> AsyncIOMotorCollection:
-    """Get the async CPX callback logs collection (traffic flow db)."""
-    return get_async_collection(DB_TRAFFIC, COL_CPX_CALLBACK_LOGS)
 
 
 def get_async_vendors_collection() -> AsyncIOMotorCollection:

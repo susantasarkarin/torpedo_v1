@@ -84,7 +84,7 @@ def run_batch(now: Optional[datetime] = None, run=None, rows=None) -> Dict[str, 
     crm, md = gd("crm_db"), gd("torpedo_gmail")["email_metadata"]
     rules = list(crm["client_defaults"].find({})) + list(cfg.get("client_defaults_seed") or [])
     pricing_cfg = config_store.get("pricing")
-    rows = rows if rows is not None else rate_card.load_rows(gd("cint_research"))
+    rows = rows if rows is not None else rate_card.load_rows(gd("pricing"))
     q = {"status": "open", "metadata.rfq.source_email_id": {"$exists": True},
          "metadata.rfq.received_at": {"$gte": now - timedelta(days=int(cfg["lookback_days"]))}}
     for opp in crm["opportunities"].find(q).sort("metadata.rfq.received_at", -1).limit(int(cfg["batch"]) * 4):

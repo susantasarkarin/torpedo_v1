@@ -36,7 +36,7 @@ from session_state import verify_session
 router = APIRouter(prefix="/api/ops", tags=["Ops Dashboard"])
 
 IST = ZoneInfo("Asia/Kolkata")
-SOURCES = ("all", "project", "cpx", "cint")
+SOURCES = ("all", "project")  # CPX / Cint sources removed 2026-12-19
 MAX_MS = 30000
 
 # raw status (upper-cased) -> class
@@ -68,10 +68,6 @@ def _class_expr() -> Dict[str, Any]:
 def _source_match(source: str) -> Dict[str, Any]:
     if source == "project":
         return {"params.api": "false"}
-    if source == "cpx":
-        return {"surveySource": "CPX"}
-    if source == "cint":
-        return {"surveySource": {"$regex": "^CINT"}}
     return {}
 
 

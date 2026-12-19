@@ -5,11 +5,11 @@ Two problems this closes.
 
 ROUTE MANIFEST (TOR-05)
 -----------------------
-Router mounts now raise instead of printing a warning, but two mount sites
-legitimately stay tolerant because they also do database setup (the Cint and
-CPX blocks in main.py) — a Mongo hiccup there should not kill the process, yet
-its router going missing still must not pass unnoticed. And a router can mount
-"successfully" while registering nothing at all.
+Router mounts now raise instead of printing a warning, but some mount sites
+legitimately stay tolerant because they also do database setup — a Mongo hiccup
+there should not kill the process, yet its router going missing still must not
+pass unnoticed. And a router can mount "successfully" while registering nothing
+at all.
 
 So after every mount, assert the paths that must exist. A missing prefix is a
 hard failure: the deploy's health poll hits /docs, which returns 200 on a
@@ -53,8 +53,8 @@ REQUIRED_ROUTE_PREFIXES = (
     "/api/operations",
     "/api/projects",
     "/campaigns",
-    "/api/cint",
-    "/cpx",
+    "/api/pricing",
+    "/cpx/redirect",
     "/settings",
     "/users",
     "/roles",
