@@ -117,8 +117,8 @@ def test_setup_mistakes_are_shown_on_the_dashboard(world):
 
     def info():
         return world.get("/api/survey-dashboards").json()["dashboards"][0]
-    assert world.post(HOOK, json={"city": "Delhi"}, headers=key).status_code == 400
-    assert "responseId" in info()["lastLiveError"]
+    assert world.post(HOOK, json={"foo": "bar"}, headers=key).status_code == 400
+    assert "foo" in info()["lastLiveError"]
     assert world.post(HOOK, content="", headers=key).status_code == 400
     world.post(HOOK, json={"responseId": "1", "city": "Delhi", "age": ""}, headers=key)
     assert info()["lastLiveError"] is None and info()["liveMissing"] == ["gender", "status"]
@@ -309,3 +309,22 @@ def test_delete_removes_the_responses(world):
     upload(world, url)
     world.delete(url)
     assert S.rows().docs == [] and world.get(url + "/summary").status_code == 404
+
+
+def test_no_response_id_is_kept_once_and_replaced_by_the_file(world):
+    url = make(world)
+    no_id = {k: v for k, v in LIVE.items() if k != "responseId"}
+    # Zoho posts each response twice: counted once
+    assert world.post(HOOK, json=no_id).status_code == 200
+    assert world.post(HOOK, json=no_id).status_code == 200
+    s = world.get(url + "/summary").json()
+    assert s["responses"] == 1 and s["total"]["total"] == 1
+    info = world.get("/api/survey-dashboards").json()["dashboards"][0]
+    assert info["lastLiveError"] is None and "responseId" in info["liveMissing"]
+    # a different respondent is a second response
+    world.post(HOOK, json={**no_id, "gender": "Female"})
+    assert world.get(url + "/summary").json()["responses"] == 2
+    # the uploaded export has every response with its real ID: stand-ins are dropped
+    r = upload(world, url)
+    assert r.status_code == 200 and r.json()["liveNotInFile"] == 0
+    assert world.get(url + "/summary").json()["responses"] == len(DATA)

@@ -22,7 +22,7 @@ import json
 import logging
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import parse_qsl
 
@@ -159,7 +159,7 @@ def column_positions(header: List[str], columns: Dict[str, str]) -> Dict[str, in
 def load_file(dash: Dict[str, Any], source: Iterable[Tuple[int, List[str]]], gd=None) -> Dict[str, int]:
     """Replace the previous file's rows with this one. Live responses that are not in it are kept."""
     col, did = rows(gd), str(dash["_id"])
-    existing = {d["_id"]: d for d in col.find({"dashboard_id": did}, {"h": 1, "src": 1})}
+    existing = {d["_id"]: d for d in col.find({"dashboard_id": did}, {"h": 1, "src": 1, "noid": 1})}
     header: List[str] = []
     position: Dict[str, int] = {}
     seen, matched = set(), 0
@@ -198,7 +198,9 @@ def load_file(dash: Dict[str, Any], source: Iterable[Tuple[int, List[str]]], gd=
     gone = [i for i, d in existing.items() if d.get("src") == "file" and i not in seen]
     if gone:
         col.delete_many({"_id": {"$in": gone}})
-    live_only = sum(1 for i, d in existing.items() if d.get("src") == "live" and i not in seen)
+    # Stand-in rows (no Response ID from Zoho) are all in the file under their real IDs.
+    col.delete_many({"dashboard_id": did, "src": "live", "noid": True})
+    live_only = sum(1 for i, d in existing.items() if d.get("src") == "live" and not d.get("noid") and i not in seen)
     dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"last_file_at": datetime.utcnow()}})
     return {"responses": responses, "matchedLive": matched, "liveNotInFile": live_only}
 
@@ -273,22 +275,35 @@ def receive(key: str, raw: bytes, gd=None, dashboard_id: Optional[str] = None) -
         body = parse_payload(raw)
         sent = {re.sub(r"[^a-z]", "", str(k).lower()): v for k, v in body.items()}
         response_id = _text(sent.get("responseid"))
-        if not response_id:
+        answers = {k: _text(sent.get(k)) for k in fields(dash)}
+        if not response_id and not any(answers.values()):
             # name the fields that did come (names only, no answers) so the mapping can be fixed
             got = ", ".join(str(k)[:40] for k in list(body)[:20]) or "none"
-            raise DashboardError(f"The webhook did not send responseId (it sent: {got})")
+            raise DashboardError(f"The webhook sent no answers this dashboard uses (it sent: {got})")
     except DashboardError as e:
         dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"last_live_error": str(e), "last_live_error_at": now}})
         raise
     did = str(dash["_id"])
+    extra: Dict[str, Any] = {}
+    if not response_id:
+        # No Response ID mapped in Zoho (2026-12-19): keep the response anyway under a
+        # stand-in id. Zoho posts each response twice within a second or two, so the
+        # same answers within a minute are one response. An uploaded file replaces
+        # every stand-in row (load_file), since it has the real IDs.
+        ah = hashlib.sha1(json.dumps(answers, sort_keys=True).encode()).hexdigest()[:16]
+        twin = rows(gd).find_one({"dashboard_id": did, "noid": True, "ah": ah,
+                                  "received_at": {"$gte": now - timedelta(seconds=60)}}, {"rid": 1})
+        response_id = twin["rid"] if twin else f"noid-{ah[:8]}-{int(now.timestamp() * 1000)}"
+        extra = {"noid": True, "ah": ah}
     rows(gd).update_one(
         {"_id": f"{did}:{response_id}"},
-        {"$set": {"q": {k: _text(sent.get(k)) for k in fields(dash)}, "h": None, "received_at": now},
+        {"$set": {"q": answers, "h": None, "received_at": now, **extra},
          # a response already loaded from a file keeps its full data and its place
          "$setOnInsert": {"dashboard_id": did, "src": "live", "n": int(now.timestamp() * 1000), "v": [], "rid": response_id}},
         upsert=True)
     dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {
-        "last_live_at": now, "last_live_error": None, "live_missing": [k for k in fields(dash) if k not in sent]}})
+        "last_live_at": now, "last_live_error": None,
+        "live_missing": ([] if "responseid" in sent else ["responseId"]) + [k for k in fields(dash) if k not in sent]}})
     return {"received": True}
 
 
