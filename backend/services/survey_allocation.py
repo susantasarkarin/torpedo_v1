@@ -65,6 +65,17 @@ REACHED_CLIENT = ("COMPLETE", "TERMINATED", "OVERQUOTA", "SECURITY_TERM", "INCOM
 _CACHE: Dict[Tuple[str, ...], Tuple[float, Dict[str, Any]]] = {}
 
 
+async def _by_date(pipeline: List[Dict[str, Any]], url_col) -> List[Dict[str, Any]]:
+    """Run a url_parameters aggregate on the createdAt index. Left alone, Mongo picked
+    status_1__id_-1 and read ~720k records (4 s per query), so the 5 s routing lookup timed
+    out and diverted people were terminated (2026-12-19). If the hint is ever refused
+    (index dropped, or a second index on the same key), run unhinted: slow beats failing."""
+    try:
+        return [row async for row in url_col.aggregate(pipeline, hint={"createdAt": -1})]
+    except Exception:
+        return [row async for row in url_col.aggregate(pipeline)]
+
+
 def mode() -> str:
     return "priority" if os.getenv("SURVEY_ALLOCATION", "score").strip().lower() == "priority" else "score"
 
@@ -122,7 +133,7 @@ async def project_stats(url_col, survey_nos: List[str], now: Optional[datetime] 
     ]
     out = {no: _empty() for no in key}
     today = now.date()
-    async for row in url_col.aggregate(pipeline, hint={"createdAt": -1}):  # see recent_entrants
+    for row in await _by_date(pipeline, url_col):
         k, n = row["_id"], row["n"]
         s = out.get(str(k.get("pid")))
         if s is None:
@@ -199,14 +210,12 @@ async def recent_entrants(url_col, survey_nos: List[str], now: Optional[datetime
         return cached[1]
     now = now or datetime.utcnow()
     out = {no: 0 for no in survey_nos}
-    async for row in url_col.aggregate([
+    for row in await _by_date([
         {"$match": {"params.pid": {"$in": list(survey_nos)}, "params.api": "false",
                     "createdAt": {"$gte": now - timedelta(hours=LOAD_HOURS)},
                     "assignedSurveyId": {"$type": "string"}, "status": {"$in": list(REACHED_CLIENT)}}},
         {"$group": {"_id": "$params.pid", "n": {"$sum": 1}}},
-    ], hint={"createdAt": -1}):
-        # hint: left alone, Mongo picked status_1__id_-1 and read ~720k records (4 s), so the
-        # 5 s routing lookup timed out and diverted people were terminated (2026-12-19).
+    ], url_col):
         out[str(row["_id"])] = row["n"]
     _CACHE[key] = (time.time() + RECENT_CACHE_SECONDS, out)
     return out
