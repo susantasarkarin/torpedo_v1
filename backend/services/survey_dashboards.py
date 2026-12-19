@@ -270,10 +270,13 @@ def receive(key: str, raw: bytes, gd=None, dashboard_id: Optional[str] = None) -
         return None
     now = datetime.utcnow()
     try:
-        sent = {re.sub(r"[^a-z]", "", str(k).lower()): v for k, v in parse_payload(raw).items()}
+        body = parse_payload(raw)
+        sent = {re.sub(r"[^a-z]", "", str(k).lower()): v for k, v in body.items()}
         response_id = _text(sent.get("responseid"))
         if not response_id:
-            raise DashboardError("The webhook did not send responseId")
+            # name the fields that did come (names only, no answers) so the mapping can be fixed
+            got = ", ".join(str(k)[:40] for k in list(body)[:20]) or "none"
+            raise DashboardError(f"The webhook did not send responseId (it sent: {got})")
     except DashboardError as e:
         dashboards(gd).update_one({"_id": dash["_id"]}, {"$set": {"last_live_error": str(e), "last_live_error_at": now}})
         raise
