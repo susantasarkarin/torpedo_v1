@@ -34,6 +34,8 @@ export default function PanelOverview() {
   const active = activeMembers(everyone.data?.kpis, days)
   const ads = adTotals(adRows(journey.data))
   const done = starts.data?.completed
+  // The "please verify" reminder email (live 2026-12-10), for members who joined in the time frame.
+  const reminder = (days ? joined : everyone).data?.kpis?.verifyReminder
   const dim = (r) => ({ display: "grid", opacity: r.loading && r.data ? 0.5 : 1, transition: "opacity 0.15s" })
 
   return (
@@ -52,6 +54,7 @@ export default function PanelOverview() {
         <div style={dim(everyone)}><StatTile label="Active members" value={fmt(active.count)} sub={active.pct == null ? null : `${active.pct}% of all members`} /></div>
         <div style={dim(starts)}><StatTile label="Completed a survey" value={fmt(done?.members)} color={colors.good} sub={done ? `all members, ${fmt(done.surveys)} surveys` : null} /></div>
         <div style={dim(journey)}><StatTile label="Cost per sign-up" value={inr(ads.perSignup)} sub={ads.spendInr == null ? null : `${inr(ads.spendInr)} spent on ads`} /></div>
+        <div style={dim(joined)}><StatTile label="Verified after reminder" value={reminder ? `${reminder.pct ?? 0}%` : "—"} sub={reminder ? `${fmt(reminder.verifiedAfter)} of ${fmt(reminder.sent)} reminded` : null} /></div>
       </TileRow>
 
       <JourneyGraph journey={journey} starts={starts} days={days} />
