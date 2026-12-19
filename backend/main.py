@@ -1793,9 +1793,25 @@ async def startup_event():
                 except Exception as e:
                     print(f"[Growth] Error: {e}")
 
-            # Weekly growth proposals per site (Mondays 09:30 IST, after the Search Console import)
-            scheduler.add_job(_growth_job, CronTrigger(day_of_week="mon", hour=4, minute=0),
-                              id="marketing_growth_weekly", name="Marketing: weekly growth proposals (AI)",
+            # Daily traffic gaps + growth proposals per site (09:30 IST, after the 07:00 Search Console/GA4 import).
+            # Owner 2026-12-19: daily, not weekly. A gap already proposed and still open is not proposed again.
+            # Job id kept so a persisted job store replaces the old weekly entry instead of adding a second one.
+            scheduler.add_job(_growth_job, CronTrigger(hour=4, minute=0),
+                              id="marketing_growth_weekly", name="Marketing: daily growth proposals (AI)",
+                              max_instances=1, coalesce=True, replace_existing=True)
+
+            def _demand_job():
+                try:
+                    from database import get_database as _gdb
+                    from marketing import demand
+                    print(f"[Demand] {demand.run_all(_gdb)}")
+                except Exception as e:
+                    print(f"[Demand] Error: {e}")
+
+            # Daily demand finder (10:15 IST, after the growth run): high-demand topics we have not written about,
+            # inside the speciality, drafted from the knowledge base -> Marketing > Websites for approval
+            scheduler.add_job(_demand_job, CronTrigger(hour=4, minute=45),
+                              id="marketing_demand_daily", name="Marketing: daily demand topics + drafts (AI)",
                               max_instances=1, coalesce=True, replace_existing=True)
 
             def _growth_pickup_job():

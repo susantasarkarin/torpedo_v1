@@ -1048,3 +1048,27 @@ def test_brief_sent_to_claude_has_the_page_facts(gd, monkeypatch):
     growth.run_site(SITE, gd, NOW, robots_txt="", site_files={},
                     ladder_run=lambda **kw: (bodies.append(kw["body"]), dict(WAITING))[1])
     assert json.loads(bodies[0])["page_facts"][0]["links"] == ["/contact.html", "/services.html"]
+
+
+def test_contradicted_proposals_are_dropped():
+    from marketing import growth as G
+    ctx = {"has_audit": True, "files": {"robots.txt": True, "llms.txt": True}, "rejected": [],
+           "issues": {"meta_missing": {"x.com/blog"}},
+           "pages": {"x.com/about": {"title": "About Cogentix Research | Market research", "meta_description": "m" * 120,
+                                     "schema_types": ["Organization", "Service"]},
+                     "x.com/blog": {"title": "Blog", "meta_description": ""}}}
+    assert "sitemap" in G.contradicted({"type": "sitemap", "url": "https://x.com/sitemap.xml", "title": "Complete the sitemap"}, ctx)
+    assert "exists" in G.contradicted({"type": "robots_policy", "url": "https://x.com/robots.txt", "title": "Create robots.txt"}, ctx)
+    assert "meta description" in G.contradicted({"type": "meta_description", "url": "https://x.com/about", "title": "Add a meta"}, ctx)
+    assert "characters" in G.contradicted({"type": "title", "url": "https://www.x.com/about/", "title": "Shorten title"}, ctx)
+    assert "canonical" in G.contradicted({"type": "update_page", "url": "https://x.com/about", "title": "Add canonical tags"}, ctx)
+    assert "Service".lower() in G.contradicted({"type": "schema", "url": "https://x.com/about", "title": "Add Service schema"}, ctx).lower()
+    # real problems stay: the blog page has an open meta_missing issue
+    assert G.contradicted({"type": "meta_description", "url": "https://x.com/blog", "title": "Add a meta"}, ctx) is None
+    assert G.contradicted({"type": "new_article", "url": "https://x.com/blog/new.html", "title": "New guide"}, ctx) is None
+    # a page the owner rejected before is not proposed again
+    ctx["rejected"] = [("update_page", "x.com/contact", "the contact page already says what to include")]
+    assert "rejected before" in G.contradicted({"type": "update_page", "url": "https://x.com/contact/", "title": "Clearer lead-in"}, ctx)
+    # no crawl on file: nothing is dropped on crawl grounds
+    assert G.contradicted({"type": "sitemap", "url": "https://x.com/sitemap.xml", "title": "x"},
+                          {"has_audit": False, "files": {}, "rejected": [], "issues": {}, "pages": {}}) is None

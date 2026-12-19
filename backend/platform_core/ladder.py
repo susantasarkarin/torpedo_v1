@@ -44,6 +44,8 @@ DEFAULTS: Dict[str, Any] = {
     "task_cfg": {                         # per task: input cap, and whether a person reviews every answer
         # growth_edit sends a whole site file: quoting must survive byte for byte (raw_input skips mail cleaning)
         "growth_edit": {"max_input_chars": 64000, "raw_input": True},
+        # demand_article sends ~10 knowledge-base passages; numbers and [n] citations must survive unchanged
+        "demand_article": {"max_input_chars": 24000, "raw_input": True},
         "reply_classification": {"max_input_chars": 2500},
         "mail_summary": {"max_input_chars": 2500},
         "contact_classification": {"max_input_chars": 2000},
@@ -78,7 +80,7 @@ DEFAULTS: Dict[str, Any] = {
     },
     "cloud_max_tokens": {"default": 400, "rfq_extraction": 3000, "vendor_bid_parse": 800, "reply_draft": 600,
                          "mail_summary": 250, "company_review": 300, "mail_reanalysis": 900, "query_refinement": 600,
-                         "marketing_decision_p3": 900},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
+                         "marketing_decision_p3": 900, "demand_article": 3500},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
 }
 
 _UNAVAILABLE: Dict[str, float] = {}       # tier -> retry-after epoch (no credit / bad key / outage)

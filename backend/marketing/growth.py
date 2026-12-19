@@ -1,6 +1,6 @@
 """Growth engine for the company websites (2026-12-07): more search traffic and better rankings.
 
-Per site, every week:
+Per site, every day (weekly until 2026-12-19):
   collect()      Search Console (pages x queries), GA4 (landing pages), the first-party tracker
                  and open SEO audit issues -- each source is optional; a missing one is recorded.
   find_gaps()    deterministic rules: pages ranking 8-20, pages with many impressions and few
@@ -444,7 +444,96 @@ def _valid(p: Dict[str, Any], domain: str, brief_text: str) -> Tuple[bool, str]:
     return True, ""
 
 
-MAX_BRIEF_CHARS = 5500                # the ladder cuts input at ~6000 characters; never send a cut brief
+# ---------------------------------------------------------------------------
+# Facts check (owner, 2026-12-19): all 38 rejected proposals of 13-14 Dec asked for something the site
+# already had (sitemap complete, meta present, canonical set, robots.txt exists...). Every proposal is now
+# checked against the latest crawl and the open SEO issues, and against what the owner rejected before.
+# ---------------------------------------------------------------------------
+
+REJECT_MEMORY_DAYS = 90
+_ISSUE_FOR = {   # proposal wording -> the crawl issue that must be open for the proposal to make sense
+    "sitemap": ("sitemap_incomplete", "sitemap_missing", "robots_no_sitemap"),
+    "orphan": ("orphan_page",), "broken": ("broken_page",), "canonical": ("canonical_missing", "canonical_other",
+                                                                           "index_html_duplicate"),
+    "javascript": ("js_only_content",), "static html": ("js_only_content",), "alt text": ("img_alt_missing",),
+    "lazy": ("img_no_lazy",), "viewport": ("viewport_missing",), "noindex": ("noindex",), "redirect": ("internal_redirect",),
+}
+
+
+def _url_key(u: str) -> str:
+    p = urlparse(u or "")
+    path = re.sub(r"/index\.html?$", "/", p.path or "/")
+    return (p.hostname or "").removeprefix("www.") + (path.rstrip("/") or "/")
+
+
+def facts_context(gd: Callable, site: Dict[str, Any], site_files: Optional[Dict[str, bool]] = None,
+                  now=None) -> Dict[str, Any]:
+    now = now or utcnow()
+    ea = _db(gd)
+    audits = list(ea["seo_audits"].find({"site": site["domain"]}, {"page_rows": 1, "started_at": 1}))
+    audit = max(audits, key=lambda a: a.get("started_at") or 0, default={})   # a few rows per site
+    issues: Dict[str, set] = {}
+    for i in ea["seo_issues"].find({"site": site["domain"], "status": "open"}, {"code": 1, "url": 1}):
+        issues.setdefault(i["code"], set()).add(_url_key(i.get("url") or ""))
+    rejected = [(r.get("type"), _url_key(r.get("url") or ""), r.get("reject_reason") or r.get("reason") or "rejected")
+                for r in ea["growth_proposals"].find({"site": site["domain"], "status": "rejected",
+                                                      "updated_at": {"$gte": now - timedelta(days=REJECT_MEMORY_DAYS)}})]
+    return {"pages": {_url_key(p.get("url")): p for p in audit.get("page_rows") or []}, "has_audit": bool(audit),
+            "issues": issues, "files": site_files or {}, "rejected": rejected}
+
+
+def contradicted(p: Dict[str, Any], ctx: Dict[str, Any]) -> Optional[str]:
+    """Why the site already does what the proposal asks, or None. Only facts from the crawl are used:
+    with no crawl on file nothing is dropped."""
+    t, key = p.get("type"), _url_key(p.get("url") or "")
+    text = " ".join(str(p.get(k) or "") for k in ("title", "after", "rationale")).lower()
+    for rt, ru, why in ctx.get("rejected") or []:
+        if rt == t and ru == key and key:
+            return f"rejected before for this page: {why}"[:200]
+    if t in ("llms_txt", "robots_policy"):
+        name = "llms.txt" if t == "llms_txt" else "robots.txt"
+        ttl = str(p.get("title") or "").lower()
+        # "Create robots.txt" / "Add an llms.txt" when the file is there (an edit of an existing file is fine)
+        if ctx["files"].get(name) and re.search(r"\b(create|add|publish)\b[^.]*\b(an? )?" + re.escape(name.split(".")[0]), ttl):
+            return f"{name} already exists"
+    if not ctx.get("has_audit"):
+        return None
+    issues, page = ctx["issues"], ctx["pages"].get(key)
+    if t == "sitemap" and not any(issues.get(c) for c in _ISSUE_FOR["sitemap"]):
+        return "the latest crawl found every page in the sitemap"
+    for word, codes in _ISSUE_FOR.items():
+        if word != "sitemap" and word in text and t in ("update_page", "internal_link", "schema") \
+                and not any(issues.get(c) for c in codes):
+            return f"the latest crawl found no '{word}' problem on this site"
+    if page:
+        def open_on(*codes):
+            return any(key in issues.get(c, set()) for c in codes)
+        meta = str(page.get("meta_description") or "")
+        if t == "meta_description" and 70 <= len(meta) <= 160 and not open_on("meta_missing", "meta_length"):
+            return f"the page already has a {len(meta)}-character meta description"
+        title = str(page.get("title") or "")
+        if t == "title" and 30 <= len(title) <= 60 and not open_on("title_missing", "title_length"):
+            return f"the title is already {len(title)} characters"
+        if t == "schema":
+            have = {s.lower() for s in page.get("schema_types") or []}
+            named = {w.lower() for w in re.findall(r"\b([A-Z][A-Za-z]+)\b", str(p.get("title") or "") + " " + str(p.get("after") or ""))}
+            if have and named and named & have and not open_on("schema_org_missing", "schema_service_missing"):
+                return "the page already has that schema: " + ", ".join(sorted(named & have))
+    return None
+
+
+def drop_contradicted(proposals: List[Dict[str, Any]], ctx: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    kept, dropped = [], []
+    for p in proposals:
+        why = contradicted(p, ctx)
+        if why:
+            dropped.append({"title": p.get("title"), "reason": why})
+        else:
+            kept.append(p)
+    return kept, dropped
+
+
+MAX_BRIEF_CHARS = 5500               # the ladder cuts input at ~6000 characters; never send a cut brief
 
 
 def fit_brief(b: Dict[str, Any]) -> Dict[str, Any]:
@@ -534,6 +623,8 @@ def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_
     b = brief(site, data, gaps)
     rules = rule_proposals(site, gaps)
     ai = propose(site, b, ladder_run=ladder_run)
+    ai["proposals"], wrong = drop_contradicted(ai["proposals"], facts_context(gd, site, site_files, now))
+    ai["dropped"] = ai["dropped"] + wrong
     stored = store(gd, site, run_id, rules + ai["proposals"])
     # Claude has not answered yet (queue-only): keep the exact brief so pickup_queued can ask again later
     waiting = ai["status"] not in ("ok", "nothing_to_do")
@@ -564,6 +655,8 @@ def pickup_queued(gd: Callable, now=None, *, ladder_run=None, max_age_days: int 
         res = propose(site, None, brief_text=run["brief_json"], ladder_run=ladder_run)
         if res["status"] != "ok":
             continue
+        res["proposals"], wrong = drop_contradicted(res["proposals"], facts_context(gd, site, None, now))
+        res["dropped"] = res["dropped"] + wrong
         n = store(gd, site, run["run_id"], res["proposals"])
         col.update_one({"_id": run["_id"]}, {"$set": {"awaiting_claude": False, "claude": "ok",
                                                       "dropped": res["dropped"], "picked_up_at": now},
