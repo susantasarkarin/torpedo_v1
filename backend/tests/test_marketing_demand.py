@@ -19,7 +19,7 @@ def gsc(ea, q, impr, bu="COGENTIX", days=4):
                                             "date": (NOW - timedelta(days=i)).strftime("%Y-%m-%d"), "impressions": impr})
 
 
-def passages(n, sim=0.7, text="Mystery shopping in Pune used 40 visits across 8 stores over 10 days."):
+def passages(n, sim=0.75, text="Mystery shopping in Pune used 40 visits across 8 stores over 10 days."):
     return [{"id": f"c{i}", "doc_id": f"d{i}", "source": "document", "doc_type": "report", "text": text, "sim": sim}
             for i in range(n)]
 
@@ -34,8 +34,13 @@ def test_speciality_guard():
 
 
 def test_strong_passages_cosine_and_lexical_fallback():
-    assert len(D.strong_passages("mystery shopping", passages(5, sim=0.6))) == 5
-    assert D.strong_passages("mystery shopping", passages(5, sim=0.3)) == []
+    assert len(D.strong_passages("mystery shopping", passages(5, sim=0.75))) == 5
+    assert D.strong_passages("mystery shopping", passages(5, sim=0.6)) == []
+    # high cosine but none of the topic's words (bge-small rates unrelated text ~0.74): not strong
+    assert D.strong_passages("football world cup", passages(5, sim=0.74)) == []
+    hosp = [{"text": "Patient journeys in hospitals across Delhi", "sim": 0.8}]
+    assert D.strong_passages("bim for hospitals", hosp) == []
+    assert len(D.strong_passages("bim for hospitals", [{"text": "BIM model for two hospitals", "sim": 0.8}])) == 1
     no_sim = [{"text": "Mystery shopping programme for a retailer"}, {"text": "Brand tracking waves"}]
     assert len(D.strong_passages("mystery shopping", no_sim)) == 1
 

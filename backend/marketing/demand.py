@@ -38,7 +38,10 @@ logger = logging.getLogger(__name__)
 WINDOW_DAYS = 28
 MIN_IMPRESSIONS = 30            # a query below this over 28 days is noise
 MIN_PASSAGES = 3                # strong knowledge-base passages needed before we write about a topic
-SIM_FLOOR = 0.55                # cosine floor for a "strong" passage (kb-search returns `sim` for vector hits)
+SIM_FLOOR = 0.70                # cosine floor for a "strong" passage (kb-search returns `sim` for vector hits).
+                                # bge-small scores unrelated text high (0.74 for "football world cup", 2026-12-19),
+                                # so cosine alone is not enough: the passage must also use the topic's words
+SIM_LEXICAL_FLOOR = 0.4         # with `sim`: share of the topic's content words the passage must also contain
 LEXICAL_FLOOR = 0.6             # without `sim`: share of the topic's content words a passage must contain
 KB_K = 12
 DRAFTS_PER_SITE = 2
@@ -120,11 +123,12 @@ def strong_passages(topic: str, passages: List[Dict[str, Any]]) -> List[Dict[str
     out = []
     for p in passages:
         sim = p.get("sim")
-        if sim is not None:
-            ok = float(sim) >= SIM_FLOOR
+        have = set(_words(p.get("text") or ""))
+        share = len(words & have) / len(words) if words else 0.0
+        if sim is not None:   # and at least 2 of its words ("bim for hospitals" needs both, not just "hospitals")
+            ok = float(sim) >= SIM_FLOOR and share >= SIM_LEXICAL_FLOOR and len(words & have) >= min(2, len(words))
         else:
-            have = set(_words(p.get("text") or ""))
-            ok = bool(words) and len(words & have) / len(words) >= LEXICAL_FLOOR
+            ok = share >= LEXICAL_FLOOR
         if ok:
             out.append(p)
     return out
