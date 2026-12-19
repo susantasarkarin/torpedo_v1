@@ -55,8 +55,9 @@ def test_dry_run_reads_gsc_and_both_ga4_properties():
     http = Http()
     rep = G.run(lambda n: d[n], apply=False, now=NOW, http=http, settings=SETTINGS)
     assert rep["window"] == ["2026-10-20", "2026-10-24"]
-    assert rep["gsc"]["sc-domain:cogentixresearch.com"] == {"query_rows": 1, "page_rows": 1, "sitemaps": 1, "sitemap_errors": 2}
-    assert set(rep["ga4"]) == {"111", "222"} and rep["ga4"]["111"] == {"rows": 1, "sessions": 10}
+    assert rep["gsc"]["sc-domain:cogentixresearch.com"] == {"query_rows": 1, "page_rows": 1, "sitemaps": 1, "sitemap_errors": 2,
+                                                                  "inspected_watch": 0}
+    assert set(rep["ga4"]) == {"111", "222"} and rep["ga4"]["111"] == {"rows": 1, "page_rows": 1, "sessions": 10}
     assert not rep["errors"]
     q = next(b for u, b in http.calls if b and "searchAnalytics" in u)
     assert q["dataState"] == "all" and "sc-domain%3Acogentixresearch.com" in next(u for u, b in http.calls if "searchAnalytics" in u)

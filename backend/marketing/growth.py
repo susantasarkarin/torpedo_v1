@@ -57,6 +57,11 @@ SYSTEM = (
     "links_not_shown means the page has that many more links than listed. "
     "Never propose adding a link, section, title or description that page_facts shows is already there; "
     "fewer proposals, or none, is the right answer when a page already does its job. "
+    "weak_pages are pages Google already shows (impressions) whose content score is low; 'weakest' names the "
+    "weakest part (ctr = rewrite title and meta; ranking = rewrite or rearrange the page so it answers the query "
+    "better; engagement / conversion = clearer structure and next step). Prefer update_page proposals that rewrite "
+    "or rearrange those pages over new pages. markets_28d splits Google impressions by market (india, us, uk, "
+    "middle_east, europe); the sites serve all five, so note when a page could serve a weak market better. "
     "Return JSON only, matching the schema."
 )
 
@@ -399,6 +404,8 @@ def brief(site: Dict[str, Any], data: Dict[str, Any], gaps: Dict[str, Any]) -> D
         "ai_crawler_access": gaps["ai_access"],
         "site_files": data.get("site_files") or {},
         "page_facts": data.get("page_facts") or [],
+        "weak_pages": data.get("weak_pages") or [],
+        "markets_28d": data.get("markets") or {},
         "sources_status": data.get("sources") or {},
     }
 
@@ -555,7 +562,7 @@ def brief_json(b: Dict[str, Any]) -> str:
 
 def _has_work(b: Dict[str, Any]) -> bool:
     tracker_views = sum(p.get("views", 0) for p in b.get("tracker_top_pages") or [])
-    return bool(b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues")
+    return bool(b.get("page2") or b.get("low_ctr") or b.get("query_gaps") or b.get("seo_issues") or b.get("weak_pages")
                 or tracker_views >= 50 or b.get("core_web_vitals"))
 
 
@@ -619,6 +626,13 @@ def run_site(site: Dict[str, Any], gd: Callable, now=None, *, http=None, ladder_
         site_files = {name: ok for name, ok in found.items() if ok is not None}
     data["site_files"] = site_files
     data["page_facts"] = collect_page_facts(site["domain"], data)
+    try:   # content scores (content_score.run, 08:30 IST): weak pages people already see in Google, and the market split
+        from marketing import content_score
+        dom = site["domain"].removeprefix("www.")
+        data["weak_pages"] = content_score.rewrite_candidates(gd, dom)
+        data["markets"] = (content_score.latest(gd, dom).get("run") or {}).get("markets") or {}
+    except Exception:
+        data["weak_pages"], data["markets"] = [], {}
     gaps = find_gaps(data)
     b = brief(site, data, gaps)
     rules = rule_proposals(site, gaps)
@@ -1058,6 +1072,17 @@ def deploy(gd: Callable, proposal_id: str, user: str, *, runner=subprocess.run) 
         _run(runner, ["bash", "-lc", cmd], log, cwd=root, timeout=DEPLOY_TIMEOUT)
         result: Dict[str, Any] = {"status": "live"}
         update = {"status": "live", "deployed_at": utcnow()}
+        url = doc.get("url") or ""
+        if url.startswith("http") and not url.endswith((".txt", ".xml")):
+            try:   # step 3 of the content loop: tell Google (sitemap resubmit) and Bing/ChatGPT (IndexNow) now
+                from marketing import site_posts
+                host = (urlparse(url).hostname or "").removeprefix("www.")
+                site = next((x for x in site_posts.SITES if (urlparse(x["url"]).hostname or "").removeprefix("www.") == host),
+                            {"url": f"https://{host}"})
+                update["notified"] = site_posts.notify_search_engines(site, [url])
+                log.append(f"search engines told: {update['notified']}")
+            except Exception as e:
+                log.append(f"search engine notify failed: {e}")
     except Exception as e:                     # CalledProcessError, TimeoutExpired, OSError and anything else
         log.append(f"ERROR: {e}\n{_output(e)}".rstrip())
         if git and merged and not pushed:

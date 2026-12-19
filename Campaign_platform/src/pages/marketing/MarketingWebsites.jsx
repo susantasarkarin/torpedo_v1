@@ -4,6 +4,7 @@ import { confirmAction, notify } from "../../utils/notify"
 import { formatDateTime } from "../../utils/format"
 import { marketingApi } from "./api"
 import MarketingGrowth from "./MarketingGrowth"
+import ContentScores from "./ContentScores"
 
 // Marketing > Websites: the company sites' health, and blog posts.
 const api = marketingApi("/api/marketing")
@@ -140,6 +141,8 @@ export default function MarketingWebsites() {
           </button>
         </div>
       </div>
+
+      <ContentScores />
 
       <MarketingGrowth />
 

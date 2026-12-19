@@ -4,7 +4,7 @@ import { notify } from "../../utils/notify"
 import { formatDateTime } from "../../utils/format"
 import { marketingApi } from "./api"
 
-// Marketing > Websites: growth proposals from the weekly analysis (traffic + rankings).
+// Marketing > Websites: growth proposals from the daily analysis (traffic + rankings).
 // Approve or reject each change. "Commit" applies an approved file change to the local
 // site clone on a branch; nothing is pushed or deployed from here.
 const api = marketingApi("/api/marketing")
@@ -176,7 +176,7 @@ export default function MarketingGrowth() {
         <div>
           <h2 style={{ margin: 0, fontSize: 18 }}>Growth proposals</h2>
           <p className="mk-muted" style={{ margin: "4px 0 0" }}>
-            Changes that would bring more visitors and better rankings, from the weekly analysis of Search Console, GA4, the tracker and the SEO audit. Each needs your approval.
+            Changes that would bring more visitors and better rankings, from the daily analysis of Search Console, GA4, the tracker, the SEO audit and the content scores, plus new articles drafted from our own documents. Each needs your approval.
           </p>
         </div>
         <div className="mk-actions">
@@ -207,7 +207,7 @@ export default function MarketingGrowth() {
       )}
 
       {loading ? <div className="loading-spinner" /> : data.proposals.length === 0 ? (
-        <div className="empty-state py-6"><h3>Nothing here</h3><p>Proposals appear after the weekly analysis, or run it now.</p></div>
+        <div className="empty-state py-6"><h3>Nothing here</h3><p>Proposals appear after the daily analysis, or run it now.</p></div>
       ) : (
         data.proposals.map((p) => <Proposal key={p.id} p={p} onChange={onChange} />)
       )}

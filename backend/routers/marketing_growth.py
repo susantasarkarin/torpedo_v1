@@ -45,6 +45,28 @@ async def proposals(site: str = "", status: str = "proposed", user: str = Depend
     return {"proposals": [_out(r) for r in rows], "runs": runs}
 
 
+@router.get("/scores")
+async def scores(site: str = "", user: str = Depends(verify_session)):
+    """Content scores: today's score per page (weakest first), change vs 7 / 28 days, index watch, site trend."""
+    from marketing import content_score
+    domains = [s["domain"].removeprefix("www.") for s in growth.sites(None)]
+    if site and site.removeprefix("www.") not in domains:
+        raise HTTPException(404, "unknown site")
+    out = [content_score.latest(_gd, d) for d in ([site.removeprefix("www.")] if site else domains)]
+    watch = list(_gd(schema.DB)["index_watch"].find({}, {"_id": 0}).sort("changed_at", -1).limit(100))
+    for w in watch:
+        for k in ("changed_at", "notified_at", "renotified_at", "indexed_seen_at", "flagged_at"):
+            if w.get(k) is not None:
+                w[k] = w[k].isoformat()
+    return {"sites": out, "index_watch": watch}
+
+
+@router.get("/scores/history")
+async def score_history(site: str, key: str, days: int = 90, user: str = Depends(verify_session)):
+    from marketing import content_score
+    return {"site": site, "key": key, "history": content_score.history(_gd, site.removeprefix("www."), key, min(days, 365))}
+
+
 @router.post("/run")
 async def run_now(body: Dict[str, Any] = Body(default={}), user: str = Depends(require_approve)):
     """Run the analysis now for one site (domain) or all of them."""

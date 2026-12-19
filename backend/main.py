@@ -1800,6 +1800,20 @@ async def startup_event():
                               id="marketing_growth_weekly", name="Marketing: daily growth proposals (AI)",
                               max_instances=1, coalesce=True, replace_existing=True)
 
+            def _content_score_job():
+                try:
+                    from database import get_database as _gdb
+                    from marketing import content_score
+                    print(f"[ContentScore] {content_score.run_all(_gdb)}")
+                except Exception as e:
+                    print(f"[ContentScore] Error: {e}")
+
+            # Daily content scores (08:30 IST, after the 07:00 Search Console/GA4 import, before the 09:30 growth run):
+            # score per page + history, index watch (re-notify after 3 days, flag after 14)
+            scheduler.add_job(_content_score_job, CronTrigger(hour=3, minute=0),
+                              id="marketing_content_score_daily", name="Marketing: daily content scores + index check",
+                              max_instances=1, coalesce=True, replace_existing=True)
+
             def _demand_job():
                 try:
                     from database import get_database as _gdb

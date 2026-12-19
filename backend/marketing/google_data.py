@@ -20,7 +20,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from marketing.schema import utcnow
 from marketing import credentials, schema
@@ -31,6 +31,9 @@ INSPECT = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect"
 GA4 = "https://analyticsdata.googleapis.com/v1beta"
 ROW_LIMIT = 25000
 GA4_DIMS = ["date", "sessionDefaultChannelGroup", "sessionSource", "sessionMedium", "deviceCategory", "country"]
+# Landing pages (content scores, 2026-12-19): one row per date x host x landing page
+GA4_PAGE_DIMS = ["date", "hostName", "landingPage"]
+GA4_PAGE_METRICS = ["sessions", "engagedSessions", "keyEvents", "averageSessionDuration"]
 GA4_METRICS = ["sessions", "totalUsers", "newUsers", "engagedSessions", "averageSessionDuration", "screenPageViews", "keyEvents"]
 
 
@@ -86,15 +89,17 @@ def gsc_rows(http, site: str, start: str, end: str, dims: List[str]) -> List[Dic
         start_row += ROW_LIMIT
 
 
-def ga4_rows(http, prop: str, start: str, end: str) -> List[Dict[str, Any]]:
+def ga4_rows(http, prop: str, start: str, end: str, dims: Optional[List[str]] = None,
+             metrics: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    dims, metrics = dims or GA4_DIMS, metrics or GA4_METRICS
     out, offset = [], 0
     while True:
-        body = {"dateRanges": [{"startDate": start, "endDate": end}], "dimensions": [{"name": d} for d in GA4_DIMS],
-                "metrics": [{"name": m} for m in GA4_METRICS], "limit": 100000, "offset": offset}
+        body = {"dateRanges": [{"startDate": start, "endDate": end}], "dimensions": [{"name": d} for d in dims],
+                "metrics": [{"name": m} for m in metrics], "limit": 100000, "offset": offset}
         data = _check(http.post(f"{GA4}/properties/{prop}:runReport", json=body, timeout=120))
         for r in data.get("rows") or []:
-            d = {k: v["value"] for k, v in zip(GA4_DIMS, r["dimensionValues"])}
-            d.update({k: float(v["value"]) for k, v in zip(GA4_METRICS, r["metricValues"])})
+            d = {k: v["value"] for k, v in zip(dims, r["dimensionValues"])}
+            d.update({k: float(v["value"]) for k, v in zip(metrics, r["metricValues"])})
             d["date"] = f"{d['date'][:4]}-{d['date'][4:6]}-{d['date'][6:]}"
             out.append(d)
         offset += 100000
@@ -147,6 +152,8 @@ def run(gd: Optional[Callable] = None, *, days: int = 5, apply: bool = True, ins
                                 "sitemap_errors": sum(int(s.get("errors") or 0) for s in sm)}
             if inspect:
                 rep["gsc"][site]["inspected"] = _inspect(http, ea, site, bu, now, apply)
+            else:   # every day: pages changed or published recently (content_score's index watch list)
+                rep["gsc"][site]["inspected_watch"] = _inspect(http, ea, site, bu, now, apply, watch_only=True)
         except Exception as e:
             rep["errors"].append(f"gsc {site}: {str(e)[:200]}")
 
@@ -158,7 +165,15 @@ def run(gd: Optional[Callable] = None, *, days: int = 5, apply: bool = True, ins
                    for r in rows]
             if apply and ops:
                 ea["ga4_daily"].bulk_write(ops, ordered=False)
-            rep["ga4"][str(prop)] = {"rows": len(rows), "sessions": int(sum(r["sessions"] for r in rows))}
+            prow = ga4_rows(http, str(prop), start, end, GA4_PAGE_DIMS, GA4_PAGE_METRICS)
+            pops = [UpdateOne(*schema.upsert_ops({"date": r["date"], "host": (r.get("hostName") or "").removeprefix("www."),
+                                                  "page": (r.get("landingPage") or "/").split("?")[0][:300],
+                                                  **{m: r[m] for m in GA4_PAGE_METRICS}, "property_id": str(prop)},
+                                                 ["property_id", "date", "host", "page"], bu=bu, source="ga4", now=now), upsert=True)
+                    for r in prow if r.get("landingPage") not in (None, "", "(not set)")]
+            if apply and pops:
+                ea["ga4_pages_daily"].bulk_write(pops, ordered=False)
+            rep["ga4"][str(prop)] = {"rows": len(rows), "page_rows": len(pops), "sessions": int(sum(r["sessions"] for r in rows))}
         except Exception as e:
             rep["errors"].append(f"ga4 {prop}: {str(e)[:200]}")
 
@@ -169,11 +184,18 @@ def run(gd: Optional[Callable] = None, *, days: int = 5, apply: bool = True, ins
     return rep
 
 
-def _inspect(http, ea, site: str, bu, now, apply: bool, cap: int = 200) -> int:
-    """URL Inspection for each page the latest crawl found (2,000/day/property quota; we use <= cap)."""
+def _inspect(http, ea, site: str, bu, now, apply: bool, cap: int = 200, watch_only: bool = False) -> int:
+    """URL Inspection for each page the latest crawl found (2,000/day/property quota; we use <= cap).
+    watch_only: just the index watch list pages of this property (daily)."""
     domain = site.replace("sc-domain:", "").replace("https://", "").replace("http://", "").strip("/").removeprefix("www.")
-    page_rows = ea["seo_audits"].find_one({"site": domain}, sort=[("started_at", -1)]) or {}
-    urls = [p["url"] for p in page_rows.get("page_rows") or [] if p.get("status") == 200][:cap]
+    watched = [w["url"] for w in ea["index_watch"].find({"status": "watching"}, {"url": 1})
+               if (urlparse(w["url"]).hostname or "").removeprefix("www.").endswith(domain)]
+    if watch_only:
+        urls = watched[:60]
+    else:
+        page_rows = ea["seo_audits"].find_one({"site": domain}, sort=[("started_at", -1)]) or {}
+        crawl = [p["url"] for p in page_rows.get("page_rows") or [] if p.get("status") == 200]
+        urls = list(dict.fromkeys(watched + crawl))[:cap]
     n = 0
     for u in urls:
         data = _check(http.post(INSPECT, json={"inspectionUrl": u, "siteUrl": site}, timeout=60))
