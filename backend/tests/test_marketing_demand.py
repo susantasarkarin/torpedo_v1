@@ -69,7 +69,7 @@ def test_humanness_penalises_ai_habits():
 def test_check_draft():
     src = passages(3)
     src[0]["counterparty"] = "Acme Foods"
-    good = {"title": "What 40 mystery shops in Pune taught us", "body_markdown": "We ran 40 visits over 10 days [1]."}
+    good = {"title": "What 40 mystery shops in Pune taught us", "body_markdown": GOOD_BODY}
     assert D.check_draft(good, src, "COGENTIX") == []
     bad = {"title": "x", "body_markdown": "Acme Foods saw 73 visits [9]."}
     probs = " | ".join(D.check_draft(bad, src, "COGENTIX"))
@@ -86,9 +86,11 @@ def fake_ladder(answers):
     return run
 
 
-GOOD_BODY = ("## How the visits ran\n\nWe ran 40 visits across 8 stores in Pune [1]. Fieldwork took 10 days [2]. "
-             "Shoppers went on weekends, when staffing in Pune was thinnest, and timed every wait [1]. "
-             "Two stores failed the greeting check on each visit [3]. The fix was a rota change [2].")
+GOOD_BODY = ("We ran 40 visits across 8 stores in Pune and finished in 10 days [1].\n\n"
+             "## How were the visits run?\n\nShoppers went on weekends, when staffing in Pune was thinnest, and timed every wait [1].\n\n"
+             "## What did the visits find?\n\nTwo stores failed the greeting check on each visit [3]. The fix was a rota change [2].\n\n"
+             "## Frequently asked questions\n\n### How many visits?\n\n40 visits [1].\n\n"
+             "### How long did fieldwork take?\n\n10 days [2].\n\n### How many stores?\n\n8 stores [1].")
 
 
 def test_run_site_ranks_filters_drafts_and_stores():
@@ -200,4 +202,11 @@ def test_gfk_material_is_method_only_and_commercial_docs_unused():
     assert "1200" in probs and "300" not in probs                                # GfK numbers may not be used
     assert "GODREJ" in " | ".join(D.check_draft({"title": "t", "body_markdown": "Godrej tracked its brand [1]."}, [gfk, own], "COGENTIX"))
     generic = dict(own, project="Training")
-    assert D.check_draft({"title": "t", "body_markdown": "Training matters for 300 interviews [1]."}, [generic], "COGENTIX") == []
+    assert not [p for p in D.check_draft({"title": "t", "body_markdown": "Training matters for 300 interviews [1]."},
+                                         [generic], "COGENTIX") if "names a client" in p]
+
+
+def test_answer_first_structure_is_required():
+    assert D.structure_problems(GOOD_BODY) == []
+    probs = " | ".join(D.structure_problems("## Introduction\n\n" + "word " * 90 + "[1]"))
+    assert "opening paragraph" in probs and "buyer questions" in probs and "Frequently asked" in probs

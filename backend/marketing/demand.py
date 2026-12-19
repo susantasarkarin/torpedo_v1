@@ -345,8 +345,13 @@ SYSTEM = (
     "except where a real sequence of steps needs one. No headings that only say 'Introduction' or 'Conclusion', "
     "no summary paragraph at the end. "
     "Never use: {banned}. No em dashes. Avoid 'x, y and z' lists of three. "
-    "Title under 60 characters, meta description 120-155 characters, body 700-1,200 words in Markdown with "
-    "2-4 H2 headings. Return JSON only, matching the schema."
+    "Structure (AI search engines and Google quote the passage that answers a question directly): open with a "
+    "2-3 sentence paragraph (under 60 words) that answers the topic outright. Then 2-4 H2 headings, each phrased "
+    "as a question a buyer would ask (ending in '?'), with the answer in the first sentence under it and the detail "
+    "after. Finish with '## Frequently asked questions' and three short questions as H3, each answered in one or "
+    "two cited sentences. "
+    "Title under 60 characters, meta description 120-155 characters, body 700-1,200 words in Markdown. "
+    "Return JSON only, matching the schema."
 )
 READER = {"COGENTIX": "research buyers at brands and agencies", "SFW": "research agencies buying sample and fieldwork, "
           "or survey panel members, whichever the topic is about", "BIM": "architects, contractors and MEP engineers"}
@@ -405,7 +410,25 @@ def check_draft(d: Dict[str, Any], passages: List[Dict[str, Any]], bu: str) -> L
         logger.debug("check_claims unavailable", exc_info=True)
     if len(str(d.get("title") or "")) > 60:
         probs.append("title longer than 60 characters")
+    probs += structure_problems(body)
     return probs
+
+
+def structure_problems(body: str) -> List[str]:
+    """Answer-first structure: a short opening answer, question headings, an FAQ."""
+    out: List[str] = []
+    paras = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
+    first = next((p for p in paras if not p.startswith("#")), "")
+    if len(first.split()) > 70:
+        out.append(f"opening paragraph has {len(first.split())} words: answer the topic in under 60")
+    h2 = re.findall(r"^##\s+(.+)$", body or "", flags=re.M)
+    questions = [h for h in h2 if h.strip().endswith("?")]
+    if len(questions) < 2:
+        out.append("use at least 2 H2 headings phrased as buyer questions (ending in '?')")
+    if not re.search(r"^##\s+Frequently asked questions", body or "", flags=re.M | re.I) or \
+            len(re.findall(r"^###\s+.+\?\s*$", body or "", flags=re.M)) < 3:
+        out.append("end with '## Frequently asked questions' and three H3 questions")
+    return out
 
 
 def draft(topic: Dict[str, Any], passages: List[Dict[str, Any]], bu: str, *, ladder_run=None) -> Dict[str, Any]:
