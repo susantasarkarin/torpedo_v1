@@ -9,7 +9,7 @@ filled. if not present then we should be able to fill in manually."
             whose email has no target group is looked at again after 6 h -- each
             look scans the mail store (~4 s), too heavy to repeat every 30 min
   what      services/rfq_targeting.extract on the project's RFQ email: age range,
-            women / men only, NCCS (India), cities, children; LOI and IR when
+            women / men only, cities, children; LOI and IR when
             the project has none
   never     overwrites a value that is already set, and stops for good once
             someone saves the project's Qualifications page
@@ -26,7 +26,7 @@ from db import legacy_async, mail_async
 from services import rfq_targeting
 
 RECHECK_HOURS = 6
-AUTO_KEYS = ("genders", "nccs", "cities", "states", "childrenMin", "childAgeMin", "childAgeMax")
+AUTO_KEYS = ("genders", "cities", "states", "childrenMin", "childAgeMin", "childAgeMax")
 
 
 def _empty(v: Any) -> bool:
@@ -41,8 +41,6 @@ def _dbs() -> Dict[str, Any]:
 def merge(project: Dict[str, Any], found: Dict[str, Any]) -> Dict[str, Any]:
     """The $set for this project: only fields that are empty now. {} when nothing to fill."""
     fq = dict(found.get("qualification") or {})
-    if str(project.get("countryCode") or "IN").strip().upper() not in ("IN", ""):
-        fq.pop("nccs", None)  # NCCS is India only
     old = dict(project.get("qualification") or {})
     new = dict(old)
     if ("ageMin" in fq or "ageMax" in fq) and not new.get("ageRanges") \

@@ -1,5 +1,4 @@
-"""RFQ email -> screening criteria (layouts as in the client's real RFQs), and NCCS being India-only."""
-from services import respondent_profile as rp
+"""RFQ email -> screening criteria (layouts as in the client's real RFQs)."""
 from services import rfq_targeting as rt
 from services import survey_routing as sr
 
@@ -60,7 +59,7 @@ def test_circuit_layout():
     q = r["qualification"]
     assert (q["ageMin"], q["ageMax"]) == (18, 60)
     assert "genders" not in q                       # 80:20 is a quota split, not a screen
-    assert q["nccs"] == ["A1", "A2", "A3"]
+    assert "nccs" not in q and "NCCS A" in r["notes"]   # told to the team, not screened
     assert q["cities"] == "Mumbai, Delhi, Gurugram, Noida, Ghaziabad, Faridabad, Bengaluru"   # NCR expanded; signature ignored
     assert r["loi"] == 10
     assert any("Electronics Intenders" in n for n in r["notes"])
@@ -70,10 +69,10 @@ def test_abha_layout():
     r = rt.extract(ABHA)
     q = r["qualification"]
     assert q["genders"] == ["f"] and (q["ageMin"], q["ageMax"]) == (15, 40)
-    assert q["nccs"] == ["A1", "A2", "A3", "B1", "B2"]
+    assert "nccs" not in q
     assert q["cities"] == "Delhi, Gurugram, Bengaluru"
     assert r["ir"] == 40 and r["loi"] == 15
-    assert r["notes"] == ["Who watch YouTube at least once a week."]
+    assert r["notes"] == ["NCCS A/B", "Who watch YouTube at least once a week."]
 
 
 def test_and_above_children_and_city_spellings():
@@ -92,12 +91,7 @@ def test_rfq_subject():
     assert rt.rfq_subject("RE: RFQ_Abha_Brand Uplift Study_HRG_SFW - Dubur amala") == "RFQ_Abha_Brand Uplift Study_HRG_SFW"
 
 
-def test_nccs_is_india_only():
-    raw = {"enabled": True, "nccs": ["A1"]}
-    assert rp.criteria(raw, "IN")["nccs"] == ["A1"]
-    assert rp.criteria(raw, "UK")["nccs"] == []
-    uk = {"surveyNo": "9", "countryCode": "UK", "qualification": raw}
-    assert sr.evaluate(uk, {}, {}) == (True, [])                      # not screened, not asked
-    assert sr.questions_for([uk], {}, country="UK") == []
-    india = {"surveyNo": "8", "countryCode": "IN", "qualification": raw}
-    assert sr.evaluate(india, {}, {}) == (False, ["nccs_missing"])
+def test_nccs_is_never_screened_or_asked():
+    old = {"surveyNo": "8", "countryCode": "IN", "qualification": {"enabled": True, "nccs": ["A1"]}}
+    assert sr.evaluate(old, {}, {}) == (True, [])
+    assert sr.questions_for([old], {}, country="IN") == []

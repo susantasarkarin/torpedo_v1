@@ -937,7 +937,7 @@ function ProjectsPage() {
                   <button type="button" className="pp-act-btn" onClick={() => navigate(`/admin/operations/projects/${editingId}/qualifications`)}>
                     Open the qualifications page
                   </button>
-                  <small className="pp-hint"> Country, age ranges, gender, NCCS and panel questions are set there.</small>
+                  <small className="pp-hint"> Country, age ranges, gender, places and panel questions are set there.</small>
                 </fieldset>
               ) : (
                 <QualificationEditor formData={formData} setFormData={setFormData} />

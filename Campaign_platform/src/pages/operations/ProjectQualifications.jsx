@@ -4,6 +4,7 @@ import { ArrowLeft, CheckCircle2, XCircle } from "lucide-react";
 import { buildApiUrl } from "../../config";
 import { authFetch } from "../../utils/api";
 import { notify } from "../../utils/notify";
+import { cleanQualification } from "../../utils/entryQuestions";
 import QualificationEditor, { COUNTRIES } from "./QualificationEditor";
 import "./ProjectsPage.css";
 
@@ -29,7 +30,7 @@ function panelChecks(p, savedRouting) {
 }
 
 // Operations -> Projects -> <project> -> Qualifications: who may enter this survey.
-// Country, age ranges, gender, NCCS (India), the panel's profiling questions,
+// Country, age ranges, gender, the panel's profiling questions,
 // places / children, bank questions, and whether it takes routed respondents
 // and panel members. Panel members are matched on their panel profile; others
 // are asked on the survey landing page. Saves only these fields.
@@ -44,7 +45,11 @@ export default function ProjectQualifications() {
   useEffect(() => {
     authFetch(buildApiUrl(`/projects/${encodeURIComponent(projectId)}`), { headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Project not found (${r.status})`))))
-      .then((d) => { setFormData(d.project); setSaved(d.project); })
+      .then((d) => {
+        const project = { ...d.project, qualification: cleanQualification(d.project.qualification) };
+        setFormData(project);
+        setSaved(project);
+      })
       .catch((e) => setError(e.message));
   }, [projectId]);
 
@@ -56,7 +61,7 @@ export default function ProjectQualifications() {
     try {
       const body = {
         countryCode: formData.countryCode || "",
-        qualification: formData.qualification || {},
+        qualification: cleanQualification(formData.qualification) || {},
         routingEnabled: formData.routingEnabled !== false,
         routingPriority: formData.routingPriority ?? "",
         loi: formData.loi ?? "",
@@ -136,7 +141,7 @@ export default function ProjectQualifications() {
             {!COUNTRIES.some((c) => c.value === country) && <option value={country}>{country || "Not set"}</option>}
             {COUNTRIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
-          <small className="pp-hint">Respondents are matched by the country of their IP address. NCCS applies to India only.</small>
+          <small className="pp-hint">Respondents are matched by the country of their IP address.</small>
         </div>
       </fieldset>
 

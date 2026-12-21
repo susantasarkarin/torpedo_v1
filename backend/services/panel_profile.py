@@ -23,7 +23,7 @@ def _base() -> str:
 
 async def fetch(panel_id: str) -> Optional[dict]:
     """{birthday_day, birthday_month, birthday_year, gender ('m'/'f'), zip_code,
-    targeting: {state, city, zip_code, children_ages, nccs -- whichever are answered},
+    targeting: {state, city, zip_code, children_ages -- whichever are answered},
     panelAnswers: {question id: code | [codes]} for project panel-question criteria} or None."""
     panel_id = str(panel_id or "").strip()
     key = os.getenv("SFW_INTERNAL_KEY", "")
@@ -47,7 +47,7 @@ async def fetch(panel_id: str) -> Optional[dict]:
                 result = {
                     "birthday_day": int(d), "birthday_month": int(m), "birthday_year": int(y),
                     "gender": gender, "zip_code": str(answers.get("CORE_07") or "").strip(),
-                    "targeting": respondent_profile.from_panel_answers(answers, str(profile.get("country") or "")),
+                    "targeting": respondent_profile.from_panel_answers(answers),
                     "panelAnswers": panel_questions.member_answers(answers),
                 }
     except Exception as e:  # never block the survey on this lookup

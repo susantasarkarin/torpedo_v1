@@ -6,7 +6,7 @@ from bson import ObjectId
 from services import qualification_autofill as qa
 from services import rfq_targeting
 
-FOUND = {"qualification": {"ageMin": 18, "ageMax": 60, "genders": ["f"], "nccs": ["A1", "A2", "A3"], "cities": "Delhi, Mumbai"},
+FOUND = {"qualification": {"ageMin": 18, "ageMax": 60, "genders": ["f"], "cities": "Delhi, Mumbai"},
          "loi": 10, "ir": 40}
 
 
@@ -15,20 +15,15 @@ def test_fills_empty_fields_only():
     sets = qa.merge(project, FOUND)
     q = sets["qualification"]
     assert q["genders"] == ["m"]                               # set by the team: kept
-    assert q["cities"] == "Delhi, Mumbai" and q["nccs"] == ["A1", "A2", "A3"]
+    assert q["cities"] == "Delhi, Mumbai"
     assert q["ageRanges"] == [{"min": 18, "max": 60}] and q["enabled"] is True
     assert "loi" not in sets and sets["clientIR"] == "40"      # LOI already there
 
 
 def test_existing_age_is_kept_and_nothing_to_do():
     project = {"countryCode": "IN", "loi": "10", "clientIR": "40",
-               "qualification": {"enabled": True, "ageMin": 25, "genders": ["f"], "nccs": ["B1"], "cities": "Pune"}}
+               "qualification": {"enabled": True, "ageMin": 25, "genders": ["f"], "cities": "Pune"}}
     assert qa.merge(project, FOUND) == {}
-
-
-def test_nccs_not_filled_outside_india():
-    sets = qa.merge({"countryCode": "UK"}, FOUND)
-    assert "nccs" not in sets["qualification"]
 
 
 class _Col:

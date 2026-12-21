@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { buildApiUrl } from "../../config"
 import { publicFetch } from "../../utils/api"
 import { fireLandingPixel } from "../../utils/adPixels";
+import { STEP_TEXT, countryName, entrySteps, placeKey } from "../../utils/entryQuestions";
 import "./TrafficFlowParser.css";
 
 // The landing page asks one question per page (owner, 2026-12-06):
@@ -11,10 +12,11 @@ import "./TrafficFlowParser.css";
 //   4 living in <state>?    (No = pick / type it)  8 gender
 // then any screening questions the surveys need, the Paid Ads details page and
 // the security check. Panel members skip 1-8 (their panel profile has them).
-const PRESCREEN_STEPS = ["country", "consent", "dob", "state", "city", "postal", "email", "gender"];
+// State, city, postal code and gender are asked only when the project's Qualifications
+// page sets them (owner, 2026-12-21); the server says which (landing.ask).
 // Asked by steps 4-6 instead of as separate screening questions.
 const PLACE_QUESTION_IDS = new Set(["p_state", "p_city", "p_zip"]);
-// Screening questions (NCCS, children, employment...) come from the server only when a
+// Screening questions (children, employment...) come from the server only when a
 // live project the visitor could enter screens on them (owner, 2026-12-06).
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/;
 
@@ -29,15 +31,6 @@ function isAnswered(q, value) {
     return Boolean(v) && (!q.pattern || new RegExp(q.pattern).test(v));
   }
   return Boolean(value);
-}
-
-function countryName(code) {
-  const cc = code === "UK" ? "GB" : code;
-  try {
-    return new Intl.DisplayNames(["en"], { type: "region" }).of(cc) || code;
-  } catch {
-    return code;
-  }
 }
 
 // "12081990" -> "12/08/1990" while typing; a slash only once the next digit comes,
@@ -164,10 +157,6 @@ function QuestionField({ q, value, onChange }) {
 }
 
 // India city list (server: backend/data/india_cities.json): every spelling -> list entry.
-const placeKey = (s) => {
-  const v = String(s || "").toLowerCase().replace(/[^a-z]/g, "");
-  return v.replace(/(city|district|urban)$/, "") || v;
-};
 function findIndiaCity(list, name) {
   const k = placeKey(name);
   if (!k || !list) return null;
@@ -176,7 +165,7 @@ function findIndiaCity(list, name) {
 
 // India: pick the city from the list (metro / tier 1 / tier 2), or "Other" + state + town.
 // The IP's city is only pre-selected when it is on the list; the respondent confirms.
-function IndiaCityStep({ list, detected, value, onChange }) {
+function IndiaCityStep({ list, detected, value, onChange, askState }) {
   const [search, setSearch] = useState("");
   useEffect(() => {
     if (!value.city && detected) onChange({ ...value, city: detected.name });
@@ -188,7 +177,7 @@ function IndiaCityStep({ list, detected, value, onChange }) {
   const isOther = value.city === list.other.value;
   return (
     <>
-      <h2 className="sq-title">Which city do you live in?</h2>
+      <h2 className="sq-title">{STEP_TEXT.city()}</h2>
       <p className="sq-sub">Suburbs count as their city, e.g. Noida and Gurugram are Delhi NCR.</p>
       <input type="search" className="sq-input" placeholder="Search your city" value={search}
         aria-label="Search your city" onChange={(e) => setSearch(e.target.value)} />
@@ -213,7 +202,7 @@ function IndiaCityStep({ list, detected, value, onChange }) {
           <span>{list.other.label}</span>
         </label>
       </div>
-      {isOther && (
+      {isOther && askState && (
         <div style={{ marginTop: "18px" }}>
           <p className="sq-label"><label htmlFor="other-state">Which state do you live in?</label></p>
           <select id="other-state" className="sq-input" value={value.state} onChange={(e) => onChange({ ...value, state: e.target.value })}>
@@ -668,10 +657,13 @@ export default function TrafficFlowParser() {
   // doesn't settle it (Delhi NCR and Chandigarh span states; Other asks it on the city page).
   const indiaList = !knownProfile && countryCode === "IN" ? landing?.indiaCities : null;
   const inEntry = indiaList ? indiaList.cities.find((c) => c.name === inCity.city) : null;
-  const inNeedsState = Boolean(inEntry && inEntry.states.length > 1);
-  const prescreen = indiaList
-    ? PRESCREEN_STEPS.flatMap((s) => (s === "state" ? [] : s === "city" ? ["city", ...(inNeedsState ? ["in_state"] : [])] : [s]))
-    : PRESCREEN_STEPS;
+  const asked = entrySteps(landing?.ask);
+  const askState = asked.includes("state");
+  const askCity = asked.includes("city");
+  const inNeedsState = askState && Boolean(inEntry && inEntry.states.length > 1);
+  const prescreen = indiaList && askCity
+    ? asked.flatMap((s) => (s === "state" ? [] : s === "city" ? ["city", ...(inNeedsState ? ["in_state"] : [])] : [s]))
+    : asked;
 
   const steps = [
     // Email is personal data: asked of ad-network (Paid Ads) traffic only (owner, 2026-12-06).
@@ -970,11 +962,13 @@ export default function TrafficFlowParser() {
       case "country": return countryAns ? "" : "Please select an answer";
       case "consent": return consentAns ? "" : "Please select an answer";
       case "dob": return parseDob(dob) ? "" : "Please enter your date of birth as DD/MM/YYYY";
-      case "state": return stateValue ? "" : (geo?.region && !stateAns.confirm ? "Please select an answer" : "Please enter your state");
+      case "state":
+        if (indiaList) return inCity.state ? "" : "Please select your state";
+        return stateValue ? "" : (geo?.region && !stateAns.confirm ? "Please select an answer" : "Please enter your state");
       case "city":
         if (indiaList) {
           if (!inCity.city) return "Please select your city";
-          return inCity.city === indiaList.other.value && !inCity.state ? "Please select your state" : "";
+          return askState && inCity.city === indiaList.other.value && !inCity.state ? "Please select your state" : "";
         }
         return cityValue ? "" : (geo?.city && !cityAns.confirm ? "Please select an answer" : "Please enter your city");
       case "in_state": return inCity.state ? "" : "Please select your state";
@@ -1024,7 +1018,7 @@ export default function TrafficFlowParser() {
       case "country":
         return (
           <>
-            <h2 className="sq-title">Are you currently living in {countryName(countryCode)}?</h2>
+            <h2 className="sq-title">{STEP_TEXT.country(countryName(countryCode))}</h2>
             <p className="sq-sub">Select only one</p>
             <OptionCards name="country" value={countryAns} onChange={(v) => { setCountryAns(v); clearError(); }}
               options={[{ value: "yes", label: `Yes, I am from ${countryName(countryCode)}.` }, { value: "no", label: "No, I live in another country" }]} />
@@ -1034,7 +1028,7 @@ export default function TrafficFlowParser() {
         return (
           <>
             <h2 className="sq-title">We collect some data to make your survey experience better. Your information is always anonymous.</h2>
-            <h3 className="sq-title sq-title-2">Ready to start the survey?</h3>
+            <h3 className="sq-title sq-title-2">{STEP_TEXT.consent()}</h3>
             <OptionCards name="consent" value={consentAns} onChange={(v) => { setConsentAns(v); clearError(); }}
               options={[{ value: "yes", label: "Agree and let's start the survey!" }, { value: "no", label: "No, thanks" }]} />
           </>
@@ -1042,7 +1036,7 @@ export default function TrafficFlowParser() {
       case "dob":
         return (
           <>
-            <h2 className="sq-title"><label htmlFor="dob">What is your date of birth?</label></h2>
+            <h2 className="sq-title"><label htmlFor="dob">{STEP_TEXT.dob()}</label></h2>
             <p className="sq-sub">DD/MM/YYYY, e.g. 25/08/1990</p>
             <input id="dob" className="sq-input" type="text" inputMode="numeric" autoComplete="bday" autoFocus
               placeholder="DD/MM/YYYY" maxLength={10} value={dob}
@@ -1050,11 +1044,23 @@ export default function TrafficFlowParser() {
           </>
         );
       case "state":
+        if (indiaList) {
+          return (
+            <>
+              <h2 className="sq-title"><label htmlFor="in-state">{STEP_TEXT.state()}</label></h2>
+              <select id="in-state" className="sq-input" value={inCity.state}
+                onChange={(e) => { const v = e.target.value; setInCity((c) => ({ ...c, state: v })); clearError(); }}>
+                <option value="">Select…</option>
+                {indiaList.states.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </>
+          );
+        }
         return <PlaceStep kind="state" detected={geo?.region} serverQ={serverPlaceQ("p_state")} answer={stateAns}
           onChange={(a) => { setStateAns(a); clearError(); }} />;
       case "city":
         if (indiaList) {
-          return <IndiaCityStep list={indiaList} detected={findIndiaCity(indiaList, geo?.city)} value={inCity}
+          return <IndiaCityStep list={indiaList} detected={findIndiaCity(indiaList, geo?.city)} value={inCity} askState={askState}
             onChange={(v) => { setInCity(v); clearError(); }} />;
         }
         return <PlaceStep kind="city" detected={geo?.city} serverQ={serverPlaceQ("p_city")} answer={cityAns}
@@ -1071,7 +1077,7 @@ export default function TrafficFlowParser() {
       case "postal":
         return (
           <>
-            <h2 className="sq-title"><label htmlFor="postal">What is your postal code?</label></h2>
+            <h2 className="sq-title"><label htmlFor="postal">{STEP_TEXT.postal()}</label></h2>
             <p className="sq-sub">{countryCode === "IN" ? "Example: 123456" : "Example: SW1A 1AA"}</p>
             <input id="postal" className="sq-input" type="text" autoComplete="postal-code" autoFocus maxLength={10}
               inputMode={countryCode === "IN" ? "numeric" : "text"} value={postal}
@@ -1081,7 +1087,7 @@ export default function TrafficFlowParser() {
       case "email":
         return (
           <>
-            <h2 className="sq-title"><label htmlFor="email">What is your email address?</label></h2>
+            <h2 className="sq-title"><label htmlFor="email">{STEP_TEXT.email()}</label></h2>
             <p className="sq-sub">name@mail.com</p>
             <input id="email" className="sq-input" type="email" autoComplete="email" autoFocus value={email}
               onChange={(e) => { setEmail(e.target.value); clearError(); }} />
@@ -1090,7 +1096,7 @@ export default function TrafficFlowParser() {
       case "gender":
         return (
           <>
-            <h2 className="sq-title">What is your gender?</h2>
+            <h2 className="sq-title">{STEP_TEXT.gender()}</h2>
             <p className="sq-sub">Select only one</p>
             <OptionCards name="gender" value={gender} onChange={(v) => { setGender(v); clearError(); }}
               options={[{ value: "m", label: "Male" }, { value: "f", label: "Female" }]} />

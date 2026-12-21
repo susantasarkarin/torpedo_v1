@@ -364,6 +364,77 @@ def test_landing_config(env, monkeypatch):
     assert paid["pii"]["verifyText"] == r.VERIFY_CONSENT_TEXT and "Optional" in paid["pii"]["panelText"]
 
 
+def _landing(client, country="IN", **params):
+    return client.get("/api/routing/landing", params={"vid": "5068", **params}, headers={"CF-IPCountry": country}).json()
+
+
+def test_a_project_link_asks_only_what_the_project_sets(env, monkeypatch):
+    client, _, projects, _ = env
+    monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
+    monkeypatch.setenv("COUNTRY_ROUTING_ENABLED", "true")
+    projects.docs += [
+        _project("1", country="IN", routing=True, qualification={
+            "enabled": True, "cities": "Pune", "genders": ["m"]}),
+        _project("2", country="IN", routing=True, qualification={
+            "enabled": True, "states": ["Goa"], "zipPrefixes": ["400"], "childrenMin": 1, "occupation": ["retail"]}),
+        _project("3", country="IN"),
+        _project("4", country="IN", qualification={"enabled": False, "cities": "Pune"}),
+    ]
+    cfg = _landing(client, pid="1")
+    assert cfg["ask"] == ["dob", "city", "gender"]
+    assert [q["id"] for q in cfg["questions"]] == ["p_city"]            # nothing from study 2
+    cfg = _landing(client, pid="2")
+    assert cfg["ask"] == ["dob", "state", "postal"]
+    assert [q["id"] for q in cfg["questions"]] == ["occupation", "p_state", "p_zip", "p_children"]
+    assert _landing(client, pid="3")["ask"] == ["dob"] and _landing(client, pid="4")["ask"] == ["dob"]
+    # no project of their own: what the live studies screen on
+    routed = _landing(client, route="1")
+    assert routed["ask"] == ["dob", "state", "city", "postal", "gender"]
+    assert "p_children" in [q["id"] for q in routed["questions"]]
+    # ad traffic keeps its base profile
+    assert _landing(client, pid="3", vid="5725")["ask"] == ["dob", "state", "city", "gender"]
+
+
+def test_visitor_from_another_country_is_asked_for_their_own_countrys_studies(env, monkeypatch):
+    client, _, projects, _ = env
+    monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
+    monkeypatch.setenv("COUNTRY_ROUTING_ENABLED", "true")
+    projects.docs += [_project("1", country="IN", qualification={"enabled": True, "cities": "Pune"}),
+                      _project("2", country="US", routing=True, qualification={"enabled": True, "genders": ["f"]})]
+    assert _landing(client, country="US", pid="1")["ask"] == ["dob", "gender"]
+
+
+def test_preview_is_what_the_landing_page_asks(env):
+    client, _, projects, _ = env
+    qual = {"enabled": True, "ageRanges": [{"min": 18, "max": 40}], "cities": "Pune", "employment": ["student"], "nccs": ["A1"]}
+    projects.docs.append(_project("1", country="IN", qualification=qual))
+    cfg = _landing(client, pid="1")
+    preview = client.post("/api/routing/question-preview", json={"countryCode": "IN", "qualification": qual}).json()
+    assert preview == {"ask": cfg["ask"], "questions": cfg["questions"]}
+    assert preview["ask"] == ["dob", "city"]
+
+
+def test_the_panel_gender_question_is_the_gender_criterion():
+    def genders(own, codes):
+        q = r.project_qualification({"qualification": {"enabled": True, "genders": own,
+                                                       "panelQuestions": [{"id": "CORE_03", "qualifying": codes}]}})
+        assert q["panelQuestions"] == []
+        return q["genders"]
+    assert genders(["m"], [1]) == ["m"]
+    assert genders([], ["2"]) == ["f"]
+    assert genders(["m", "f"], [1]) == ["m"]
+    assert genders(["m"], [2]) == ["m"]
+
+
+def test_a_city_only_study_takes_people_who_were_not_asked_gender(env):
+    client, _, projects, _ = env
+    projects.docs.append(_project("80419", qualification={"enabled": True, "cities": "Pune"}))
+    body = {"params": {"api": "false", "vid": "5068", "cc": "US", "rid": "x", "pid": "80419"}, "clientIp": "1.2.3.4",
+            "sfwVisitorId": "visitor-0009", "qualification": {"p_city": "Pune"}, "zip_code": "", "gender": "",
+            "birthday_day": 1, "birthday_month": 1, "birthday_year": 1990}
+    assert client.post("/api/store", json=body, headers={"CF-IPCountry": "US"}).json()["allocation_success"] is True
+
+
 # --- question bank ---------------------------------------------------------------
 
 def test_question_bank_create_use_and_archive(env, monkeypatch):

@@ -25,7 +25,7 @@ Project fields (email_automation.projects), all optional; absent = today's behav
   ageRanges: [{min, max}]  any of these age ranges (ageMin / ageMax: one range, older projects)
   panelQuestions: [{id, qualifying[]}]   SurveyFieldwork Panel profiling questions, by answer
                   code -- see services/panel_questions.py
-  states[], cities[], zipPrefixes[], childrenMin/Max, childAgeMin/Max, nccs[]
+  states[], cities[], zipPrefixes[], childrenMin/Max, childAgeMin/Max
                   targeting profile -- see services/respondent_profile.py
   routingEnabled: bool     may receive routed respondents (default on; false = never)
   routingPriority: int     lower = offered first
@@ -96,6 +96,8 @@ _LIBRARY = {q["id"]: q for q in QUESTION_LIBRARY}
 # Owner, 2026-12-17: what a project accepts while it has no age / gender criteria of its own.
 DEFAULT_AGE_RANGE = (18, 99)
 DEFAULT_GENDERS = ("m", "f")
+PANEL_GENDER_ID = "CORE_03"
+PANEL_GENDER_CODES = {"1": "m", "2": "f"}
 _CUSTOM_ID = re.compile(r"^q_[A-Za-z0-9_]{3,40}$")
 
 PII_CONSENT_VERSION = "2026-10-03b"
@@ -254,19 +256,26 @@ def project_qualification(project: Optional[Dict[str, Any]], bank: Optional[Dict
                 ranges.append((lo, hi))
     if not ranges and (_int_or_none(raw.get("ageMin")) is not None or _int_or_none(raw.get("ageMax")) is not None):
         ranges.append((_int_or_none(raw.get("ageMin")), _int_or_none(raw.get("ageMax"))))
+    panel_qs = panel_questions.criteria(raw.get("panelQuestions"))
+    genders = [g for g in _str_list(raw.get("genders")) if g in ("m", "f", "o")]
+    # The panel's gender question (CORE_03) is the Gender criterion: one question, asked once.
+    for q in [q for q in panel_qs if q["id"] == PANEL_GENDER_ID]:
+        panel_qs.remove(q)
+        picked = [PANEL_GENDER_CODES[c] for c in q["qualifying"] if c in PANEL_GENDER_CODES]
+        genders = [g for g in picked if not genders or g in genders] or genders
     return {
         "enabled": bool(raw.get("enabled")),
         "ageMin": _int_or_none(raw.get("ageMin")),
         "ageMax": _int_or_none(raw.get("ageMax")),
         "ageRanges": ranges,
-        "panelQuestions": panel_questions.criteria(raw.get("panelQuestions")),
-        "genders": [g for g in _str_list(raw.get("genders")) if g in ("m", "f", "o")],
+        "panelQuestions": panel_qs,
+        "genders": genders,
         "employment": [v for v in _str_list(raw.get("employment"))
                        if v in {o["value"] for o in _LIBRARY["employment"]["options"]}],
         "occupation": [v for v in _str_list(raw.get("occupation"))
                        if v in {o["value"] for o in _LIBRARY["occupation"]["options"]}],
         "custom": custom,
-        **respondent_profile.criteria(raw, (project or {}).get("countryCode") or ""),
+        **respondent_profile.criteria(raw),
     }
 
 
@@ -280,7 +289,7 @@ def questions_for(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]]
                   known_answers: Optional[Dict[str, Any]] = None,
                   answered: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Landing-page questions the given projects' enabled criteria need (deduplicated).
-    Targeting-profile questions (state, city, PIN, children, NCCS) only for what
+    Targeting-profile questions (state, city, PIN, children) only for what
     `known` (a panel member's profile) does not already hold; panel questions only
     those `known_answers` (the member's panel answers) does not; study questions only
     those `answered` (a panel member's remembered landing answers) does not."""
@@ -303,6 +312,21 @@ def questions_for(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]]
     out += respondent_profile.questions(crits, known or {}, country)
     out += panel_questions.questions([c["panelQuestions"] for c in crits], known_answers or {}, country)
     return out[:limit]
+
+
+def entry_steps(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]] = None,
+                paid: bool = False) -> List[str]:
+    """The landing page's own question pages these projects need, in page order. A question
+    is asked only where a project's Qualifications set it (owner, 2026-12-21), except:
+      dob                   always -- under-18s are never sent to a survey
+      state, city, gender   ad traffic: the base profile every ad visitor gives (2026-12-05)"""
+    need = {"dob"} | ({"state", "city", "gender"} if paid else set())
+    for project in projects:
+        qual = project_qualification(project, bank)
+        if qual["enabled"]:
+            need |= {step for step, key in (("state", "states"), ("city", "cities"),
+                                            ("postal", "zipPrefixes"), ("gender", "genders")) if qual[key]}
+    return [step for step in ("dob", "state", "city", "postal", "gender") if step in need]
 
 
 def needs_profile(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]] = None) -> bool:

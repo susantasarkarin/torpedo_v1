@@ -217,7 +217,7 @@ function ProjectDetail() {
           onClick={() => navigate(`/admin/operations/projects/${project._id}/qualifications`)}
           className="pd-back-btn"
           style={{ background: "#e8910a", color: "#fff", borderColor: "#e8910a", marginLeft: 8 }}
-          title="Who may enter this survey: country, age ranges, gender, NCCS, panel questions"
+          title="Who may enter this survey: country, age ranges, gender, places, panel questions"
         >
           {project.qualification?.enabled ? "Edit qualifications" : "Set qualifications"}
         </button>
@@ -276,7 +276,6 @@ function ProjectDetail() {
             const rows = [
               ["Age", ranges],
               ["Gender", (q.genders || []).map((g) => (g === "f" ? "Female" : g === "m" ? "Male" : g)).join(", ")],
-              ["NCCS", list(q.nccs)],
               ["Cities", list(q.cities)],
               ["States", list(q.states)],
               ["PIN starts with", list(q.zipPrefixes)],

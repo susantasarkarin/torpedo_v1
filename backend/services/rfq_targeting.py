@@ -9,7 +9,7 @@ The client's RFQs follow one layout (Hansa, 7 live studies checked):
       * Males/Females (80:20)           gender split = quota, both genders screened in
       * Women only                      gender screen
       * Aged 18-60 years old (...)      age range (first range in the block)
-      * NCCS A/B                        NCCS grades (A = A1-A3, B = B1-B2, ...)
+      * NCCS A/B                        listed as a note only (not screened since 2026-12-21)
       * Mothers of kids aged 5-12       children criteria
       * Who watch YouTube weekly        anything else: listed, not screened
     LOI - 10 Min / IR: 40%
@@ -50,7 +50,6 @@ NCR = ["Delhi", "Gurugram", "Noida", "Ghaziabad", "Faridabad"]
 
 _START = re.compile(r"(?im)^\W*(target\s*(group|audience|respondents?|segment)|\bTG\b)")
 _END = re.compile(r"(?im)^\W*(thank\s*you|thanks|best\s+regards|regards|disclaimer|from:\s)")
-_NCCS_GROUPS = {"A": ["A1", "A2", "A3"], "B": ["B1", "B2"], "C": ["C1", "C2"], "D": ["D1", "D2"], "E": ["E1", "E2", "E3"]}
 
 
 def brief_block(text: str) -> str:
@@ -78,18 +77,6 @@ def _ages(block: str) -> Tuple[Optional[int], Optional[int], str]:
         lo = int(m.group(1) or m.group(2) or m.group(3))
         return lo, None, m.group(0)
     return None, None, ""
-
-
-def _nccs(block: str) -> Tuple[List[str], str]:
-    m = re.search(r"(?i)\b(NCCS|SEC)\b\s*[:\-]?\s*((?:[A-E][1-3]?\b\s*(?:/|,|&|\+|and|or)?\s*)+)", block)
-    if not m:
-        return [], ""
-    grades: List[str] = []
-    for tok in re.findall(r"[A-E][1-3]?", m.group(2).upper()):
-        for g in (_NCCS_GROUPS[tok] if len(tok) == 1 else [tok]):
-            if g not in grades:
-                grades.append(g)
-    return grades, m.group(0).strip()
 
 
 def _gender(block: str) -> Tuple[List[str], str]:
@@ -147,10 +134,6 @@ def extract(text: str) -> Dict[str, Any]:
     if genders:
         qual["genders"] = genders
         found.append({"field": "gender", "value": "female" if genders == ["f"] else "male", "from": g_src})
-    grades, n_src = _nccs(block)
-    if grades:
-        qual["nccs"] = grades
-        found.append({"field": "nccs", "value": "/".join(grades), "from": n_src})
     kids, k_src = _children(block)
     if kids:
         qual.update(kids)
@@ -161,11 +144,11 @@ def extract(text: str) -> Dict[str, Any]:
         found.append({"field": "cities", "value": ", ".join(cities), "from": "sample plan / markets"})
     loi = re.search(r"(?i)\bLOI\s*[:\-]?\s*(\d{1,3})\s*min", block)
     ir = re.search(r"(?i)\bIR\s*[:\-]?\s*(\d{1,3})\s*%", block)
-    used = {s for s in (age_src, g_src, n_src, k_src) if s}
+    used = {s for s in (age_src, g_src, k_src) if s}
     notes = []
     for line in block.split("\n"):
         line = line.strip(" \t*•o-–·").strip()
-        if (len(line) < 12 or _START.match(line) or any(line in u or u in line for u in used)
+        if ((len(line) < 12 and not re.match(r"(?i)(NCCS|SEC)\b", line)) or _START.match(line) or any(line in u or u in line for u in used)
                 or re.match(r"(?i)^(LOI|IR|market|sample|centres?|cities|total|pp|males?/females?|core tg)\b", line)
                 or re.fullmatch(r"[\d\s,%()]+", line) or _CITY_RE.fullmatch(line)):
             continue

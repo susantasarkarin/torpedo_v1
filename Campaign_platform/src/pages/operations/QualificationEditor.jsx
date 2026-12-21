@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
 import { buildApiUrl } from "../../config";
 import { authFetch } from "../../utils/api";
+import { STEP_TEXT, countryName, entrySteps, placeKey } from "../../utils/entryQuestions";
 import "./QualificationEditor.css";
 
 const GENDERS = [
   { value: "m", label: "Male" },
   { value: "f", label: "Female" },
 ];
-
-const NCCS_GRADES = ["A1", "A2", "A3", "B1", "B2", "C1", "C2", "D1", "D2", "E1", "E2", "E3"];
 
 // Targeting profile (backend/services/respondent_profile.py). Panel members' answers
 // come from their panel profile; other traffic is asked on the landing page.
@@ -20,44 +19,135 @@ const PLACE_FIELDS = [
 
 const EMPTY_QUAL = {
   enabled: false, ageMin: "", ageMax: "", ageRanges: [], panelQuestions: [], genders: [], employment: [], occupation: [], bank: [], custom: [],
-  states: "", cities: "", zipPrefixes: "", childrenMin: "", childrenMax: "", childAgeMin: "", childAgeMax: "", nccs: [],
+  states: "", cities: "", zipPrefixes: "", childrenMin: "", childrenMax: "", childAgeMin: "", childAgeMax: "",
 };
 
 const asText = (v) => (Array.isArray(v) ? v.join(", ") : v || "");
 const listOf = (v) => (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim()).filter(Boolean);
-const placeKey = (s) => {
-  const v = String(s || "").toLowerCase().replace(/[^a-z]/g, "");
-  return v.replace(/(city|district|urban)$/, "") || v;
-};
 
-// India cities: the same list respondents pick from (backend/data/india_cities.json),
-// so a target always matches an answer. Typed names are mapped to the list name.
-function IndiaCityTargets({ cityList, value, onChange }) {
-  if (!cityList) return null;
+// India cities and states: picked from the same list, with the same labels, that
+// respondents pick from (backend/data/india_cities.json), so a target always matches
+// an answer. groups: [{id, label, items: [{name, label, aliases}]}]. Older typed
+// values are shown under their list name; ones not on the list are flagged.
+function PlacePicker({ title, noun, groups, value, onChange, defaultOpen }) {
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState(defaultOpen);
+  const items = groups.flatMap((g) => g.items);
   const byKey = {};
-  cityList.cities.forEach((c) => [c.name, ...(c.aliases || [])].forEach((a) => { byKey[placeKey(a)] = c.name; }));
-  const current = listOf(value);
-  const unknown = current.filter((c) => !byKey[placeKey(c)]);
-  const renamed = current.filter((c) => byKey[placeKey(c)] && byKey[placeKey(c)] !== c);
+  items.forEach((c) => [c.name, ...(c.aliases || [])].forEach((a) => { byKey[placeKey(a)] = c.name; }));
+  const labelOf = Object.fromEntries(items.map((c) => [c.name, c.label]));
+  const chosen = [...new Set(listOf(value).map((v) => byKey[placeKey(v)] || v))];
   const set = (names) => onChange([...new Set(names)].join(", "));
-  const addTier = (tier) => set([...current.map((c) => byKey[placeKey(c)] || c), ...cityList.cities.filter((c) => c.tier === tier).map((c) => c.name)]);
+  const toggle = (name) => set(chosen.includes(name) ? chosen.filter((c) => c !== name) : [...chosen, name]);
+  const unknown = chosen.filter((c) => !labelOf[c]);
+  const k = placeKey(search);
+  const match = (c) => !k || [c.label, c.name, ...(c.aliases || [])].some((a) => placeKey(a).includes(k));
+  const shown = groups.map((g) => ({ ...g, items: g.items.filter(match) })).filter((g) => g.items.length);
   return (
-    <div style={{ marginTop: "6px" }}>
-      {cityList.tiers.map((t) => (
-        <button key={t.id} type="button" className="qe-chip" style={{ cursor: "pointer", marginRight: "6px" }} onClick={() => addTier(t.id)}>
-          + All {t.label.toLowerCase()}
+    <div className="qe-group" role="group" aria-label={title}>
+      <span className="qe-group-label">{title} <small>({chosen.length ? `${chosen.length} selected` : `none selected = any ${noun}, not asked`})</small></span>
+      {chosen.map((c) => (
+        <button key={c} type="button" className={`qe-chip qe-picked${labelOf[c] ? "" : " is-unknown"}`}
+          aria-label={`Remove ${c}`} onClick={() => toggle(c)}>
+          {c} <span aria-hidden="true">×</span>
         </button>
       ))}
-      {renamed.length > 0 && (
-        <button type="button" className="qe-chip" style={{ cursor: "pointer" }} onClick={() => set(current.map((c) => byKey[placeKey(c)] || c))}>
-          Use list names ({renamed.map((c) => `${c} → ${byKey[placeKey(c)]}`).join(", ")})
-        </button>
-      )}
+      <button type="button" className="qe-add" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Close list" : `Select ${title.toLowerCase()}`}
+      </button>
+      {chosen.length > 0 && <button type="button" className="qe-link qe-clear" onClick={() => set([])}>Clear all</button>}
       {unknown.length > 0 && (
-        <div className="qe-warn" style={{ marginTop: "6px" }}>
-          Not on the India city list, so no respondent can match: {unknown.join(", ")}. Respondents outside the list pick "Other".
+        <small className="qe-warn qe-full">
+          Not on the list respondents see, so nobody can match: {unknown.join(", ")}. Remove it and pick from the list.
+        </small>
+      )}
+      {open && (
+        <div className="qe-places">
+          <input type="search" value={search} placeholder={`Search ${title.toLowerCase()}`} aria-label={`Search ${title.toLowerCase()}`}
+            onChange={(e) => setSearch(e.target.value)} />
+          <div className="qe-place-list">
+            {shown.map((g) => {
+              const names = g.items.map((c) => c.name);
+              const all = names.every((n) => chosen.includes(n));
+              return (
+                <div key={g.id}>
+                  <div className="qe-place-head">
+                    <strong>{g.label}</strong>
+                    <button type="button" onClick={() => set(all ? chosen.filter((c) => !names.includes(c)) : [...chosen, ...names])}>
+                      {all ? "Clear" : "Select all"}
+                    </button>
+                  </div>
+                  <div className="qe-place-grid">
+                    {g.items.map((c) => (
+                      <label key={c.name}>
+                        <input type="checkbox" checked={chosen.includes(c.name)} onChange={() => toggle(c.name)} />
+                        {c.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            {!shown.length && <small className="pp-hint">Nothing on the list matches “{search}”.</small>}
+          </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const cityGroups = (list) => list.tiers.map((t) => ({ ...t, items: list.cities.filter((c) => c.tier === t.id) }));
+const stateGroups = (list) => [{
+  id: "states", label: "States and union territories",
+  items: list.states.map((s) => ({
+    name: s, label: s, aliases: Object.keys(list.stateAliases || {}).filter((a) => list.stateAliases[a] === s),
+  })),
+}];
+
+// Panel questions that repeat a field on this page: gender, number of children, and
+// (India) the two household questions only used to work out NCCS.
+const COVERED_PANEL_QUESTIONS = { CORE_03: true, CORE_13: true, CORE_19: "IN", CORE_20: "IN" };
+const isCovered = (id, country) => COVERED_PANEL_QUESTIONS[id] === true || COVERED_PANEL_QUESTIONS[id] === country;
+
+// Exactly what a respondent sees, in order: the server runs the entry page's own
+// question builder on the unsaved form.
+function EntryPreview({ country, qualification }) {
+  const [state, setState] = useState({ data: null, failed: false });
+  const body = JSON.stringify({ countryCode: country, qualification });
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(() => {
+      authFetch(buildApiUrl("/api/routing/question-preview"), {
+        method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body,
+      })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then((data) => live && setState({ data, failed: false }))
+        .catch(() => live && setState({ data: null, failed: true }));
+    }, 400);
+    return () => { live = false; clearTimeout(timer); };
+  }, [body]);
+  const { data, failed } = state;
+  const always = new Set(["country", "consent", "dob"]);
+  const placeIds = new Set(["p_state", "p_city", "p_zip"]); // shown as their own steps
+  const rows = data ? [
+    ...entrySteps(data.ask).filter((s) => s !== "email").map((s) => ({ id: s, text: STEP_TEXT[s](countryName(country)), always: always.has(s) })),
+    ...data.questions.filter((q) => !placeIds.has(q.id)).map((q) => ({ id: q.id, text: q.text })),
+    { id: "security", text: "Security check (a simple question to stop bots)", always: true },
+  ] : [];
+  return (
+    <div className="qe-preview">
+      <strong>What respondents are asked</strong>
+      {failed && <small className="qe-warn">The question list could not be loaded just now.</small>}
+      {!data && !failed && <small className="pp-hint">Loading…</small>}
+      {data && (
+        <ol>
+          {rows.map((r) => <li key={r.id}>{r.text}{r.always && <small> always asked</small>}</li>)}
+        </ol>
+      )}
+      <small className="pp-hint">
+        Date of birth is always asked because under-18s are never sent to a survey. Panel members skip what their profile
+        already answers. Ad traffic is also asked state, city, gender and contact details.
+      </small>
     </div>
   );
 }
@@ -89,6 +179,7 @@ export default function QualificationEditor({ formData, setFormData }) {
   const [panelQs, setPanelQs] = useState(null); // SurveyFieldwork Panel profiling questions
   const [panelPick, setPanelPick] = useState("");
   const [cityList, setCityList] = useState(null); // India city list (metro / tier 1 / tier 2)
+  const [cityFailed, setCityFailed] = useState(false); // list not loaded: type the places instead
   const qual = { ...EMPTY_QUAL, ...(formData.qualification || {}) };
   const country = String(formData.countryCode || "IN").toUpperCase();
   const india = country === "IN";
@@ -121,7 +212,6 @@ export default function QualificationEditor({ formData, setFormData }) {
 
   const applyRfq = () => {
     const found = { ...(rfq?.qualification || {}) };
-    if (!india) delete found.nccs;
     if (found.ageMin != null || found.ageMax != null) {
       found.ageRanges = [{ min: found.ageMin ?? "", max: found.ageMax ?? "" }];
       found.ageMin = "";
@@ -146,9 +236,9 @@ export default function QualificationEditor({ formData, setFormData }) {
   useEffect(() => {
     if (!india || cityList) return;
     authFetch(buildApiUrl("/api/routing/india-cities"), { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setCityList(d))
-      .catch(() => {});
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((d) => { setCityList(d); setCityFailed(false); })
+      .catch(() => setCityFailed(true));
   }, [india, cityList]);
 
   const bankById = Object.fromEntries((library?.bank || []).map((q) => [q.id, q]));
@@ -214,9 +304,9 @@ export default function QualificationEditor({ formData, setFormData }) {
       {rfq && rfq.found && (
         <div className="qe-custom">
           <strong className="qe-custom-title">From: {rfq.subject}</strong>
-          {(rfq.evidence || []).length === 0 && <small className="qe-warn">No age, gender, NCCS, children or cities found in it.</small>}
+          {(rfq.evidence || []).length === 0 && <small className="qe-warn">No age, gender, children or cities found in it.</small>}
           <ul>
-            {(rfq.evidence || []).filter((e) => india || e.field !== "nccs").map((e) => (
+            {(rfq.evidence || []).map((e) => (
               <li key={e.field}>
                 <strong>{e.field}:</strong> {typeof e.value === "object" ? JSON.stringify(e.value) : String(e.value)}
                 {e.from && <small> (“{e.from}”)</small>}
@@ -303,7 +393,7 @@ export default function QualificationEditor({ formData, setFormData }) {
                 {panelSections.map((section) => (
                   <optgroup key={section} label={section}>
                     {(panelQs?.questions || [])
-                      .filter((q) => q.section === section && q.countries[country] && !pickedPanel.some((p) => p.id === q.id))
+                      .filter((q) => q.section === section && q.countries[country] && !isCovered(q.id, country) && !pickedPanel.some((p) => p.id === q.id))
                       .map((q) => <option key={q.id} value={q.id}>{panelText(q).text}</option>)}
                   </optgroup>
                 ))}
@@ -321,13 +411,16 @@ export default function QualificationEditor({ formData, setFormData }) {
             ))}
           </div>
 
-          {PLACE_FIELDS.map((f) => (
+          {india && cityList && (
+            <>
+              <PlacePicker title="States" noun="state" groups={stateGroups(cityList)} value={qual.states} onChange={(v) => setQual({ states: v })} />
+              <PlacePicker title="Cities" noun="city" groups={cityGroups(cityList)} value={qual.cities} onChange={(v) => setQual({ cities: v })} defaultOpen />
+            </>
+          )}
+          {PLACE_FIELDS.filter((f) => f.key === "zipPrefixes" || !india || cityFailed).map((f) => (
             <div key={f.key} className="pp-field">
               <label>{f.label} <small>(empty = any)</small></label>
               <input type="text" placeholder={f.hint} value={asText(qual[f.key])} onChange={(e) => setQual({ [f.key]: e.target.value })} />
-              {f.key === "cities" && india && (
-                <IndiaCityTargets cityList={cityList} value={qual.cities} onChange={(v) => setQual({ cities: v })} />
-              )}
             </div>
           ))}
 
@@ -351,18 +444,6 @@ export default function QualificationEditor({ formData, setFormData }) {
               <input type="number" min="0" max="17" value={qual.childAgeMax ?? ""} onChange={(e) => setQual({ childAgeMax: e.target.value })} />
             </div>
           </div>
-
-          {india && (
-            <div className="qe-group">
-              <span className="qe-group-label">NCCS <small>(India only; none ticked = any)</small></span>
-              {NCCS_GRADES.map((g) => (
-                <label key={g} className="qe-chip">
-                  <input type="checkbox" checked={(qual.nccs || []).includes(g)} onChange={() => toggle("nccs", g)} />
-                  {g}
-                </label>
-              ))}
-            </div>
-          )}
 
           {["employment", "occupation"].map((field) => {
             const q = libQuestion(field);
@@ -462,6 +543,8 @@ export default function QualificationEditor({ formData, setFormData }) {
           </div>
         </div>
       )}
+
+      <EntryPreview country={country} qualification={qual} />
 
       <div className="qe-routing">
         <label className="qe-toggle">
