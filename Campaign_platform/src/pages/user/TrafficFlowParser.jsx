@@ -897,19 +897,6 @@ export default function TrafficFlowParser() {
         const allocationSuccess = result.allocation_success;
         const allocationError = result.allocation_error;
 
-        // Push survey allocation event to dataLayer for analytics
-        try {
-          if (window.dataLayer) {
-            window.dataLayer.push({
-              event: 'survey_allocated',
-              country: effectiveCountryCode,
-              vendor: urlParams.vid
-            });
-          }
-        } catch {
-          // non-blocking
-        }
-
         // Check if survey was allocated successfully
         if (allocationSuccess && entryLink) {
           // Server-side HTTP redirect to the stored entry link (path keeps its old name).
