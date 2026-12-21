@@ -228,7 +228,10 @@ def _strong_key_clauses(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     fbp = (record.get("adTracking") or {}).get("fbp")
     if fbp:
         clauses.append({"adTracking.fbp": fbp})
-    if record.get("respondentId") and record.get("vendorId"):
+    # A link opened with its placeholder still in it ("[%RID%]", a test click) names nobody:
+    # every such visit would count as one person who already took each study (2026-12-21).
+    if (record.get("respondentId") and record.get("vendorId")
+            and not str(record["respondentId"]).strip().startswith(("[", "{", "%"))):
         clauses.append({"respondentId": record["respondentId"], "vendorId": record["vendorId"]})
     # SurveyFieldwork Panel member: the same person on any device or visit (2026-11-29)
     panel_id = str(record.get("panelId") or "").strip()

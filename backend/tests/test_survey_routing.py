@@ -560,6 +560,24 @@ def test_returning_person_is_not_sent_to_a_study_taken_by_another_link(env):
     assert _store(client).json()["survey_id"] == "103"
 
 
+def test_a_test_link_visits_every_live_study_despite_earlier_tests(env):
+    client, url_col, projects, _ = env
+    projects.docs += [_project(no, routing=True, priority=i) for i, no in enumerate(("101", "102", "103", "104"))]
+    for no in ("102", "103"):  # someone else's earlier tests with the same unreplaced link
+        url_col.docs.append({"_id": ObjectId(), "assignedSurveyId": no, "sfwVisitorId": "visitor-other",
+                             "vendorId": "5068", "respondentId": "[%RID%]", "status": "TERMINATED"})
+    out = _store(client, pid="101", rid="[%RID%]").json()
+    seen, rid = [out["survey_id"]], out["id"]
+    while True:
+        loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+        if not loc.startswith("https://client.example/"):
+            break
+        no, rid = loc.rsplit("/", 1)[1].split("?rid=")
+        seen.append(no)
+    assert seen[0] == "101" and sorted(seen) == ["101", "102", "103", "104"]
+    assert loc.startswith("https://vendor.example/term")
+
+
 @pytest.mark.parametrize("status,reason", [("live", "country"), ("pause", "project_closed"), ("close", "project_closed")])
 def test_no_live_study_in_the_respondents_country_ends_at_the_vendor_terminate(env, monkeypatch, status, reason):
     """CPX / Cint ended 2026-12-19: no study in the person's country is a terminate."""
