@@ -317,7 +317,7 @@ def questions_for(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]]
 def entry_steps(projects: List[Dict[str, Any]], bank: Optional[Dict[str, Any]] = None,
                 paid: bool = False) -> List[str]:
     """The landing page's own question pages these projects need, in page order. A question
-    is asked only where a project's Qualifications set it (owner, 2026-12-21), except:
+    is asked only where one of the projects' Qualifications sets it, except:
       dob                   always -- under-18s are never sent to a survey
       state, city, gender   ad traffic: the base profile every ad visitor gives (2026-12-05)"""
     need = {"dob"} | ({"state", "city", "gender"} if paid else set())

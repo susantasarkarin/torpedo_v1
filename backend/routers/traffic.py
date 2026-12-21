@@ -883,24 +883,21 @@ async def sfw_client_rejects(survey_no: str, body: Dict[str, Any] = Body(...),
 @router.get("/api/routing/landing")
 async def routing_landing_config(request: Request):
     """
-    What the landing page (/takesurvey) must ask. A link to a live project asks exactly
-    what that project's Qualifications page sets (owner, 2026-12-21). With no project of
-    its own (router link, closed project, visitor from another country) the visitor is
-    asked what the live surveys in their country screen on. Paid Ads traffic also gets
-    the PII + panel-consent form.
+    What the landing page (/takesurvey) must ask: every question set on the entry
+    project or on any other live project in the visitor's country, once each, up front
+    (owner, 2026-12-21) -- so after a terminate no study is skipped for a missing answer.
+    Paid Ads traffic also gets the PII + panel-consent form.
     """
     await _refresh_ad_sources()
     qp = dict(request.query_params)
     country = survey_routing.norm_country(request.headers.get("CF-IPCountry") or qp.get("cc") or "")
     projects: list = []
-    entry_project = None  # the live project this link opens
     pid = str(qp.get("pid") or "").strip()
     if pid:
         project = await _resolve_live_project_async(pid)
         if project and (project.get("liveLink") or project.get("clientLink")):
             project_cc = survey_routing.norm_country(project.get("countryCode"))
             if not (survey_routing.country_routing_enabled() and project_cc and country and project_cc != country):
-                entry_project = project
                 projects.append(project)
         else:
             # Closed study: ask what the same-country live projects it diverts to screen on
@@ -913,7 +910,7 @@ async def routing_landing_config(request: Request):
                         same_country_any_live=True)
                 except Exception as e:
                     print(f"[warn] closed-project landing lookup failed: {e}")
-    if not entry_project and survey_routing.routing_enabled() and (pid or str(qp.get("route", "")).lower() in {"1", "true", "yes"}):
+    if pid or (survey_routing.routing_enabled() and str(qp.get("route", "")).lower() in {"1", "true", "yes"}):
         try:
             projects += await survey_routing.routable_projects(
                 get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS), country)
@@ -976,8 +973,7 @@ async def routing_landing_config(request: Request):
         # Targeting questions (state, city, PIN, children) only for what the
         # surveys screen on and a panel member's profile does not already hold.
         "questions": survey_routing.questions_for(projects, bank, known=known_targeting, country=country,
-                                                  # one project: all of its questions, never cut short
-                                                  limit=100 if entry_project else 16,
+                                                  limit=100,  # never cut short: a missing answer screens out
                                                   known_answers=known_answers, answered=remembered),
         "paidAds": paid,
         # Linked from the landing page's data-consent question (asked of everyone).
@@ -993,13 +989,20 @@ async def routing_landing_config(request: Request):
 @router.post("/api/routing/question-preview", dependencies=[Depends(verify_session)])
 async def routing_question_preview(body: Dict[str, Any] = Body(...)):
     """What respondents will be asked with these (unsaved) qualifications -- the same
-    functions as the landing config above, so the preview cannot differ from the page."""
+    functions as the landing config above, so the preview cannot differ from the page.
+    `own`: the ids this project needs itself; the rest are for other live projects."""
     country = survey_routing.norm_country(body.get("countryCode"))
     project = {"countryCode": country, "qualification": body.get("qualification")}
-    bank = await survey_routing.load_bank(get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS).database)
+    projects_col = get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS)
+    bank = await survey_routing.load_bank(projects_col.database)
     await panel_questions.load()
-    return {"ask": survey_routing.entry_steps([project], bank),
-            "questions": survey_routing.questions_for([project], bank, limit=100, country=country)}
+    survey_no = str(body.get("surveyNo") or "")
+    projects = [project] + [p for p in await survey_routing.routable_projects(projects_col, country)
+                            if str(p.get("surveyNo") or "") != survey_no]
+    return {"ask": survey_routing.entry_steps(projects, bank),
+            "questions": survey_routing.questions_for(projects, bank, limit=100, country=country),
+            "own": survey_routing.entry_steps([project], bank)
+            + [q["id"] for q in survey_routing.questions_for([project], bank, limit=100, country=country)]}
 
 
 @router.get("/api/routing/india-cities")

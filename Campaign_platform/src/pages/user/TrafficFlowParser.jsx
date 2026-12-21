@@ -12,8 +12,8 @@ import "./TrafficFlowParser.css";
 //   4 living in <state>?    (No = pick / type it)  8 gender
 // then any screening questions the surveys need, the Paid Ads details page and
 // the security check. Panel members skip 1-8 (their panel profile has them).
-// State, city, postal code and gender are asked only when the project's Qualifications
-// page sets them (owner, 2026-12-21); the server says which (landing.ask).
+// State, city, postal code and gender are asked when any live study in the visitor's
+// country sets them (owner, 2026-12-21); the server says which (landing.ask).
 // Asked by steps 4-6 instead of as separate screening questions.
 const PLACE_QUESTION_IDS = new Set(["p_state", "p_city", "p_zip"]);
 // Screening questions (children, employment...) come from the server only when a

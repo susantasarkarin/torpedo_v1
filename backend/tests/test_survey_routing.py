@@ -368,31 +368,32 @@ def _landing(client, country="IN", **params):
     return client.get("/api/routing/landing", params={"vid": "5068", **params}, headers={"CF-IPCountry": country}).json()
 
 
-def test_a_project_link_asks_only_what_the_project_sets(env, monkeypatch):
+def test_everyone_is_asked_what_all_live_studies_in_the_country_need(env, monkeypatch):
     client, _, projects, _ = env
-    monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
     monkeypatch.setenv("COUNTRY_ROUTING_ENABLED", "true")
     projects.docs += [
-        _project("1", country="IN", routing=True, qualification={
-            "enabled": True, "cities": "Pune", "genders": ["m"]}),
-        _project("2", country="IN", routing=True, qualification={
-            "enabled": True, "states": ["Goa"], "zipPrefixes": ["400"], "childrenMin": 1, "occupation": ["retail"]}),
-        _project("3", country="IN"),
-        _project("4", country="IN", qualification={"enabled": False, "cities": "Pune"}),
+        _project("1", country="IN", routing=True, qualification={"enabled": True, "cities": "Pune"}),
+        _project("2", country="IN", routing=True, qualification={"enabled": True, "genders": ["m"], "occupation": ["retail"]}),
+        _project("3", country="US", routing=True, qualification={"enabled": True, "zipPrefixes": ["1"]}),
+        _project("4", country="IN", routing=True, projectStatus="pause", qualification={"enabled": True, "childrenMin": 1}),
     ]
-    cfg = _landing(client, pid="1")
-    assert cfg["ask"] == ["dob", "city", "gender"]
-    assert [q["id"] for q in cfg["questions"]] == ["p_city"]            # nothing from study 2
-    cfg = _landing(client, pid="2")
-    assert cfg["ask"] == ["dob", "state", "postal"]
-    assert [q["id"] for q in cfg["questions"]] == ["occupation", "p_state", "p_zip", "p_children"]
-    assert _landing(client, pid="3")["ask"] == ["dob"] and _landing(client, pid="4")["ask"] == ["dob"]
-    # no project of their own: what the live studies screen on
-    routed = _landing(client, route="1")
-    assert routed["ask"] == ["dob", "state", "city", "postal", "gender"]
-    assert "p_children" in [q["id"] for q in routed["questions"]]
+    for pid in ("1", "2"):                                   # same questions whichever link they open
+        cfg = _landing(client, pid=pid)
+        assert cfg["ask"] == ["dob", "city", "gender"]
+        assert [q["id"] for q in cfg["questions"]] == ["occupation", "p_city"]   # no US, no paused study
     # ad traffic keeps its base profile
-    assert _landing(client, pid="3", vid="5725")["ask"] == ["dob", "state", "city", "gender"]
+    assert _landing(client, pid="1", vid="5725")["ask"] == ["dob", "state", "city", "gender"]
+
+
+def test_study_reached_after_a_terminate_has_its_answers(env):
+    """Rid test123, 2026-12-21: gender was not asked on 72920, so 24842 (men) was skipped."""
+    client, _, projects, _ = env
+    projects.docs += [_project("72920", routing=True),
+                      _project("24842", routing=True, qualification={"enabled": True, "genders": ["f"]})]
+    assert "gender" in _landing(client, country="US", pid="72920")["ask"]
+    rid = _store(client, pid="72920").json()["id"]
+    loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+    assert loc.startswith("https://client.example/24842")
 
 
 def test_visitor_from_another_country_is_asked_for_their_own_countrys_studies(env, monkeypatch):
@@ -407,11 +408,14 @@ def test_visitor_from_another_country_is_asked_for_their_own_countrys_studies(en
 def test_preview_is_what_the_landing_page_asks(env):
     client, _, projects, _ = env
     qual = {"enabled": True, "ageRanges": [{"min": 18, "max": 40}], "cities": "Pune", "employment": ["student"], "nccs": ["A1"]}
-    projects.docs.append(_project("1", country="IN", qualification=qual))
+    projects.docs += [_project("1", country="IN", routing=True, qualification=qual),
+                      _project("2", country="IN", routing=True, qualification={"enabled": True, "genders": ["m"]})]
     cfg = _landing(client, pid="1")
-    preview = client.post("/api/routing/question-preview", json={"countryCode": "IN", "qualification": qual}).json()
-    assert preview == {"ask": cfg["ask"], "questions": cfg["questions"]}
-    assert preview["ask"] == ["dob", "city"]
+    preview = client.post("/api/routing/question-preview",
+                          json={"countryCode": "IN", "qualification": qual, "surveyNo": "1"}).json()
+    assert preview["ask"] == cfg["ask"] == ["dob", "city", "gender"]
+    assert preview["questions"] == cfg["questions"]
+    assert preview["own"] == ["dob", "city", "employment", "p_city"]   # gender is for study 2
 
 
 def test_the_panel_gender_question_is_the_gender_criterion():

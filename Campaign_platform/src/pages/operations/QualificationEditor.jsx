@@ -45,7 +45,7 @@ function PlacePicker({ title, noun, groups, value, onChange, defaultOpen }) {
   const shown = groups.map((g) => ({ ...g, items: g.items.filter(match) })).filter((g) => g.items.length);
   return (
     <div className="qe-group" role="group" aria-label={title}>
-      <span className="qe-group-label">{title} <small>({chosen.length ? `${chosen.length} selected` : `none selected = any ${noun}, not asked`})</small></span>
+      <span className="qe-group-label">{title} <small>({chosen.length ? `${chosen.length} selected` : `none selected = any ${noun}`})</small></span>
       {chosen.map((c) => (
         <button key={c} type="button" className={`qe-chip qe-picked${labelOf[c] ? "" : " is-unknown"}`}
           aria-label={`Remove ${c}`} onClick={() => toggle(c)}>
@@ -111,9 +111,9 @@ const isCovered = (id, country) => COVERED_PANEL_QUESTIONS[id] === true || COVER
 
 // Exactly what a respondent sees, in order: the server runs the entry page's own
 // question builder on the unsaved form.
-function EntryPreview({ country, qualification }) {
+function EntryPreview({ country, qualification, surveyNo }) {
   const [state, setState] = useState({ data: null, failed: false });
-  const body = JSON.stringify({ countryCode: country, qualification });
+  const body = JSON.stringify({ countryCode: country, qualification, surveyNo });
   useEffect(() => {
     let live = true;
     const timer = setTimeout(() => {
@@ -129,6 +129,7 @@ function EntryPreview({ country, qualification }) {
   const { data, failed } = state;
   const always = new Set(["country", "consent", "dob"]);
   const placeIds = new Set(["p_state", "p_city", "p_zip"]); // shown as their own steps
+  const own = new Set(data?.own || []);
   const rows = data ? [
     ...entrySteps(data.ask).filter((s) => s !== "email").map((s) => ({ id: s, text: STEP_TEXT[s](countryName(country)), always: always.has(s) })),
     ...data.questions.filter((q) => !placeIds.has(q.id)).map((q) => ({ id: q.id, text: q.text })),
@@ -141,10 +142,11 @@ function EntryPreview({ country, qualification }) {
       {!data && !failed && <small className="pp-hint">Loading…</small>}
       {data && (
         <ol>
-          {rows.map((r) => <li key={r.id}>{r.text}{r.always && <small> always asked</small>}</li>)}
+          {rows.map((r) => <li key={r.id}>{r.text}<small> {r.always ? "always asked" : own.has(r.id) ? "set on this project" : "set on another live project"}</small></li>)}
         </ol>
       )}
       <small className="pp-hint">
+        Everyone is asked what all live projects in the country need, so a respondent terminated here can go on to the next one.
         Date of birth is always asked because under-18s are never sent to a survey. Panel members skip what their profile
         already answers. Ad traffic is also asked state, city, gender and contact details.
       </small>
@@ -544,7 +546,7 @@ export default function QualificationEditor({ formData, setFormData }) {
         </div>
       )}
 
-      <EntryPreview country={country} qualification={qual} />
+      <EntryPreview country={country} qualification={qual} surveyNo={formData.surveyNo} />
 
       <div className="qe-routing">
         <label className="qe-toggle">

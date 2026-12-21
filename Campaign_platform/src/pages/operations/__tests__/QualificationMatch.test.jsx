@@ -18,7 +18,7 @@ vi.mock("../../../utils/api", () => ({
       const q = (id, text) => ({ id, section: "About you", type: "single", countries: { IN: { text, options: [{ code: 1, label: "Yes" }, { code: 2, label: "No" }] } } });
       return json({ available: true, questions: [q("CORE_03", "Panel gender"), q("CORE_11", "Marital status"), q("CORE_20", "Household items")] });
     }
-    if (url.includes("question-preview")) { api.preview = JSON.parse(opts.body); return json({ ask: ["dob", "city"], questions: [{ id: "p_city", text: "x" }, { id: "q_1", text: "Do you drive?" }] }); }
+    if (url.includes("question-preview")) { api.preview = JSON.parse(opts.body); return json({ own: ["dob", "city", "p_city"], ask: ["dob", "city"], questions: [{ id: "p_city", text: "x" }, { id: "q_1", text: "Do you drive?" }] }); }
     return json({});
   },
   publicFetch: (url, opts) => {
@@ -70,6 +70,8 @@ describe("Qualifications page", () => {
     const items = [...document.querySelectorAll(".qe-preview li")].map((li) => li.firstChild.textContent);
     expect(items).toEqual(["Are you currently living in India?", "Ready to start the survey?", "What is your date of birth?",
       "Which city do you live in?", "Do you drive?", "Security check (a simple question to stop bots)"]);
+    const notes = [...document.querySelectorAll(".qe-preview li small")].map((s) => s.textContent.trim());
+    expect(notes.slice(3)).toEqual(["set on this project", "set on another live project", "always asked"]);
   });
 
   it("cleans older projects", () => {
