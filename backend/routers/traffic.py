@@ -581,8 +581,28 @@ async def _handle_project_survey_callback(
                 return _thank_you_response()
             return RedirectResponse(url=f"{FRONTEND_URL}/survey-error?error=not_found")
 
+        # A complete we do not accept (too fast, or after a terminate): ends as a
+        # security terminate at the vendor; the client's own answer is kept in clientStatus.
+        fraud_stop = ""
+        if is_complete and traffic_record.get("surveySource") == "PROJECT":
+            try:
+                fraud_project = None
+                if traffic_record.get("projectId"):
+                    fraud_project = await get_async_collection(DB_EMAIL_AUTOMATION, COL_PROJECTS).find_one(
+                        {"_id": ObjectId(traffic_record["projectId"])}, {"loi": 1})
+                fraud_stop = sfw_quality.completion_fraud(traffic_record, fraud_project)
+            except Exception as f_err:
+                print(f"[warn] completion check skipped for {rid}: {f_err}")
+        if fraud_stop:
+            print(f"[fraud] complete refused for {rid}: {fraud_stop}")
+            outcome, is_complete = "security", False
+            new_status, rd_field = status_map[outcome]
+            fallback_url = f"{FRONTEND_URL}/survey-error"
+
         # 2. Update traffic record status
         update_fields = {
+            **({"clientStatus": "COMPLETE", "fraudStop": fraud_stop,
+                "sfwFlags": sorted({*(traffic_record.get("sfwFlags") or []), fraud_stop})} if fraud_stop else {}),
             "status": new_status,
             "updatedAt": datetime.utcnow(),
             "projectCallbackUrl": str(request.url),
@@ -1754,6 +1774,13 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                     country_ok = not (survey_routing.country_routing_enabled()
                                       and project_cc and ip_country and project_cc != ip_country)
                     qual_ok, reasons = survey_routing.evaluate(project_doc, answers, profile, bank)
+                    try:  # one entry per person and per IP; a repeat goes on to another live study
+                        repeat = await asyncio.wait_for(survey_routing.repeat_entry(
+                            async_url_collection, projects_col, record, project_doc), timeout=3.0)
+                        if repeat:
+                            qual_ok, reasons = False, reasons + [repeat]
+                    except Exception as rep_err:
+                        print(f"[warn] repeat-entry check skipped for {traffic_id}: {rep_err}")
                     if survey_routing.project_qualification(project_doc, bank)["enabled"] or not (country_ok and qual_ok):
                         prescreen = {"surveyNo": str(project_doc.get("surveyNo")), "passed": country_ok and qual_ok,
                                      "reasons": ([] if country_ok else ["country"]) + reasons,

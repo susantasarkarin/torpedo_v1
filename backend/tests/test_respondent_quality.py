@@ -184,7 +184,22 @@ def test_reentry_after_terminate_with_changed_answers_is_blocked(col):
                profilingData={"birthday_year": 1985, "birthday_month": 5, "birthday_day": 4, "gender": "male"})
     out = _score(col, doc)
     assert {"reentry", "reentry_after_terminate", "answer_change"} <= set(out["sfwFlags"])
-    assert out["sfwScore"] == 100 - 35 - 20 - 30 and out["sfwBand"] == "block"
+    # the birth year moved too (-40), so the score bottoms out
+    assert "age_changed" in out["sfwFlags"] and out["sfwScore"] == 0 and out["sfwBand"] == "block"
+
+
+def test_same_browser_with_another_birth_year_is_flagged_in_any_study(col):
+    other = {"birthday_year": 1985, "birthday_month": 5, "birthday_day": 4, "gender": "male"}
+    _rec(col, sfwVisitorId="visitor-0009", assignedSurveyId="111")
+    assert "age_changed" in _score(col, _rec(col, sfwVisitorId="visitor-0009", profilingData=other))["sfwFlags"]
+    # same age again, another browser, a panel member, or an old entry: nothing
+    _rec(col, sfwVisitorId="visitor-0010", assignedSurveyId="111")
+    assert "age_changed" not in _score(col, _rec(col, sfwVisitorId="visitor-0010"))["sfwFlags"]
+    assert "age_changed" not in _score(col, _rec(col, sfwVisitorId="visitor-0011", profilingData=other))["sfwFlags"]
+    assert "age_changed" not in _score(
+        col, _rec(col, sfwVisitorId="visitor-0010", profilingData=other, panelId="PM1"))["sfwFlags"]
+    _rec(col, sfwVisitorId="visitor-0012", assignedSurveyId="111", createdAt=datetime.utcnow() - timedelta(days=40))
+    assert "age_changed" not in _score(col, _rec(col, sfwVisitorId="visitor-0012", profilingData=other))["sfwFlags"]
 
 
 def test_fbp_and_vendor_rid_are_identity_keys(col):
@@ -363,12 +378,12 @@ def test_store_records_cloudflare_country(app_env, monkeypatch):
     assert rec["cfIpCountry"] == "SG" and "geo_mismatch" in rec["sfwFlags"]
 
 
-def _store(client, visitor="visitor-0001", rid="r1"):
+def _store(client, visitor="visitor-0001", rid="r1", webdriver=False):
     return client.post("/api/store", json={
         "url": "https://torpedo.cogentixresearch.com/takesurvey",
         "params": {"api": "false", "pid": "65806", "vid": "5725", "cc": "IN", "rid": rid},
         "clientIp": "1.2.3.4", "sfwVisitorId": visitor,
-        "botSignals": {"webdriver": False, "headlessUA": False, "languages": 2},
+        "botSignals": {"webdriver": webdriver, "headlessUA": False, "languages": 2},
         "birthday_day": 4, "birthday_month": 5, "birthday_year": 1990, "gender": "male",
     }).json()
 
@@ -376,30 +391,36 @@ def _store(client, visitor="visitor-0001", rid="r1"):
 def test_store_flag_only_scores_but_never_blocks(app_env, monkeypatch):
     client, col, _ = app_env
     monkeypatch.setenv("SFW_SCORE_ENABLED", "true")
-    col.docs.append({"_id": ObjectId(), "surveySource": "PROJECT", "assignedSurveyId": "65806",
-                     "sfwVisitorId": "visitor-0001", "status": "COMPLETE", "createdAt": datetime.utcnow()})
 
-    out = _store(client)
+    out = _store(client, webdriver=True)
 
     assert out["allocation_success"] is True  # flag-only: still sent to the client
     rec = next(d for d in col.docs if d.get("respondentId") == "r1")
-    assert rec["sfwVisitorId"] == "visitor-0001" and "already_completed" in rec["sfwFlags"]
-    assert rec["sfwBand"] == "block" and rec["status"] == "INCOMPLETE"
+    assert rec["sfwVisitorId"] == "visitor-0001" and "bot_webdriver" in rec["sfwFlags"]
+    assert rec["sfwBand"] == "review" and rec["status"] == "INCOMPLETE"
 
 
 def test_store_enforce_turns_block_band_away(app_env, monkeypatch):
     client, col, _ = app_env
     monkeypatch.setenv("SFW_SCORE_ENABLED", "true")
     monkeypatch.setenv("SFW_SCORE_ENFORCE", "true")
-    col.docs.append({"_id": ObjectId(), "surveySource": "PROJECT", "assignedSurveyId": "65806",
-                     "sfwVisitorId": "visitor-0001", "status": "COMPLETE", "createdAt": datetime.utcnow()})
 
-    out = _store(client)
+    out = _store(client, webdriver=True)
 
     assert out["allocation_success"] is False and out["entry_link"] == ""
     assert out["allocation_error"] == "No survey available"
     rec = next(d for d in col.docs if d.get("respondentId") == "r1")
     assert rec["status"] == "SFW_BLOCKED"
+
+
+def test_repeat_entry_is_kept_out_before_scoring(app_env):
+    """Same browser, or anyone on the same IP, in a study already entered (2026-12-21)."""
+    client, col, _ = app_env
+    assert _store(client)["allocation_success"] is True
+    for visitor, rid in (("visitor-0001", "r2"), ("visitor-0002", "r3")):
+        out = _store(client, visitor=visitor, rid=rid)
+        assert out["allocation_success"] is False and out["entry_link"] == ""
+        assert next(d for d in col.docs if d.get("respondentId") == rid)["status"] == "NOT_ROUTED"
 
 
 def test_store_disabled_does_not_score(app_env):
@@ -434,7 +455,10 @@ def test_enforcement_turns_away_duplicates_and_bots_not_reentry(monkeypatch):
     assert rq.should_block({"sfwBand": "good", "sfwFlags": ["bot_webdriver"]})
     # a low band alone is not a reason: re-routing and shared phones cause these
     assert not rq.should_block({"sfwBand": "block", "sfwFlags": ["reentry", "reentry_after_terminate",
-                                                                 "answer_change", "terminate_history"]})
+                                                                 "visitor_velocity", "terminate_history"]})
+    # changed answers, a client reject elsewhere and bad IPs are (2026-12-21)
+    for flag in ("answer_change", "age_changed", "prior_client_reject", "vpn_proxy", "ip_high_fraud", "ip_velocity_high"):
+        assert rq.should_block({"sfwBand": "good", "sfwFlags": [flag]}), flag
     assert not rq.should_block(None)
 
 

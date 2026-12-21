@@ -44,6 +44,8 @@ PENALTIES = {
     "reentry": 35,                # same person entered this project before
     "reentry_after_terminate": 20,  # ...and was terminated / over quota (on top of reentry)
     "answer_change": 30,          # DOB/gender differs from their earlier entry
+    "age_changed": 40,            # same browser gave another birth year in the last 30 days
+    "complete_after_terminate": 60,  # a complete for someone the client had terminated
     "device_ip_repeat": 10,       # same device+IP in this project (weak: shared phones/NAT)
     "bot_webdriver": 60,
     "bot_headless": 60,
@@ -82,10 +84,16 @@ def is_enforced() -> bool:
 # one vendor and all carrying "reentry" -- a band cut-off would have turned
 # away 36% of completes. But 348 of those completes were "already_completed":
 # the same browser had completed that same project before (27% of all
-# completes), which clients reject at reconciliation. Re-entry after a
-# terminate, answer changes and velocity stay flags (re-routing and shared
-# phones produce them innocently). Override with SFW_ENFORCE_FLAGS (comma list).
-DEFAULT_ENFORCE_FLAGS = ("already_completed", "bot_webdriver", "bot_headless", "tor", "datacenter_ip")
+# completes), which clients reject at reconciliation. Velocity stays a flag
+# (re-routing and shared phones produce it innocently). Override with SFW_ENFORCE_FLAGS (comma list).
+# 2026-12-21 (owner: block repeats and "any other fraudulent activities"): added the
+# signals that cost few completes -- 14 days, 3,576 entries, 449 completes. Left as flags:
+# terminate_history (10 completes) and visitor_velocity (4), which re-routing causes itself;
+# reentry and geo_mismatch, because survey_routing keeps those people out of that one study
+# (repeat_entry / country check) and still offers them the others.
+DEFAULT_ENFORCE_FLAGS = ("already_completed", "bot_webdriver", "bot_headless", "tor", "datacenter_ip",
+                         "answer_change", "age_changed", "prior_client_reject",
+                         "vpn_proxy", "ip_high_fraud", "ip_velocity_high")
 
 
 def enforce_flags() -> set:
@@ -355,6 +363,18 @@ async def score_entry(collection, record_id, project_doc: Optional[Dict[str, Any
         ):
             flags.append("device_ip_repeat")
 
+    # Same browser, another birth year: ages changed to get into studies. Not panel
+    # members, whose date of birth comes from their profile.
+    year = _profile(record)[0]
+    if record.get("sfwVisitorId") and year and not str(record.get("panelId") or "").strip():
+        for past in await collection.find(
+                {"sfwVisitorId": record["sfwVisitorId"], "_id": {"$ne": record_id}},
+                {"profilingData": 1, "createdAt": 1}).limit(100).to_list(length=100):
+            if (isinstance(past.get("createdAt"), datetime) and past["createdAt"] >= now - timedelta(days=30)
+                    and _profile(past)[0] not in (None, "", year)):
+                flags.append("age_changed")
+                break
+
     # 3. Bot signals from the browser
     signals = record.get("sfwSignals") or {}
     if signals.get("webdriver"):
@@ -414,6 +434,26 @@ async def score_entry(collection, record_id, project_doc: Optional[Dict[str, Any
         result["sfwIpIntel"] = intel
     await collection.update_one({"_id": record_id}, {"$set": result})
     return result
+
+
+def completion_fraud(record: Dict[str, Any], project_doc: Optional[Dict[str, Any]]) -> str:
+    """Why a client's "complete" is not accepted, or "" (owner, 2026-12-21):
+      complete_after_terminate  the client had already ended this person (or we had)
+      speeder                   finished in under a third of the project's LOI
+    A refused one stays refused when the page is opened again. FRAUD_STOP_COMPLETES=false = off."""
+    if not _truthy(os.getenv("FRAUD_STOP_COMPLETES", "true")):
+        return ""
+    if record.get("fraudStop"):
+        return str(record["fraudStop"])
+    if record.get("status") in DONE_BAD | {"SECURITY_TERMINATED", "SFW_BLOCKED"}:
+        return "complete_after_terminate"
+    if record.get("status") == "COMPLETE" or not isinstance(record.get("createdAt"), datetime):
+        return ""
+    try:
+        loi_min = float(str((project_doc or {}).get("loi") or "").strip())
+    except ValueError:
+        return ""
+    return "speeder" if (datetime.utcnow() - record["createdAt"]).total_seconds() < loi_min * 60 / 3 else ""
 
 
 async def score_completion(collection, record: Dict[str, Any], project_doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

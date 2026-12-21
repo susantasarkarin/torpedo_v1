@@ -41,6 +41,7 @@ Entry tracking (url_parameters.entryType): pid_link (panel / vendor link to one 
 Switches (backend/.env):
   SURVEY_ROUTING_ENABLED   router links + re-routing after terminate / quota (default off)
   COUNTRY_ROUTING_ENABLED  IP country must match the project's country (default off)
+  IP_DUPLICATE_CHECK       one entry per IP address per study (default on)
   ROUTING_MAX_ATTEMPTS     surveys one respondent may be offered (default 3); our own
                            (api=false) studies use adhoc_max_attempts() instead
 """
@@ -533,6 +534,31 @@ async def _already_in(url_col, record: Dict[str, Any], survey_nos: List[str]) ->
         {"assignedSurveyId": {"$in": survey_nos}, "_id": {"$ne": record.get("_id")}, "$or": clauses}, {"_id": 1}))
 
 
+def ip_duplicate_check() -> bool:
+    return str(os.getenv("IP_DUPLICATE_CHECK", "true")).strip().lower() not in {"0", "false", "no", "off"}
+
+
+async def taken_from_ip(url_col, record: Dict[str, Any]) -> set:
+    """Surveys anyone already entered from this respondent's IP address, whatever the
+    outcome: one entry per IP per study (owner, 2026-12-21). Filtered on the IP alone, so
+    Mongo uses the clientIp index."""
+    ip = str(record.get("clientIp") or "").strip()
+    if not ip or not ip_duplicate_check():
+        return set()
+    docs = await url_col.find({"clientIp": ip}, {"assignedSurveyId": 1}).to_list(length=5000)
+    return {str(d["assignedSurveyId"]) for d in docs if d.get("assignedSurveyId") and d.get("_id") != record.get("_id")}
+
+
+async def repeat_entry(url_col, projects_col, record: Dict[str, Any], project: Dict[str, Any]) -> str:
+    """Why this person may not enter the project their link opens: "already_taken" (same
+    browser / respondent id), "ip_repeat", or "" -- counting every supplier's link to the study."""
+    links = await links_by_study(projects_col, [project])
+    nos = {str(project.get("surveyNo") or "")} | {n for v in links.values() for n in v}
+    if await _already_in(url_col, record, sorted(nos)):
+        return "already_taken"
+    return "ip_repeat" if nos & await taken_from_ip(url_col, record) else ""
+
+
 async def eligible_projects(
     url_col, projects_col, record: Dict[str, Any], country: str, exclude: List[str],
     objective: str = "balanced", same_country_any_live: bool = False, entered: Optional[List[str]] = None,
@@ -547,10 +573,11 @@ async def eligible_projects(
     out = []
     projects = await routable_projects(projects_col, country, same_country_any_live)
     studies = await links_by_study(projects_col, projects)
+    ip_taken = await taken_from_ip(url_col, record)
     for project in projects:
         survey_no = str(project.get("surveyNo") or "")
         links = studies.get(_client_link(project)) or [survey_no]
-        if not survey_no or survey_no in exclude or set(links) & set(entered or []):
+        if not survey_no or survey_no in exclude or set(links) & (set(entered or []) | ip_taken):
             continue
         ok, _ = evaluate(project, answers, profile, bank)
         if not ok or await is_full(url_col, project) or await _already_in(url_col, record, links):

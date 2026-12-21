@@ -11,6 +11,8 @@ const FLAG_LABELS = {
   reentry_after_terminate: "Re-entered after terminate",
   answer_change: "Changed DOB / gender",
   device_ip_repeat: "Same device + IP again",
+  age_changed: "Same browser, different age",
+  complete_after_terminate: "Complete after a terminate",
   bot_webdriver: "Automated browser",
   bot_headless: "Headless browser",
   bot_no_languages: "No browser languages",

@@ -3,7 +3,7 @@ Survey qualification & routing engine (services/survey_routing.py) and its wirin
 landing config, /api/store (pid links, router links, country, Paid Ads PII) and
 re-routing after client terminate / quota-full / security terminate.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 from bson import ObjectId
@@ -112,13 +112,13 @@ def env(monkeypatch):
     return TestClient(app), url_col, projects, db
 
 
-def _store(client, pid="80419", vid="5068", rid="v-1", country="US", answers=None, pii=None, route=False, visitor="visitor-0001", **params):
+def _store(client, pid="80419", vid="5068", rid="v-1", country="US", answers=None, pii=None, route=False, visitor="visitor-0001", ip="1.2.3.4", **params):
     p = {"api": "false", "vid": vid, "cc": "US", "rid": rid, **params}
     if route:
         p["route"] = "1"
     else:
         p["pid"] = pid
-    body = {"params": p, "clientIp": "1.2.3.4", "sfwVisitorId": visitor, "qualification": answers or {},
+    body = {"params": p, "clientIp": ip, "sfwVisitorId": visitor, "qualification": answers or {},
             "birthday_day": 1, "birthday_month": 1, "birthday_year": date.today().year - 40, "gender": "f"}
     if pii:
         body["pii"] = pii
@@ -456,8 +456,8 @@ def test_question_bank_create_use_and_archive(env, monkeypatch):
     cfg = client.get("/api/routing/landing", params={"pid": "80419", "vid": "5068"}, headers={"CF-IPCountry": "US"}).json()
     assert [x["text"] for x in cfg["questions"]] == ["Do you wear a uniform at work?"]
     assert _store(client, answers={q["id"]: "Yes"}).json()["allocation_success"] is True
-    assert _store(client, rid="v-2", visitor="visitor-0002", answers={q["id"]: "No"}).json()["allocation_success"] is False
-    assert _store(client, pid="80420", rid="v-3", visitor="visitor-0003", answers={q["id"]: "No"}).json()["allocation_success"] is True
+    assert _store(client, rid="v-2", visitor="visitor-0002", ip="1.2.3.5", answers={q["id"]: "No"}).json()["allocation_success"] is False
+    assert _store(client, pid="80420", rid="v-3", visitor="visitor-0003", ip="1.2.3.6", answers={q["id"]: "No"}).json()["allocation_success"] is True
 
     lib = client.get("/api/routing/question-library").json()
     assert [b["id"] for b in lib["bank"]] == [q["id"]]
@@ -465,7 +465,7 @@ def test_question_bank_create_use_and_archive(env, monkeypatch):
     archived = client.get("/api/routing/question-library").json()["bank"][0]
     assert archived["active"] is False
     # archived questions keep working for projects that already use them
-    assert _store(client, rid="v-4", visitor="visitor-0004", answers={q["id"]: "Yes"}).json()["allocation_success"] is True
+    assert _store(client, rid="v-4", visitor="visitor-0004", ip="1.2.3.7", answers={q["id"]: "Yes"}).json()["allocation_success"] is True
 
 
 def test_unknown_bank_reference_is_ignored():
@@ -580,6 +580,77 @@ def test_a_test_link_visits_every_live_study_despite_earlier_tests(env):
         seen.append(no)
     assert seen[0] == "101" and sorted(seen) == ["101", "102", "103", "104"]
     assert loc.startswith("https://vendor.example/term")
+
+
+# --- repeats and fraud stops (2026-12-21) ---------------------------------------------
+
+def _past(survey_no, status="TERMINATED", ip="1.2.3.4", visitor="someone-else"):
+    return {"_id": ObjectId(), "assignedSurveyId": survey_no, "sfwVisitorId": visitor, "clientIp": ip, "status": status}
+
+
+@pytest.mark.parametrize("past,reason", [
+    (_past("102"), "ip_repeat"), (_past("102", "COMPLETE"), "ip_repeat"), (_past("102", "INCOMPLETE"), "ip_repeat"),
+    (_past("102", ip="9.9.9.9", visitor="visitor-0001"), "already_taken")])
+def test_a_repeat_goes_to_the_next_study(env, past, reason):
+    client, url_col, projects, _ = env
+    same = "https://client.example/study-a?uid="
+    projects.docs += [_project("101", routing=True, liveLink=same),
+                      _project("102", routing=True, priority=1, liveLink=same), _project("103", routing=True, priority=2)]
+    url_col.docs.append(past)                                 # same client study by another supplier's link
+    out = _store(client, pid="101").json()
+    assert out["survey_id"] == "103"
+    assert next(d for d in url_col.docs if str(d["_id"]) == out["id"])["prescreen"]["reasons"] == [reason]
+
+
+def test_ip_check_also_applies_after_a_terminate_and_ends_at_the_vendor(env):
+    client, url_col, projects, _ = env
+    projects.docs += [_project("101", routing=True), _project("102", routing=True)]
+    url_col.docs.append(_past("102"))
+    rid = _store(client, pid="101").json()["id"]
+    loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+    assert loc.startswith("https://vendor.example/term")
+
+
+def test_another_ip_or_the_switch_lets_people_in(env, monkeypatch):
+    client, url_col, projects, _ = env
+    projects.docs.append(_project("101"))
+    url_col.docs.append(_past("101", ip="9.9.9.9"))
+    assert _store(client, pid="101").json()["survey_id"] == "101"
+    assert _store(client, pid="101", rid="v-2", visitor="visitor-0002").json()["allocation_success"] is False
+    monkeypatch.setenv("IP_DUPLICATE_CHECK", "false")
+    assert _store(client, pid="101", rid="v-3", visitor="visitor-0003").json()["survey_id"] == "101"
+
+
+def _finish(client, url_col, projects, minutes, status="INCOMPLETE", loi="12"):
+    projects.docs.append(_project("101", loi=loi))
+    rid = _store(client, pid="101").json()["id"]
+    doc = next(d for d in url_col.docs if str(d["_id"]) == rid)
+    doc.update(createdAt=datetime.utcnow() - timedelta(minutes=minutes), status=status)
+    go = lambda: client.get("/surveycomplete", params={"rid": rid}, follow_redirects=False).headers["location"]
+    return go, doc
+
+
+def test_speeder_complete_is_refused_and_stays_refused(env):
+    client, url_col, projects, _ = env
+    go, doc = _finish(client, url_col, projects, minutes=3)      # under a third of 12 minutes
+    assert go().startswith("https://vendor.example/term")
+    assert (doc["status"], doc["clientStatus"], doc["fraudStop"]) == ("SECURITY_TERMINATED", "COMPLETE", "speeder")
+    doc["createdAt"] = datetime.utcnow() - timedelta(minutes=30)  # reloads the complete page later
+    assert go().startswith("https://vendor.example/term") and doc["fraudStop"] == "speeder"
+
+
+@pytest.mark.parametrize("minutes,loi", [(5, "12"), (1, "")])
+def test_normal_complete_still_counts(env, minutes, loi):
+    client, url_col, projects, _ = env
+    go, doc = _finish(client, url_col, projects, minutes=minutes, loi=loi)
+    assert go().startswith("https://vendor.example/done") and doc["status"] == "COMPLETE"
+    assert go().startswith("https://vendor.example/done")        # page reloaded: still a complete
+
+
+def test_complete_after_a_terminate_is_refused(env):
+    client, url_col, projects, _ = env
+    go, doc = _finish(client, url_col, projects, minutes=20, status="TERMINATED")
+    assert go().startswith("https://vendor.example/term") and doc["fraudStop"] == "complete_after_terminate"
 
 
 @pytest.mark.parametrize("status,reason", [("live", "country"), ("pause", "project_closed"), ("close", "project_closed")])
