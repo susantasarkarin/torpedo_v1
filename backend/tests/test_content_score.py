@@ -116,6 +116,9 @@ def test_pages_new_in_the_latest_crawl_join_the_watch():
     ea["seo_audits"].insert_one({"site": DOM, "started_at": NOW - timedelta(days=1), "page_rows": rows + [
         {"url": f"https://{DOM}/markets.html", "status": 200}, {"url": f"https://{DOM}/gone.html", "status": 404},
         {"url": f"https://{DOM}/sitemap.xml", "status": 200}]})
+    # a later crawl that also has the page must not hide it (it is still new within the window)
+    ea["seo_audits"].insert_one({"site": DOM, "started_at": NOW - timedelta(hours=1), "page_rows": rows + [
+        {"url": f"https://{DOM}/markets.html", "status": 200}]})
     watched = C.refresh_watch(gd, DOM, NOW)
     assert [w["key"] for w in watched] == [f"{DOM}/markets.html"]
-    assert watched[0]["why"] == "new page"
+    assert watched[0]["why"] == "new page" and watched[0]["changed_at"] == NOW - timedelta(days=1)

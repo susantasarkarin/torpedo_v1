@@ -223,16 +223,17 @@ def score_pages(data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def new_crawl_pages(ea, domain: str, since: datetime) -> List[tuple]:
-    """Pages the latest crawl found that no earlier crawl had (hand-built pages, not just posts)."""
+    """Pages whose first crawl falls inside the watch window (hand-built pages, not just posts).
+    The very first crawl of a site has nothing to compare against, so its pages never count as new."""
     audits = sorted(ea["seo_audits"].find({"site": domain}, {"page_rows.url": 1, "page_rows.status": 1, "started_at": 1}),
-                    key=lambda a: a.get("started_at") or datetime.min, reverse=True)
-    if len(audits) < 2 or not audits[0].get("started_at") or audits[0]["started_at"] < since:
-        return []      # one crawl only: nothing to compare against, so nothing counts as new
-    old = {url_key(p["url"]) for a in audits[1:] for p in a.get("page_rows") or [] if p.get("url")}
-    return [(p["url"], audits[0]["started_at"], "new page")
-            for p in audits[0].get("page_rows") or []
-            if p.get("url") and p.get("status") in (None, 200) and url_key(p["url"]) not in old
-            and not p["url"].endswith((".txt", ".xml"))]
+                    key=lambda a: a.get("started_at") or datetime.min)
+    first_seen: Dict[str, tuple] = {}
+    for n, a in enumerate(audits):
+        for p in a.get("page_rows") or []:
+            u = p.get("url")
+            if u and p.get("status") in (None, 200) and not u.endswith((".txt", ".xml")):
+                first_seen.setdefault(url_key(u), (u, a.get("started_at"), n))
+    return [(u, at, "new page") for u, at, n in first_seen.values() if n > 0 and at and at >= since]
 
 
 def refresh_watch(gd: Callable, domain: str, now: datetime) -> List[Dict[str, Any]]:
