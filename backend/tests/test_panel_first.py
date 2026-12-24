@@ -224,3 +224,22 @@ def test_panel_member_never_enters_the_same_survey_twice(env, monkeypatch):
     first = store("pr-1", "visitor-p1")["survey_id"]
     second = store("pr-2", "visitor-p2")["survey_id"]
     assert {first, second} == {"81", "82"}
+
+
+def test_shared_mobile_ip_does_not_block_a_member(env, monkeypatch):
+    """2026-12-24: a Dynata respondent on the same Jio IP (1.2.3.4 here) entered the study
+    before; the member never did and still gets it. Vendor traffic keeps the IP rule."""
+    study = "https://client.example/setu?rid="
+    client, url_col, db = _member_env(env, monkeypatch, [_project("501", routing=True, liveLink=study, vendorId="3374"),
+                                                        _project("502", routing=True, liveLink=study)])
+    url_col.docs.append({"assignedSurveyId": "501", "vendorId": "3374", "respondentId": "dyn-1",
+                         "sfwVisitorId": "someone-else", "clientIp": "1.2.3.4", "status": "TERMINATED"})
+    out = _panel_store(client)
+    assert out["allocation_success"] and out["survey_id"] == "502"
+
+
+def test_who_counts_as_a_panel_member_entry():
+    assert r.is_panel_member_record({"vendorId": "2656", "panelId": "SFW795D176F97"})
+    assert not r.is_panel_member_record({"vendorId": "2656", "panelId": "[%PANEL%]"})
+    assert not r.is_panel_member_record({"vendorId": "2656", "panelId": ""})
+    assert not r.is_panel_member_record({"vendorId": "3374", "panelId": "SFW795D176F97"})

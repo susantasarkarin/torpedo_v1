@@ -539,6 +539,14 @@ async def _already_in(url_col, record: Dict[str, Any], survey_nos: List[str]) ->
         {"assignedSurveyId": {"$in": survey_nos}, "_id": {"$ne": record.get("_id")}, "$or": clauses}, {"_id": 1}))
 
 
+def is_panel_member_record(record: Dict[str, Any]) -> bool:
+    """An entry from a SurveyFieldwork Panel member: the Panel's vendor id and a real
+    panel id (not an unreplaced [%PANEL%] macro)."""
+    panel_id = str(record.get("panelId") or "").strip()
+    return (str(record.get("vendorId") or "").strip() == panel_vendor_id()
+            and bool(panel_id) and not panel_id.startswith(("[", "{", "%")))
+
+
 def ip_duplicate_check() -> bool:
     return str(os.getenv("IP_DUPLICATE_CHECK", "true")).strip().lower() not in {"0", "false", "no", "off"}
 
@@ -546,9 +554,13 @@ def ip_duplicate_check() -> bool:
 async def taken_from_ip(url_col, record: Dict[str, Any]) -> set:
     """Surveys anyone already entered from this respondent's IP address, whatever the
     outcome: one entry per IP per study (owner, 2026-12-21). Filtered on the IP alone, so
-    Mongo uses the clientIp index."""
+    Mongo uses the clientIp index.
+    SurveyFieldwork Panel members are exempt (2026-12-24): Indian mobile networks (Jio,
+    Airtel) put many phones behind one IP, so a Dynata respondent's entry blocked a
+    member who had never entered the study. Members stay one entry per study through
+    their panel id, browser id and vendor rid (_already_in)."""
     ip = str(record.get("clientIp") or "").strip()
-    if not ip or not ip_duplicate_check():
+    if not ip or not ip_duplicate_check() or is_panel_member_record(record):
         return set()
     docs = await url_col.find({"clientIp": ip}, {"assignedSurveyId": 1}).to_list(length=5000)
     return {str(d["assignedSurveyId"]) for d in docs if d.get("assignedSurveyId") and d.get("_id") != record.get("_id")}
