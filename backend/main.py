@@ -3765,12 +3765,28 @@ async def create_project(project_data: Dict[str, Any] = Body(...)):
         if isinstance(entry_link, str) and "pid=" in entry_link:
             project_data["entryLink"] = re.sub(r"pid=[^&]*", f"pid={project_data['surveyNo']}", entry_link)
         result = projects_collection.insert_one(project_data)
+        # SFW Panel is every study's default supplier (2026-12-24): a link for any other
+        # supplier also gets the study an SFW Panel link. Never blocks the save.
+        panel_link, made = None, False
+        try:
+            from services import panel_supplier
+            panel_link, made = panel_supplier.ensure_twin(
+                projects_collection, vendors_collection, {**project_data, "_id": result.inserted_id}, generate_survey_no)
+            if made:
+                print(f"[ok] SFW Panel link {panel_link['surveyNo']} added for {project_data['surveyNo']}")
+        except Exception as twin_err:
+            print(f"[warn] SFW Panel link not added for {project_data['surveyNo']}: {twin_err}")
         project_data["_id"] = str(result.inserted_id)
         # Qualifications from the RFQ email when it has a target group (never blocks the save)
         import asyncio as _asyncio
         from services import qualification_autofill
         _asyncio.create_task(qualification_autofill.fill_by_id(project_data["_id"]))
-        return {"message": "Project created successfully", "project": project_data}
+        if panel_link is not None and made:
+            _asyncio.create_task(qualification_autofill.fill_by_id(str(panel_link["_id"])))
+        out = {"message": "Project created successfully", "project": project_data}
+        if panel_link is not None:
+            out["panelLink"] = {"_id": str(panel_link["_id"]), "surveyNo": panel_link["surveyNo"]}
+        return out
     except HTTPException:
         raise
     except Exception as e:
@@ -3828,6 +3844,14 @@ async def update_project(project_id: str, project_data: Dict[str, Any] = Body(..
         if "projectStatus" in project_data:
             from routers import ops_surveys as _ops
             _ops.on_legacy_status_change(project_id, project_data.get("projectStatus"), "classic")
+            # A link set live: its study gets its SFW Panel link if it has none (2026-12-24)
+            if str(project_data.get("projectStatus") or "").strip().lower() == "live":
+                try:
+                    saved = projects_collection.find_one({"_id": ObjectId(project_id)})
+                    if saved:
+                        _ops.panel_twin_for_link(saved, "classic", generate_survey_no)
+                except Exception as twin_err:
+                    print(f"[warn] SFW Panel link not added for {project_id}: {twin_err}")
         # Saved from the Qualifications page (qualificationManual) = the team's own;
         # otherwise fill whatever the RFQ email has that is still empty.
         if not project_data.get("qualificationManual"):

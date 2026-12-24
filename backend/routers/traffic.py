@@ -1812,7 +1812,10 @@ async def store_url_params(request: Request, data: Dict[str, Any] = Body(...)):
                         # live routing-enabled projects without qualifications are included
                         # Ad traffic too (stage 3, 2026-12-05): paid per complete.
                         objective="conversion" if route_reason == "panel_first" or ad_fields.get("paidAds") else "balanced",
-                        same_country_any_live=route_reason == "project_closed"), timeout=5.0)
+                        same_country_any_live=route_reason == "project_closed",
+                        # Panel members: SFW Panel's own links only (default supplier, 2026-12-24)
+                        vendor_only=survey_routing.panel_vendor_id() if route_reason == "panel_first" else None),
+                        timeout=5.0)
                 except Exception as r_err:
                     candidates = []
                     print(f"[warn] routing lookup failed for {traffic_id}: {r_err}")

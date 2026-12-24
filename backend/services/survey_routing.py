@@ -133,6 +133,11 @@ def panel_projects_first(params: Dict[str, Any]) -> bool:
     return routing_enabled() and str(os.getenv("PANEL_PROJECTS_FIRST", "true")).strip().lower() not in {"0", "false", "no", "off"}
 
 
+def panel_vendor_id() -> str:
+    """SurveyFieldwork Panel's vendor id. Panel members enter only through its links (2026-12-24)."""
+    return str(os.getenv("SFW_PANEL_VENDOR_ID", "2656")).strip()
+
+
 def panel_step_by_step(record: Dict[str, Any]) -> bool:
     """SurveyFieldwork Panel members take one step per click (owner, 2026-11-29):
     profile questions, then one of our Operations studies per click while any fits,
@@ -562,10 +567,13 @@ async def repeat_entry(url_col, projects_col, record: Dict[str, Any], project: D
 async def eligible_projects(
     url_col, projects_col, record: Dict[str, Any], country: str, exclude: List[str],
     objective: str = "balanced", same_country_any_live: bool = False, entered: Optional[List[str]] = None,
+    vendor_only: Optional[str] = None,
 ) -> List[Tuple[Dict[str, Any], List[str]]]:
     """Eligible routable projects for this respondent, best first (services/survey_allocation.py).
     objective="conversion" ranks by chance of completing alone (Panel members).
-    entered: surveys already taken in this session; their studies are out under any supplier link."""
+    entered: surveys already taken in this session; their studies are out under any supplier link.
+    vendor_only: only that supplier's links (Panel members: SFW Panel's, 2026-12-24). Entries
+    under the study's other links still count as taken."""
     from services import survey_allocation
     answers = record.get("qualificationAnswers") or {}
     profile = record.get("profilingData") or {}
@@ -578,6 +586,8 @@ async def eligible_projects(
         survey_no = str(project.get("surveyNo") or "")
         links = studies.get(_client_link(project)) or [survey_no]
         if not survey_no or survey_no in exclude or set(links) & (set(entered or []) | ip_taken):
+            continue
+        if vendor_only and str(project.get("vendorId") or "").strip() != vendor_only:
             continue
         ok, _ = evaluate(project, answers, profile, bank)
         if not ok or await is_full(url_col, project) or await _already_in(url_col, record, links):
@@ -681,7 +691,8 @@ async def next_attempt(url_col, projects_col, record: Dict[str, Any], outcome: s
     # Ad traffic: rank by chance of completing -- we pay the ad platform per complete (stage 3).
     tried = list(session.get("tried") or [])
     candidates = await eligible_projects(url_col, projects_col, record, country, tried, entered=tried,
-                                         objective="conversion" if record.get("paidAds") else "balanced")
+                                         objective="conversion" if record.get("paidAds") else "balanced",
+                                         vendor_only=panel_vendor_id() if record.get("panelFirst") else None)
     if not candidates:
         await close_attempt(db, session_id, rid, outcome, final=True)
         return None

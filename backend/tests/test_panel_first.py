@@ -28,6 +28,8 @@ MEMBER = {"birthday_day": 1, "birthday_month": 1, "birthday_year": date.today().
 def _member_env(env, monkeypatch, projects_list):
     client, url_col, projects, db = env
     monkeypatch.setenv("SURVEY_ROUTING_ENABLED", "true")
+    for doc in projects_list:                 # members enter only through SFW Panel links (2026-12-24)
+        doc.setdefault("vendorId", "2656")
     projects.docs += projects_list
     async def member(_pid):
         return MEMBER
@@ -139,6 +141,26 @@ def test_security_terminate_never_routes_on(env, monkeypatch):
 def test_switch_off_means_no_survey(env, monkeypatch):
     monkeypatch.setenv("PANEL_PROJECTS_FIRST", "false")
     client, url_col, db = _member_env(env, monkeypatch, [_project("205", routing=True)])
+    assert _no_survey(_panel_store(client))
+
+
+def test_members_enter_only_through_the_sfw_panel_link(env, monkeypatch):
+    """SFW Panel is the default supplier (2026-12-24): a study whose only link is another
+    supplier's is not offered; with an SFW Panel link the member goes in through that one."""
+    study = "https://client.example/rbb?rid="
+    dynata = _project("401", routing=True, liveLink=study, vendorId="3374")
+    client, url_col, db = _member_env(env, monkeypatch, [dynata])
+    assert _no_survey(_panel_store(client))
+    db["projects"].docs.append(_project("402", routing=True, liveLink=study, vendorId="2656"))
+    out = _panel_store(client)
+    assert out["allocation_success"] and out["survey_id"] == "402"
+
+
+def test_an_entry_under_another_link_still_counts_as_taken(env, monkeypatch):
+    study = "https://client.example/rbb?rid="
+    client, url_col, db = _member_env(env, monkeypatch, [_project("411", routing=True, liveLink=study, vendorId="3374"),
+                                                        _project("412", routing=True, liveLink=study)])
+    url_col.docs.append({"assignedSurveyId": "411", "panelId": "SFW1", "status": "TERMINATED"})  # routed in before
     assert _no_survey(_panel_store(client))
 
 

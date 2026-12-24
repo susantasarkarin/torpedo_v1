@@ -1633,7 +1633,50 @@ def add_suppliers(survey_id: str, request: Request, body: SupplierAdd, user: str
         out.append(_insert_participation(survey, vendors[vid], vid, no, legacy, price, currency, user))
     for vid in vids:
         out.append(_insert_participation(survey, vendors[vid], vid, None, None, price, currency, user))
+    out += attach_panel_twin(survey, [legacy for _, _, legacy in resolved], user)
     return {"items": out}
+
+
+def attach_panel_twin(survey: Dict[str, Any], legacies: List[Dict[str, Any]], user: str) -> List[Dict[str, Any]]:
+    """SFW Panel joins every survey as a supplier (owner, 2026-12-24): the SFW Panel link
+    POST /projects/ made beside these links (services/panel_supplier.py). Nothing when
+    the survey already has SFW Panel or there is no such link. Never fails the caller."""
+    try:
+        from services import panel_supplier
+        vid = panel_supplier.panel_vendor_id()
+        sid = str(survey["_id"])
+        if not legacies or any(str(s.get("vendorId") or "").strip() == vid for s in _active_suppliers(sid)):
+            return []
+        vendors = _active_vendor_map([vid])
+        if vid not in vendors:
+            return []
+        for legacy in legacies:
+            twin = panel_supplier.existing_twin(_col(COL_PROJECTS), legacy.get("liveLink"))
+            if not twin:
+                continue
+            if _col(COL_SUPPLIERS).find_one({"legacyProjectId": str(twin["_id"]), "removed": {"$ne": True}}):
+                return []  # already one of another survey's suppliers
+            return [_insert_participation(survey, vendors[vid], vid, str(twin["surveyNo"]), twin, None, "INR", user)]
+    except Exception as err:
+        print(f"[warn] SFW Panel not added as a supplier of survey {survey.get('_id')}: {err}")
+    return []
+
+
+def panel_twin_for_link(legacy: Dict[str, Any], user: str, new_survey_no) -> Optional[Dict[str, Any]]:
+    """Make sure this link's study has an SFW Panel link, and that it is a supplier of the
+    survey this link belongs to. For a link set live (PUT /projects/{id}) and the backfill
+    (scripts/add_panel_supplier.py). Returns the SFW Panel link or None."""
+    from services import panel_supplier
+    twin, _made = panel_supplier.ensure_twin(_col(COL_PROJECTS), _col(COL_VENDORS), legacy, new_survey_no)
+    if twin is None:
+        return None
+    row = _col(COL_SUPPLIERS).find_one({"legacyProjectId": str(legacy["_id"]), "removed": {"$ne": True}})
+    sid = str((row or {}).get("surveyId") or "")
+    survey = _col(COL_OPS_SURVEYS).find_one({"_id": ObjectId(sid), "is_deleted": {"$ne": True}}) \
+        if ObjectId.is_valid(sid) else None
+    if survey:
+        attach_panel_twin(survey, [legacy], user)
+    return twin
 
 
 @router.put("/survey-suppliers/{sid}/link")
