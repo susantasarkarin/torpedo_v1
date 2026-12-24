@@ -104,3 +104,18 @@ def test_job_applications_are_not_enquiries():
     s = C.score_pages(C.gather(gd, DOM, NOW))
     assert s[f"{DOM}/careers.html"]["raw"]["conversions"] is None and s[f"{DOM}/careers.html"]["raw"]["views"] == 1
     assert s[f"{DOM}/"]["raw"]["conversions"] == 1
+
+
+def test_pages_new_in_the_latest_crawl_join_the_watch():
+    d, gd = world()
+    ea = d["email_automation"]
+    rows = [{"url": f"https://{DOM}/", "status": 200}, {"url": f"https://{DOM}/panel.html", "status": 200}]
+    ea["seo_audits"].insert_one({"site": DOM, "started_at": NOW - timedelta(days=8), "page_rows": rows})
+    # one crawl only: nothing counts as new yet
+    assert C.refresh_watch(gd, DOM, NOW - timedelta(days=7)) == []
+    ea["seo_audits"].insert_one({"site": DOM, "started_at": NOW - timedelta(days=1), "page_rows": rows + [
+        {"url": f"https://{DOM}/markets.html", "status": 200}, {"url": f"https://{DOM}/gone.html", "status": 404},
+        {"url": f"https://{DOM}/sitemap.xml", "status": 200}]})
+    watched = C.refresh_watch(gd, DOM, NOW)
+    assert [w["key"] for w in watched] == [f"{DOM}/markets.html"]
+    assert watched[0]["why"] == "new page"

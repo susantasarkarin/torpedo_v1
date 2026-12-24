@@ -112,3 +112,15 @@ def test_queue_only_skips_api_tiers(db, monkeypatch):
     data, tier, att = ladder.escalate_json(task="t", system="s", user="u", schema=SCHEMA, check=lambda d: [],
                                            db=db, cloud_transport=lambda **k: called.append(1))
     assert called == [] and att[-1]["status"] == "queued"
+
+
+def test_second_skip_of_the_same_request_is_final(db):
+    _ask(db)
+    app = FastAPI(); app.include_router(ai_queue.router); c = TestClient(app)
+    h = {"X-AI-Queue-Key": "k1"}
+    for expected in ("pending", "skipped"):
+        rid = c.get("/api/ai-queue/next", headers=h).json()["items"][0]["id"]
+        c.post("/api/ai-queue/answer", headers=h, json={"answers": [{"id": rid, "skip": "sources too thin"}]})
+        doc = db["ai_queue"].find_one({"_id": rid})
+        assert doc["status"] == expected and doc["skip_reason"] == "sources too thin"
+    assert c.get("/api/ai-queue/next", headers=h).json()["items"] == []     # not handed out again

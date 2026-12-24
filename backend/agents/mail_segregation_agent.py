@@ -49,8 +49,25 @@ def _classified_filter(exists: bool = True) -> Dict[str, Any]:
     if exists:
         return {"$or": [{RULE_STATUS_FIELD: {"$exists": True}},
                         {LEGACY_RULE_STATUS_FIELD: {"$exists": True}}]}
-    return {RULE_STATUS_FIELD: {"$exists": False},
-            LEGACY_RULE_STATUS_FIELD: {"$exists": False}}
+    # dotted ".status" (always written with the field) so the query can use
+    # UNCLASSIFIED_INDEX instead of scanning the whole pool, which timed out
+    return {f"{RULE_STATUS_FIELD}.status": {"$exists": False},
+            f"{LEGACY_RULE_STATUS_FIELD}.status": {"$exists": False}}
+
+
+UNCLASSIFIED_INDEX = [(f"{RULE_STATUS_FIELD}.status", 1), (f"{LEGACY_RULE_STATUS_FIELD}.status", 1)]
+_index_ready = False
+
+
+def _ensure_unclassified_index() -> None:
+    global _index_ready
+    if _index_ready:
+        return
+    try:
+        mail_pool_emails.create_index(UNCLASSIFIED_INDEX, name="rule_status_unclassified")
+        _index_ready = True
+    except Exception as e:  # an index problem must not stop classification
+        logger.warning(f"could not create rule_status_unclassified index: {e}")
 
 
 def _segment_expr():
@@ -546,6 +563,7 @@ class MailSegregationAgent:
         """
         try:
             logger.info(f"Starting rule-based mail segregation (strategy={strategy})")
+            _ensure_unclassified_index()
 
             if force_rescan:
                 total_emails = mail_pool_emails.count_documents({})

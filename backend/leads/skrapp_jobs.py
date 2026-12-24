@@ -113,7 +113,14 @@ def refind_bounced(client=None, limit: int = 20, now: Optional[datetime] = None)
             if not camp:
                 rec.update(result="no_campaign", candidate=new)
             else:
-                if lead:
+                holder = ea["leads_enriched"].find_one({"email": new})
+                if holder and (not lead or holder["_id"] != lead["_id"]):
+                    # the new address already belongs to another lead record (unique email index):
+                    # use that record instead of renaming this one, which would fail on every run
+                    ea["leads_enriched"].update_one({"_id": holder["_id"]}, {"$addToSet": {"previous_emails": old},
+                                                                            "$set": {"updated_at": now}})
+                    lead = {**lead, **holder}
+                elif lead:
                     ea["leads_enriched"].update_one({"_id": lead["_id"]}, {
                         "$set": {"email": new, "email_source": "skrapp", "email_status": "Valid",
                                  "email_pattern_confidence": 0.9, "updated_at": now},

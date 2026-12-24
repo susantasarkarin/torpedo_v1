@@ -88,3 +88,16 @@ def test_no_credits_asks_nothing(monkeypatch):
     from leads import skrapp_client
     monkeypatch.setattr(skrapp_client, "email_credits_left", lambda c: 0)
     assert "skipped" in sj.refind_bounced(client, now=NOW)
+
+
+def test_address_already_on_another_lead_record_uses_that_record(monkeypatch):
+    # renaming lead 7 to an address lead 9 already holds broke the unique index on every run
+    client, t = _setup(monkeypatch, {"status": "found", "email": "priya.sharma@acme.com", "quality": "valid"})
+    ea = client["email_automation"]
+    ea["leads_enriched"].docs.append({"_id": 9, "email": "priya.sharma@acme.com", "business": "Survey Fieldwork",
+                                      "name": "Priya Sharma"})
+    renamed = []
+    ea["leads_enriched"].update_one = lambda q, u, upsert=False: renamed.append((q, u))
+    assert sj.refind_bounced(client, now=NOW) == {"fresh_outreach": 1}
+    assert all("email" not in u.get("$set", {}) for _, u in renamed)
+    assert t["outreach_leads_v2"].inserted[0]["lead_id"] == "9"

@@ -71,8 +71,13 @@ def answer(request: Request, data: Dict[str, Any] = Body(...)) -> Dict[str, Any]
             refused += 1
             continue
         if a.get("skip"):
+            # one retry: a second skip of the same exact request is final (it never changes, so
+            # asking again only re-spends the worker's time); the caller sees skip_reason
+            prev = col.find_one({"_id": rid}, {"skips": 1}) or {}
             col.update_one({"_id": rid, "status": {"$in": ["pending", "claimed"]}},
-                           {"$set": {"status": "pending", "skip_reason": str(a["skip"])[:300], "skipped_at": now}})
+                           {"$set": {"status": "skipped" if (prev.get("skips") or 0) >= 1 else "pending",
+                                     "skip_reason": str(a["skip"])[:300], "skipped_at": now},
+                            "$inc": {"skips": 1}})
             skipped += 1
             continue
         ans = a.get("answer")

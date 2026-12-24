@@ -210,3 +210,24 @@ def test_answer_first_structure_is_required():
     assert D.structure_problems(GOOD_BODY) == []
     probs = " | ".join(D.structure_problems("## Introduction\n\n" + "word " * 90 + "[1]"))
     assert "opening paragraph" in probs and "buyer questions" in probs and "Frequently asked" in probs
+
+
+def test_topic_the_writer_refused_is_parked_then_comes_back():
+    d, gd = world()
+    ea = d["email_automation"]
+    gsc(ea, "mystery shopping cost india", 50)
+    calls = []
+
+    def refused(**kw):
+        calls.append(kw)
+        return {"status": "failed", "data": None, "skipped_by_claude": "sources too thin for 700 words"}
+
+    search = lambda q, k=12, source=None: [] if source else passages(6)   # noqa: E731
+    D.run_site(gd, SITE, NOW, search=search, ladder_run=refused, drafts=1)
+    topic = ea["demand_topics"].find_one({"key": D._norm("mystery shopping cost india")})
+    assert topic["status"] == "thin_sources" and "thin" in topic["thin_reason"]
+    D.run_site(gd, SITE, NOW + timedelta(days=1), search=search, ladder_run=refused, drafts=1)
+    assert len(calls) == 1                              # not asked again the next day
+    D.run_site(gd, SITE, NOW + timedelta(days=D.THIN_SOURCES_DAYS + 1), search=search, ladder_run=refused, drafts=1)
+    topic = ea["demand_topics"].find_one({"key": D._norm("mystery shopping cost india")})
+    assert topic["status"] == "open"                    # back in play once the parking period is over

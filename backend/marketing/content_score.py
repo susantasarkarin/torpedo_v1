@@ -222,6 +222,19 @@ def score_pages(data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 # Index watch
 # ---------------------------------------------------------------------------
 
+def new_crawl_pages(ea, domain: str, since: datetime) -> List[tuple]:
+    """Pages the latest crawl found that no earlier crawl had (hand-built pages, not just posts)."""
+    audits = sorted(ea["seo_audits"].find({"site": domain}, {"page_rows.url": 1, "page_rows.status": 1, "started_at": 1}),
+                    key=lambda a: a.get("started_at") or datetime.min, reverse=True)
+    if len(audits) < 2 or not audits[0].get("started_at") or audits[0]["started_at"] < since:
+        return []      # one crawl only: nothing to compare against, so nothing counts as new
+    old = {url_key(p["url"]) for a in audits[1:] for p in a.get("page_rows") or [] if p.get("url")}
+    return [(p["url"], audits[0]["started_at"], "new page")
+            for p in audits[0].get("page_rows") or []
+            if p.get("url") and p.get("status") in (None, 200) and url_key(p["url"]) not in old
+            and not p["url"].endswith((".txt", ".xml"))]
+
+
 def refresh_watch(gd: Callable, domain: str, now: datetime) -> List[Dict[str, Any]]:
     """Pages changed or published in the last WATCH_DAYS days join the watch list (deployed proposals, new posts)."""
     ea = gd(schema.DB)
@@ -237,6 +250,7 @@ def refresh_watch(gd: Callable, domain: str, now: datetime) -> List[Dict[str, An
             added.append((post["published_url"], post["discovered_at"], f"new post: {post.get('title') or ''}"[:120]))
     except Exception:
         pass
+    added += new_crawl_pages(ea, domain, since)
     for url, at, why in added:
         k = url_key(url)
         if not col.find_one({"key": k, "changed_at": {"$gte": at}}):

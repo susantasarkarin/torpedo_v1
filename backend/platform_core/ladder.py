@@ -135,17 +135,23 @@ def _queued_answer(db, task, system, user, schema, check) -> Any:
         return None
 
 
-def _enqueue(db, task, system, user, schema, max_tokens=None) -> None:
+def _enqueue(db, task, system, user, schema, max_tokens=None) -> Optional[str]:
+    """Queue the request for Claude Code. Returns the reason Claude Code gave for skipping
+    this exact request before, if it did (callers can stop asking)."""
     try:
         now = datetime.utcnow()
+        key = _queue_key(task, system, user, schema)
         db["ai_queue"].update_one(
-            {"_id": _queue_key(task, system, user, schema)},
+            {"_id": key},
             {"$setOnInsert": {"task": task, "system": system, "user": user, "schema": schema,
                               "max_tokens": max_tokens, "status": "pending", "created_at": now},
              "$set": {"last_requested_at": now}, "$inc": {"requests": 1}},
             upsert=True)
+        doc = db["ai_queue"].find_one({"_id": key}, {"skip_reason": 1}) or {}
+        return doc.get("skip_reason")
     except Exception as e:
         logger.warning("ai_queue enqueue failed: %s", e)
+        return None
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<![\w/])\+\d[\d\s\-()]{7,16}\d|\b\d{3,5}[\s-]\d{3,4}[\s-]\d{3,4}\b")
 
@@ -398,6 +404,7 @@ def run(*, task: str, system: str, subject: str = "", body: str = "", body_is_ht
     clean = (body or "")[:cap] if tcfg.get("raw_input") else clean_input(subject, body, body_is_html, attachments_text, cap)
     attempts: List[Dict[str, Any]] = []
     best = None
+    reached = False
     if rules_result is not None:
         problem = _validate(rules_result, schema)
         problems = [problem] if problem else []
@@ -437,12 +444,16 @@ def run(*, task: str, system: str, subject: str = "", body: str = "", body_is_ht
             return _finish(task, a["data"], tier, attempts, tcfg, ref, bu, clean, db, now)
         if a.get("data") is not None:
             best = {"tier": tier, "data": a["data"], "problems": a.get("problems") or []}
-    if best is None:
-        # No model answered at all (no API credit, or queue-only): wait for the
-        # Claude Code queue instead of opening a review item on every retry.
-        _enqueue(db, task, system, clean, schema)
-        attempts.append({"tier": "claude_code", "status": "queued", "problems": ["waiting for the Claude Code queue"]})
-        return {"status": "failed", "data": None, "problems": ["waiting for the Claude Code queue"], "tier": None,
+        if a["status"] == "rejected" or (a["status"] == "failed" and not a.get("unavailable_for_s")):
+            reached = True       # a model was reached; its output (or the request) was the problem
+    if best is None and not reached:
+        # No model reachable (no API credit, bad key, outage, or queue-only): wait for the
+        # Claude Code queue instead of opening a review item on every retry. A model that
+        # answered with unusable output goes to review below instead.
+        skip = _enqueue(db, task, system, clean, schema)
+        why = f"Claude Code skipped it: {skip}" if skip else "waiting for the Claude Code queue"
+        attempts.append({"tier": "claude_code", "status": "skipped" if skip else "queued", "problems": [why]})
+        return {"status": "failed", "data": None, "problems": [why], "tier": None, "skipped_by_claude": skip,
                 "attempts": attempts, "review_item": None, "job_id": None}
     # nobody passed the checks: one review item with the best attempt
     problems = (best or {}).get("problems") or [p for at in attempts for p in (at.get("problems") or [])][:6]

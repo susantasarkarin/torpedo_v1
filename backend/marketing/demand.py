@@ -45,6 +45,7 @@ SIM_LEXICAL_FLOOR = 0.4         # with `sim`: share of the topic's content words
 LEXICAL_FLOOR = 0.6             # without `sim`: share of the topic's content words a passage must contain
 KB_K = 12
 DRAFTS_PER_SITE = 2
+THIN_SOURCES_DAYS = 60       # a topic the writer refused for thin sources is asked again after this
 CLIENT_MAIL_WEIGHT = 15        # per client mail thread on the topic (mail pool in the knowledge base)
 CLIENT_QUESTION_WEIGHT = 60     # one client question ~ 60 search impressions: a buyer asked it in writing
 HUMAN_MIN_SCORE = 70
@@ -450,7 +451,8 @@ def draft(topic: Dict[str, Any], passages: List[Dict[str, Any]], bu: str, *, lad
                          ref={"collection": "marketing.demand_topics", "id": topic["topic"][:80]}, bu=bu,
                          code_check=lambda data, _clean=None: [] if data and data.get("body_markdown") else ["empty answer"])
         if res.get("status") != "ok" or not res.get("data"):
-            return {"status": res.get("status") or "failed", "draft": result, "problems": problems, "human": human}
+            return {"status": res.get("status") or "failed", "draft": result, "problems": problems, "human": human,
+                    "skipped_by_claude": res.get("skipped_by_claude")}
         result = res["data"]
         problems = check_draft(result, passages, bu)
         human = humanness(result.get("body_markdown") or "")
@@ -519,6 +521,9 @@ def run_site(gd: Callable, site: Dict[str, Any], now: Optional[datetime] = None,
                                  "evidence": c["evidence"], "depth": c["depth"], "score": c["score"],
                                  "passage_ids": [p.get("id") for p in c["passages"]], "seen_at": now},
                         "$setOnInsert": {"status": "open", "created_at": now}}, upsert=True)
+    # topics parked for thin sources come back after THIN_SOURCES_DAYS (the knowledge base grows)
+    col.update_many({"site": site["domain"], "status": "thin_sources", "thin_until": {"$lt": now}},
+                    {"$set": {"status": "open"}})
     made = []
     for c in ranked["kept"]:
         if len(made) >= drafts:
@@ -528,7 +533,11 @@ def run_site(gd: Callable, site: Dict[str, Any], now: Optional[datetime] = None,
             continue
         res = draft(c, c["passages"], site.get("bu"), ladder_run=ladder_run)
         if not res.get("draft"):
-            col.update_one({"_id": doc.get("_id")}, {"$set": {"last_attempt": now, "last_status": res["status"]}})
+            upd = {"last_attempt": now, "last_status": res["status"]}
+            if res.get("skipped_by_claude"):   # the writer said the sources can't carry an article: stop asking daily
+                upd.update(status="thin_sources", thin_reason=res["skipped_by_claude"],
+                           thin_until=now + timedelta(days=THIN_SOURCES_DAYS))
+            col.update_one({"_id": doc.get("_id")}, {"$set": upd})
             continue
         d = res["draft"]
         from marketing import growth

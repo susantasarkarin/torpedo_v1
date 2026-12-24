@@ -91,7 +91,9 @@ def test_no_credit_switches_cloud_off_and_budget_cap_skips_it(env):
     r3 = ladder.run(task="reply_classification", system="s", body="N=500", schema=SCHEMA, code_check=check_n,
                     db=env["gov"], cloud_transport=cl3)
     assert not cl3.seen and "budget" in r3["attempts"][0]["problems"][0]
-    assert r3["attempts"][1]["status"] == "skipped" and r3["status"] == "review"
+    # no model answered: the job waits for the Claude Code queue instead of a review item
+    assert r3["attempts"][1]["status"] == "skipped" and r3["status"] == "failed"
+    assert r3["attempts"][-1]["tier"] == "claude_code" and r3["attempts"][-1]["status"] == "queued"
 
 
 def test_always_review_task_still_goes_to_a_person_when_accepted(env):
@@ -129,3 +131,17 @@ def test_escalate_json_for_direct_callers_uses_their_own_check(env, monkeypatch)
     data4, tier4, tries4 = ladder.escalate_json(task="reengagement_draft", system="s", user="u", schema=None, check=chk,
                                                 db=env["gov"], cloud_transport=_cloud([]))
     assert data4 is None and tier4 is None and tries4[0]["status"] == "skipped"
+
+
+def test_claude_code_skip_reason_reaches_the_caller(env, monkeypatch):
+    monkeypatch.setattr(ladder, "_UNAVAILABLE", {})     # the credit error below must not leak into other tests
+    class BadRequestError(Exception):
+        pass
+    cl = _cloud([BadRequestError("Your credit balance is too low to access the Anthropic API.")] * 2)
+    r = ladder.run(task="mail_summary", system="s", body="N=5", schema=SCHEMA, code_check=check_n,
+                   db=env["gov"], cloud_transport=cl)
+    assert r["attempts"][-1]["status"] == "queued" and r.get("skipped_by_claude") is None
+    env["gov"]["ai_queue"].update_many({}, {"$set": {"skip_reason": "nothing to summarise"}})
+    r = ladder.run(task="mail_summary", system="s", body="N=5", schema=SCHEMA, code_check=check_n,
+                   db=env["gov"], cloud_transport=cl)
+    assert r["skipped_by_claude"] == "nothing to summarise" and r["attempts"][-1]["status"] == "skipped"

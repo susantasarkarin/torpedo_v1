@@ -25,6 +25,7 @@ import os
 import json
 import logging
 import re
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
@@ -123,12 +124,34 @@ def _flatten(messages: List[Dict[str, Any]]) -> Tuple[str, str]:
     return "\n\n".join(p for p in system_parts if p), user
 
 
+class AnthropicPaused(RuntimeError):
+    """Calls are paused after a no-credit / bad-key / outage reply (see ladder._classify_error)."""
+
+
+_PAUSED_UNTIL = 0.0
+
+
 def _text_call(system: str, user: str, *, model: str, max_tokens: int) -> Tuple[str, Any]:
-    """One governed text call through the ladder's Anthropic transport. -> (text, usage)."""
+    """One governed text call through the ladder's Anthropic transport. -> (text, usage).
+    After a no-credit, bad-key or outage reply, calls fail fast for the ladder's off period
+    instead of hitting the API (and the log) on every batch."""
+    global _PAUSED_UNTIL
+    if _PAUSED_UNTIL > time.time():
+        raise AnthropicPaused("Anthropic API paused (no credit, bad key or outage) until "
+                              + time.strftime("%H:%M UTC", time.gmtime(_PAUSED_UNTIL)))
     _governance_gate()
-    text, tin, tout = _ladder().anthropic_transport(
-        model=model, system=system or "", user=user, schema=None, max_tokens=max_tokens,
-        thinking={"type": "disabled"})
+    lad = _ladder()
+    try:
+        text, tin, tout = lad.anthropic_transport(
+            model=model, system=system or "", user=user, schema=None, max_tokens=max_tokens,
+            thinking={"type": "disabled"})
+    except Exception as e:
+        off = lad._classify_error(e)
+        if off:
+            _PAUSED_UNTIL = time.time() + off
+            logger.error(f"Anthropic API unavailable, pausing calls for {off // 60} min: {str(e)[:200]}")
+            raise AnthropicPaused(str(e)) from e
+        raise
     return (text or "").strip(), SimpleNamespace(input_tokens=tin, output_tokens=tout)
 
 
@@ -327,6 +350,9 @@ def chat_completion(messages: List[Dict[str, Any]], model: Optional[str] = None,
         return {"success": True, "content": _strip_markdown_json(text),
                 "model": use_model, "provider": "anthropic",
                 "escalated": False, "error": None}
+    except AnthropicPaused as e:
+        return {"success": False, "content": None, "model": None,
+                "provider": "anthropic", "escalated": False, "error": str(e)}
     except Exception as e:
         logger.error(f"chat_completion failed: {e}")
         return {"success": False, "content": None, "model": None,
