@@ -18,7 +18,7 @@ import os
 import time
 import hashlib
 from dotenv import load_dotenv
-from routers.finance import generate_customer_number
+from routers.finance import generate_customer_number, generate_draft_number, _refresh_customer
 
 
 def _get_pooled_client():
@@ -107,9 +107,9 @@ def generate_account_number() -> str:
 
 
 def generate_invoice_number() -> str:
-    """Generate unique invoice number"""
-    count = invoices_collection.count_documents({}) + 1
-    return f"INV-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+    """Project invoices start as drafts: DRAFT- number from the shared atomic
+    counter; the series number (CR/26-27/NNN) is issued when it is sent."""
+    return generate_draft_number()
 
 
 def _as_datetime(value: Any, default: datetime) -> datetime:
@@ -732,11 +732,7 @@ def create_invoice_from_project(
             }
         )
         
-        # Update customer receivables
-        customers_collection.update_one(
-            {"_id": ObjectId(customer_id)},
-            {"$inc": {"total_receivables": total_amount}}
-        )
+        _refresh_customer(customer_id)
         
         return {
             "message": "Invoice created from project",

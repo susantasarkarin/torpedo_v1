@@ -72,150 +72,163 @@ export default function InvoiceDetailPage() {
     </div>
   )
 
-  const cur = invoice.currency_code || invoice.currency || "INR"
+  const v = invoice.view || {}
+  const cur = v.currency_code || invoice.currency_code || invoice.currency || "INR"
   const items = invoice.items || []
+  const co = v.company || {}
+  const bank = co.bank || {}
+  const cust = invoice.customer || {}
+  const intra = (v.cgst_total || 0) > 0
+  const custAddr = [cust.billing_address_line1, cust.billing_address_line2, cust.billing_address_city,
+    cust.billing_address_state, cust.billing_address_pincode].filter(Boolean).join(", ")
+  const money = (n) => formatCurrency(n || 0, cur)
 
   return (
     <div style={styles.page}>
-      {/* Header */}
-      <div style={styles.topBar}>
+      <style>{`@media print { .no-print { display: none !important } body { background: #fff } }`}</style>
+      <div style={styles.topBar} className="no-print">
         <button onClick={() => navigate("/admin/finance/invoices")} style={styles.backBtn}>
           <ArrowLeft size={16} style={{ marginRight: 6 }} />Back to Invoices
         </button>
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+          {badge(invoice.status)}
+          {v.gst_pending && <span style={{ ...statusColors.partial, ...styles.pill }}>GST pending</span>}
+          <button onClick={() => window.print()} style={styles.backBtn}>
+            <FileText size={16} style={{ marginRight: 6 }} />Print / Save PDF
+          </button>
+        </div>
       </div>
 
       <div style={styles.card}>
-        {/* Title row */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "1.5rem", flexWrap: "wrap", gap: "0.5rem" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-            <FileText size={24} color="#e8910a" />
-            <div>
-              <h2 className="cx-page-title" style={{ margin: 0, fontSize: "1.4rem", fontWeight: 700, color: "#111" }}>
-                {invoice.invoice_number || "—"}
-              </h2>
-              <p style={{ margin: 0, color: "#5c5c5c", fontSize: "0.875rem" }}>Invoice</p>
-            </div>
+        {/* Company header */}
+        <div style={styles.headRow}>
+          <div style={{ fontSize: "0.85rem", color: "#333", lineHeight: 1.5 }}>
+            <div style={{ fontWeight: 700, fontSize: "1rem", color: "#111" }}>{co.legal_name || invoice.branch || ""}</div>
+            {co.address && <div>{co.address}</div>}
+            {co.cin && <div>CIN No: {co.cin}</div>}
+            {co.pan && <div>PAN No: {co.pan}</div>}
+            {co.tan && <div>TAN No: {co.tan}</div>}
+            {co.gstin && <div>GST No: {co.gstin}</div>}
+            {co.email && <div>Email: {co.email}</div>}
           </div>
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-            {badge(invoice.status)}
-            {invoice.payment_status && invoice.payment_status !== invoice.status && badge(invoice.payment_status)}
+          <h2 className="cx-page-title" style={{ margin: 0, fontSize: "1.8rem", fontWeight: 400, color: "#111" }}>
+            {invoice.status === "draft" ? "DRAFT INVOICE" : "TAX INVOICE"}
+          </h2>
+        </div>
+
+        {/* Invoice meta + place of supply */}
+        <div style={styles.twoCol}>
+          <div style={styles.kv}>
+            <span>Invoice Number</span><b>{invoice.invoice_number || "—"}</b>
+            <span>Invoice Date</span><b>{fmt(invoice.invoice_date)}</b>
+            <span>Terms</span><b>{invoice.payment_terms ? `Net ${invoice.payment_terms}` : "—"}</b>
+            <span>Due Date</span><b>{fmt(invoice.due_date)}</b>
+          </div>
+          <div style={styles.kv}>
+            <span>Place Of Supply</span>
+            <b>{v.place_of_supply_name ? `${v.place_of_supply_name} (${invoice.place_of_supply})` : (invoice.place_of_supply || "—")}</b>
+            {invoice.po_reference && (<><span>PO Reference</span><b>{invoice.po_reference}</b></>)}
           </div>
         </div>
 
-        {/* Meta grid */}
-        <div style={styles.metaGrid}>
-          <div style={styles.metaBlock}>
-            <span style={styles.metaLabel}>Customer</span>
-            <span style={styles.metaValue}>{invoice.customer_name || invoice.customer_id || "—"}</span>
+        {/* Bill to + bank */}
+        <div style={styles.twoCol}>
+          <div>
+            <div style={styles.sectionTitle}>Bill To</div>
+            <div style={{ fontWeight: 700 }}>{cust.company_name || invoice.customer_name || cust.name || "—"}</div>
+            {custAddr && <div style={styles.small}>{custAddr}</div>}
+            {(cust.gstin || invoice.gstin) && <div style={styles.small}>GSTIN {cust.gstin || invoice.gstin}</div>}
           </div>
-          <div style={styles.metaBlock}>
-            <span style={styles.metaLabel}>Invoice Date</span>
-            <span style={styles.metaValue}>{fmt(invoice.invoice_date)}</span>
+          <div>
+            <div style={styles.sectionTitle}>Banking Details</div>
+            {bank.bank ? (
+              <div style={styles.small}>
+                Bank: {bank.bank}<br />Account Number: {bank.account_number}<br />
+                NEFT/IFSC Code: {bank.ifsc}<br />SWIFT Code: {bank.swift}
+              </div>
+            ) : <div style={styles.small}>Not on file for this company.</div>}
           </div>
-          <div style={styles.metaBlock}>
-            <span style={styles.metaLabel}>Due Date</span>
-            <span style={styles.metaValue}>{fmt(invoice.due_date)}</span>
-          </div>
-          <div style={styles.metaBlock}>
-            <span style={styles.metaLabel}>Currency</span>
-            <span style={styles.metaValue}>{cur}</span>
-          </div>
-          {invoice.po_reference && (
-            <div style={styles.metaBlock}>
-              <span style={styles.metaLabel}>PO Reference</span>
-              <span style={styles.metaValue}>{invoice.po_reference}</span>
-            </div>
-          )}
-          {invoice.branch && (
-            <div style={styles.metaBlock}>
-              <span style={styles.metaLabel}>Branch</span>
-              <span style={styles.metaValue}>{invoice.branch}</span>
-            </div>
-          )}
-          {invoice.gstin && (
-            <div style={styles.metaBlock}>
-              <span style={styles.metaLabel}>GSTIN</span>
-              <span style={styles.metaValue}>{invoice.gstin}</span>
-            </div>
-          )}
         </div>
 
         {/* Line items */}
-        {items.length > 0 && (
-          <div style={{ marginTop: "1.5rem" }}>
-            <h3 style={styles.sectionTitle}>Line Items</h3>
-            <div style={{ overflowX: "auto" }}>
-              <table style={styles.table}>
-                <thead>
-                  <tr style={styles.thead}>
-                    <th style={styles.th}>Item</th>
-                    <th style={styles.th}>Description</th>
-                    <th style={{ ...styles.th, textAlign: "right" }}>Qty</th>
-                    <th style={{ ...styles.th, textAlign: "right" }}>Rate</th>
-                    <th style={{ ...styles.th, textAlign: "right" }}>Tax %</th>
-                    <th style={{ ...styles.th, textAlign: "right" }}>Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((item, i) => (
-                    <tr key={i} style={{ borderBottom: "1px solid #f5f3ef" }}>
-                      <td style={styles.td}>{item.name || "—"}</td>
-                      <td style={{ ...styles.td, color: "#5c5c5c", fontSize: "0.875rem" }}>{item.description || "—"}</td>
-                      <td style={{ ...styles.td, textAlign: "right" }}>{item.quantity ?? 1}</td>
-                      <td style={{ ...styles.td, textAlign: "right" }}>{formatCurrency(item.rate, cur)}</td>
-                      <td style={{ ...styles.td, textAlign: "right" }}>{item.tax_percent ?? item.tax_rate ?? 0}%</td>
-                      <td style={{ ...styles.td, textAlign: "right", fontWeight: 600 }}>{formatCurrency(item.amount, cur)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+        <div style={{ overflowX: "auto", marginTop: "1rem" }}>
+          <table style={styles.table}>
+            <thead>
+              <tr style={styles.thead}>
+                <th style={styles.th}>#</th>
+                <th style={styles.th}>Item &amp; Description</th>
+                <th style={styles.th}>HSN/SAC</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Qty</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Rate</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>{intra ? "CGST + SGST" : "IGST"} %</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Tax</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.length === 0 && (
+                <tr><td colSpan={8} style={{ ...styles.td, color: "#6f6f6f" }}>No line items on file (imported total only).</td></tr>
+              )}
+              {items.map((item, i) => (
+                <tr key={i} style={{ borderBottom: "1px solid #f5f3ef" }}>
+                  <td style={styles.td}>{i + 1}</td>
+                  <td style={styles.td}>
+                    <div>{item.name || "—"}</div>
+                    {item.description && <div style={{ ...styles.small, whiteSpace: "pre-wrap" }}>{item.description}</div>}
+                  </td>
+                  <td style={styles.td}>{item.hsn_sac || item.hsn_sac_code || "—"}</td>
+                  <td style={{ ...styles.td, textAlign: "right" }}>{item.quantity ?? 1}</td>
+                  <td style={{ ...styles.td, textAlign: "right" }}>{money(item.rate)}</td>
+                  <td style={{ ...styles.td, textAlign: "right" }}>{item.tax_percent ?? item.tax_rate ?? 0}%</td>
+                  <td style={{ ...styles.td, textAlign: "right" }}>{money(item.tax_amount)}</td>
+                  <td style={{ ...styles.td, textAlign: "right", fontWeight: 600 }}>{money(item.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
 
-        {/* Totals */}
-        <div style={styles.totalsBox}>
-          <div style={styles.totalRow}>
-            <span>Subtotal</span>
-            <span>{formatCurrency(invoice.subtotal, cur)}</span>
+        {/* Words + totals */}
+        <div style={{ ...styles.twoCol, alignItems: "flex-start" }}>
+          <div>
+            <div style={styles.small}>Total In Words</div>
+            <div style={{ fontWeight: 600, fontStyle: "italic" }}>{v.amount_in_words || "—"}</div>
           </div>
-          {(invoice.tax_total > 0 || invoice.tax_amount > 0) && (
-            <div style={styles.totalRow}>
-              <span>Tax</span>
-              <span>{formatCurrency(invoice.tax_total ?? invoice.tax_amount, cur)}</span>
+          <div style={styles.totalsBox}>
+            <div style={styles.totalRow}><span>Sub Total</span><span>{money(v.subtotal ?? invoice.subtotal)}</span></div>
+            {intra ? (<>
+              <div style={styles.totalRow}><span>CGST</span><span>{money(v.cgst_total)}</span></div>
+              <div style={styles.totalRow}><span>SGST</span><span>{money(v.sgst_total)}</span></div>
+            </>) : (v.igst_total > 0 || v.tax_total > 0) && (
+              <div style={styles.totalRow}><span>IGST</span><span>{money(v.igst_total || v.tax_total)}</span></div>
+            )}
+            {invoice.discount_value > 0 && (
+              <div style={styles.totalRow}><span>Discount</span><span>(-) {money(invoice.discount_value)}</span></div>
+            )}
+            <div style={{ ...styles.totalRow, fontWeight: 700, borderTop: "2px solid #e8e4dc", paddingTop: "0.5rem" }}>
+              <span>Total</span><span>{money(v.total_amount ?? invoice.total_amount ?? invoice.total)}</span>
             </div>
-          )}
-          {invoice.tds_amount > 0 && (
-            <div style={styles.totalRow}>
-              <span>TDS</span>
-              <span>− {formatCurrency(invoice.tds_amount, cur)}</span>
+            {v.cash_received > 0 && (
+              <div style={styles.totalRow}><span>Payment Made</span><span style={{ color: "#b91c1c" }}>(-) {money(v.cash_received)}</span></div>
+            )}
+            {v.tds_amount > 0 && (
+              <div style={styles.totalRow}><span>Amount Withheld (TDS)</span><span style={{ color: "#b91c1c" }}>(-) {money(v.tds_amount)}</span></div>
+            )}
+            <div style={{ ...styles.totalRow, fontWeight: 700, fontSize: "1.05rem", borderTop: "1px solid #e8e4dc", paddingTop: "0.4rem" }}>
+              <span>Balance Due</span><span>{money(v.balance_due ?? invoice.balance_due)}</span>
             </div>
-          )}
-          {invoice.discount_value > 0 && (
-            <div style={styles.totalRow}>
-              <span>Discount</span>
-              <span>− {formatCurrency(invoice.discount_value, cur)}</span>
-            </div>
-          )}
-          <div style={{ ...styles.totalRow, fontWeight: 700, fontSize: "1.05rem", borderTop: "2px solid #e8e4dc", paddingTop: "0.5rem", marginTop: "0.25rem" }}>
-            <span>Total</span>
-            <span>{formatCurrency(invoice.total_amount ?? invoice.total, cur)}</span>
-          </div>
-          {invoice.amount_paid > 0 && (
-            <div style={{ ...styles.totalRow, color: "#15803d" }}>
-              <span>Amount Paid</span>
-              <span>{formatCurrency(invoice.amount_paid, cur)}</span>
-            </div>
-          )}
-          <div style={{ ...styles.totalRow, fontWeight: 700, color: invoice.balance_due > 0 ? "#b91c1c" : "#15803d" }}>
-            <span>Balance Due</span>
-            <span>{formatCurrency(invoice.balance_due, cur)}</span>
           </div>
         </div>
 
-        {/* Notes */}
+        <div style={{ textAlign: "right", marginTop: "3rem", fontSize: "0.85rem" }}>
+          <div style={{ fontWeight: 700 }}>For {(co.legal_name || "").toUpperCase()}</div>
+          <div style={{ marginTop: "2.5rem", borderTop: "1px solid #999", display: "inline-block", paddingTop: 4, minWidth: 180 }}>
+            Authorized Signature
+          </div>
+        </div>
+
         {invoice.notes && (
-          <div style={{ marginTop: "1.5rem" }}>
+          <div style={{ marginTop: "1.5rem" }} className="no-print">
             <h3 style={styles.sectionTitle}>Notes</h3>
             <p style={{ color: "#4a4a4a", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{invoice.notes}</p>
           </div>
@@ -227,7 +240,12 @@ export default function InvoiceDetailPage() {
 
 const styles = {
   page: { padding: "1.5rem", maxWidth: 900, margin: "0 auto" },
-  topBar: { marginBottom: "1rem" },
+  topBar: { marginBottom: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" },
+  pill: { padding: "0.25rem 0.75rem", borderRadius: "1rem", fontSize: "0.875rem", fontWeight: 600 },
+  headRow: { display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "1rem", flexWrap: "wrap", borderBottom: "1px solid #e8e4dc", paddingBottom: "1rem" },
+  twoCol: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1.5rem", padding: "1rem 0", borderBottom: "1px solid #e8e4dc" },
+  kv: { display: "grid", gridTemplateColumns: "auto 1fr", columnGap: "1rem", rowGap: 4, fontSize: "0.875rem" },
+  small: { fontSize: "0.85rem", color: "#4a4a4a", lineHeight: 1.5 },
   backBtn: {
     display: "inline-flex", alignItems: "center", gap: 4,
     background: "none", border: "1px solid #d4cec3", borderRadius: 6,
@@ -243,6 +261,6 @@ const styles = {
   thead: { background: "#faf9f7" },
   th: { padding: "0.6rem 0.75rem", textAlign: "left", fontWeight: 600, color: "#4a4a4a", borderBottom: "2px solid #e8e4dc", whiteSpace: "nowrap" },
   td: { padding: "0.6rem 0.75rem", color: "#1a1a1a" },
-  totalsBox: { marginTop: "1.5rem", marginLeft: "auto", maxWidth: 340, display: "flex", flexDirection: "column", gap: "0.4rem" },
+  totalsBox: { marginLeft: "auto", width: "100%", maxWidth: 340, display: "flex", flexDirection: "column", gap: "0.4rem" },
   totalRow: { display: "flex", justifyContent: "space-between", fontSize: "0.9rem", color: "#4a4a4a", padding: "0.15rem 0" },
 }

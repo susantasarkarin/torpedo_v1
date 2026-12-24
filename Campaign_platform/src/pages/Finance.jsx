@@ -56,16 +56,8 @@ function Finance() {
 
   const formatCurrency = (amount) => formatMoney(amount || 0, "INR")
 
-  const mockKpis = {
-    revenue: { total_sales: 2450000, total_invoices: 45 },
-    expenses: { total: 1820000 },
-    profitability: { net_profit: 630000, profit_margin: 25.7 },
-    cash_flow: { net_flow: 450000 },
-    receivables: { outstanding: 320000, overdue_count: 3 },
-    payables: { outstanding: 180000 },
-  }
-
-  const displayKpis = kpis || mockKpis
+  // No sample figures: if the summary fails to load, the page says so.
+  const displayKpis = kpis
 
   return (
     <div className="finance-main-content">
@@ -95,14 +87,21 @@ function FinanceDashboard({ loading, displayKpis, formatCurrency, activities, to
       </div>
     )
   }
+  if (!displayKpis) {
+    return (
+      <div style={styles.loadingContainer}>
+        <p style={styles.loadingText}>The finance summary could not be loaded. Refresh to try again.</p>
+      </div>
+    )
+  }
+  const rec = displayKpis.receivables || {}
+  const tds = displayKpis.tds || {}
 
   const kpiCards = [
     {
       title: "Total Sales",
       value: formatCurrency(displayKpis.revenue.total_sales),
-      subtitle: `${displayKpis.revenue.total_invoices} invoices`,
-      trend: "+12% vs last month",
-      trendDirection: "up",
+      subtitle: `${displayKpis.revenue.total_invoices} invoices, before GST`,
       color: "#a15f06",
     },
     {
@@ -114,9 +113,7 @@ function FinanceDashboard({ loading, displayKpis, formatCurrency, activities, to
     {
       title: "Net Profit",
       value: formatCurrency(displayKpis.profitability.net_profit),
-      subtitle: `${displayKpis.profitability.profit_margin.toFixed(1)}% margin`,
-      trend: "+5% improvement",
-      trendDirection: "up",
+      subtitle: `${Number(displayKpis.profitability.profit_margin || 0).toFixed(1)}% margin`,
       color: "#166534",
     },
     {
@@ -129,8 +126,20 @@ function FinanceDashboard({ loading, displayKpis, formatCurrency, activities, to
     {
       title: "Receivables",
       value: formatCurrency(displayKpis.receivables.outstanding),
-      subtitle: `${displayKpis.receivables.overdue_count} overdue`,
+      subtitle: `${rec.overdue_count || 0} overdue (${formatCurrency(rec.overdue_amount)})`,
       color: "#b45309",
+    },
+    {
+      title: "GST Pending",
+      value: formatCurrency(rec.gst_pending_amount),
+      subtitle: `${rec.gst_pending_count || 0} invoices: client paid the base, holds the GST`,
+      color: "#a15f06",
+    },
+    {
+      title: "TDS Receivable",
+      value: formatCurrency(tds.receivable),
+      subtitle: "Withheld by clients, to match in Form 26AS",
+      color: "#5c5c5c",
     },
     {
       title: "Payables",

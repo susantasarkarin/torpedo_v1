@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 # Shared MongoDB serialization (ObjectId/datetime -> JSON) — consolidated from
 # per-router copies into backend/utils.py.
 from utils import serialize_doc, serialize_docs
+import finance_ledger as ledger
 
 # RBAC imports for permission enforcement
 try:
@@ -54,6 +55,8 @@ except ImportError:
             FINANCE_BILL_CREATE = "finance.bill.create"
             FINANCE_BILL_UPDATE = "finance.bill.update"
             FINANCE_BILL_DELETE = "finance.bill.delete"
+            FINANCE_PAYMENT_READ = "finance.payment.read"
+            FINANCE_PAYMENT_CREATE = "finance.payment.create"
             ADMIN_ALL = "admin.*"
 
 load_dotenv()
@@ -143,40 +146,44 @@ print("✅ Finance collections initialized")
 # ----------------------------
 # Helper Functions
 # ----------------------------
-def generate_invoice_number(offset: int = 0) -> str:
-    """Generate unique invoice number (offset for batched imports)"""
-    count = invoices_collection.estimated_document_count() + 1 + offset
-    return f"INV-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+# Numbers come from finance_db.counters (atomic, seeded from the highest number
+# already used), not from a document count: a count repeats after a delete and
+# two saves at once got the same number. `offset` is kept for old callers.
+counters_collection = finance_db["counters"]
+
+
+def generate_invoice_number(offset: int = 0, branch: Optional[str] = None,
+                            on: Optional[datetime] = None) -> str:
+    """Issued invoice number in the company's series, e.g. CR/26-27/033
+    (Indian FY, restarts every April; continues after CR/2627/NNN)."""
+    return ledger.next_invoice_number(invoices_collection, counters_collection, branch, on)
+
+
+def generate_draft_number(offset: int = 0) -> str:
+    """Drafts get a DRAFT- number; the series number is issued when the invoice
+    leaves draft, so unsent drafts never burn or clash with a Zoho number."""
+    return ledger.next_simple_number(invoices_collection, counters_collection, "invoice_number", "DRAFT")
 
 
 def generate_estimate_number(offset: int = 0) -> str:
-    """Generate unique estimate number (offset for batched imports)"""
-    count = estimates_collection.estimated_document_count() + 1 + offset
-    return f"EST-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+    return ledger.next_simple_number(estimates_collection, counters_collection, "estimate_number", "EST")
 
 
 def generate_bill_number(offset: int = 0) -> str:
-    """Generate unique bill number (offset for batched imports)"""
-    count = bills_collection.estimated_document_count() + 1 + offset
-    return f"BILL-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+    return ledger.next_simple_number(bills_collection, counters_collection, "bill_number", "BILL")
 
 
 def generate_po_number(offset: int = 0) -> str:
-    """Generate unique purchase order number (offset for batched imports)"""
-    count = purchase_orders_collection.estimated_document_count() + 1 + offset
-    return f"PO-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+    return ledger.next_simple_number(purchase_orders_collection, counters_collection, "po_number", "PO")
 
 
 def generate_expense_number(offset: int = 0) -> str:
-    """Generate unique expense number (offset for batched imports)"""
-    count = expenses_collection.estimated_document_count() + 1 + offset
-    return f"EXP-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+    return ledger.next_simple_number(expenses_collection, counters_collection, "expense_number", "EXP")
 
 
 def generate_payment_number(prefix: str = "PMT", offset: int = 0) -> str:
-    """Generate unique payment number (offset for batched imports)"""
-    count = payments_received_collection.estimated_document_count() + payments_made_collection.estimated_document_count() + 1 + offset
-    return f"{prefix}-{datetime.utcnow().strftime('%Y%m')}-{str(count).zfill(4)}"
+    col = payments_made_collection if prefix == "PAY" else payments_received_collection
+    return ledger.next_simple_number(col, counters_collection, "payment_number", prefix)
 
 
 def generate_sku(offset: int = 0) -> str:
@@ -2217,7 +2224,13 @@ def get_invoice(request: Request, invoice_id: str):
             customer = customers_collection.find_one({"_id": ObjectId(invoice["customer_id"])})
             if customer:
                 invoice["customer_name"] = customer.get("name")
-        
+                invoice["customer"] = {k: customer.get(k) for k in (
+                    "name", "company_name", "gstin", "email", "billing_address_line1",
+                    "billing_address_line2", "billing_address_city", "billing_address_state",
+                    "billing_address_pincode", "billing_address_country")}
+        stored = finance_db["company_profiles"].find_one(
+            {"_id": invoice.get("branch") or ledger.DEFAULT_BRANCH})
+        invoice["view"] = ledger.document_view(invoice, stored)
         return serialize_doc(invoice)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching invoice: {str(e)}")
@@ -2237,6 +2250,34 @@ def _require_positive_total(status, total, doc) -> None:
         raise HTTPException(status_code=400, detail="Invoice total must be above 0 (or give zero_value_reason)")
 
 
+def _as_dt(value) -> Optional[datetime]:
+    """Dates are stored as datetimes: a string due_date never matches {"$lt": now}."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "")[:19])
+        except ValueError:
+            return None
+    return None
+
+
+def _refresh_customer(customer_id) -> None:
+    try:
+        ledger.refresh_party_totals(invoices_collection, payments_received_collection, "customer_id",
+                                    customer_id, customers_collection, receivable=True)
+    except Exception as e:
+        logger.warning("customer totals refresh failed for %s: %s", customer_id, e)
+
+
+def _refresh_vendor(vendor_id) -> None:
+    try:
+        ledger.refresh_party_totals(bills_collection, payments_made_collection, "vendor_id",
+                                    vendor_id, vendors_collection, receivable=False)
+    except Exception as e:
+        logger.warning("vendor totals refresh failed for %s: %s", vendor_id, e)
+
+
 @router.post("/invoices/")
 @require_any_permission(Permissions.FINANCE_INVOICE_CREATE, Permissions.ADMIN_ALL)
 def create_invoice(request: Request, invoice_data: Dict[str, Any] = Body(...)):
@@ -2245,31 +2286,41 @@ def create_invoice(request: Request, invoice_data: Dict[str, Any] = Body(...)):
         if not invoice_data.get("customer_id"):
             raise HTTPException(status_code=400, detail="Customer is required")
         
-        # Generate invoice number
-        invoice_data["invoice_number"] = generate_invoice_number()
+        customer = customers_collection.find_one({"_id": ObjectId(invoice_data["customer_id"])}) or {}
         invoice_data["status"] = invoice_data.get("status", "draft")
+        invoice_data["branch"] = invoice_data.get("branch") or ledger.DEFAULT_BRANCH
+        cur = (invoice_data.get("currency_code") or invoice_data.get("currency")
+               or customer.get("currency") or "INR").upper()
+        invoice_data["currency_code"] = invoice_data["currency"] = cur
+        invoice_data["invoice_date"] = _as_dt(invoice_data.get("invoice_date")) or datetime.utcnow()
+        terms = int(invoice_data.get("payment_terms") or customer.get("payment_terms") or 30)
+        invoice_data["payment_terms"] = terms
+        invoice_data["due_date"] = _as_dt(invoice_data.get("due_date")) or \
+            invoice_data["invoice_date"] + timedelta(days=terms)
+        # Place of supply = the client's state (from its GSTIN); decides IGST vs CGST+SGST.
+        profile = ledger.company_profile(invoice_data["branch"])
+        pos = (invoice_data.get("place_of_supply") or ledger.state_code_from_gstin(customer.get("gstin"))
+               or ("96" if cur != "INR" else profile["state_code"]))[:2]
+        invoice_data["place_of_supply"] = pos
+        invoice_data["invoice_number"] = (generate_draft_number() if invoice_data["status"] == "draft"
+                                          else generate_invoice_number(branch=invoice_data["branch"],
+                                                                       on=invoice_data["invoice_date"]))
         invoice_data["created_at"] = datetime.utcnow()
         invoice_data["updated_at"] = datetime.utcnow()
-        
-        # Calculate totals
-        items = invoice_data.get("items", [])
-        subtotal = sum(item.get("quantity", 0) * item.get("rate", 0) for item in items)
-        tax_total = sum(item.get("tax_amount", 0) for item in items)
-        invoice_data["subtotal"] = subtotal
-        invoice_data["tax_total"] = tax_total
-        invoice_data["total_amount"] = subtotal + tax_total
-        invoice_data["balance_due"] = invoice_data["total_amount"]
+
+        calc = ledger.compute_lines(invoice_data.get("items", []), pos, profile["state_code"],
+                                    export=(pos == "96"))
+        calc.pop("tax_type", None)
+        invoice_data.update(calc)
+        invoice_data["total"] = calc["total_amount"]
+        invoice_data["balance_due"] = calc["total_amount"]
         invoice_data["amount_paid"] = 0
+        invoice_data["tds_amount"] = 0
         _require_positive_total(invoice_data["status"], invoice_data["total_amount"], invoice_data)
 
         result = invoices_collection.insert_one(invoice_data)
         invoice_data["_id"] = str(result.inserted_id)
-
-        # Update customer receivables
-        customers_collection.update_one(
-            {"_id": ObjectId(invoice_data["customer_id"])},
-            {"$inc": {"total_receivables": invoice_data["total_amount"]}}
-        )
+        _refresh_customer(invoice_data["customer_id"])
 
         # Mirror into the canonical CRM spine (best-effort, non-fatal)
         try:
@@ -2281,7 +2332,7 @@ def create_invoice(request: Request, invoice_data: Dict[str, Any] = Body(...)):
             mirror_invoice_to_spine(
                 {"invoice_number": invoice_data["invoice_number"],
                  "total": invoice_data["total_amount"],
-                 "currency": invoice_data.get("currency", "USD"),
+                 "currency": invoice_data["currency_code"],
                  "status": invoice_data["status"],
                  "due_date": invoice_data.get("due_date")},
                 customer_name, source_id=invoice_data["_id"])
@@ -2304,8 +2355,24 @@ def update_invoice(request: Request, invoice_id: str, invoice_data: Dict[str, An
         invoice_data.pop("invoice_number", None)  # Don't allow changing invoice number
         invoice_data["updated_at"] = datetime.utcnow()
         current = invoices_collection.find_one({"_id": ObjectId(invoice_id)},
-                                               {"status": 1, "total": 1, "total_amount": 1, "zero_value_reason": 1}) or {}
+                                               {"status": 1, "total": 1, "total_amount": 1, "zero_value_reason": 1,
+                                                "invoice_number": 1, "branch": 1, "place_of_supply": 1,
+                                                "invoice_date": 1, "amount_paid": 1, "customer_id": 1}) or {}
         merged = {**current, **invoice_data}
+        if invoice_data.get("items") is not None:
+            profile = ledger.company_profile(merged.get("branch"))
+            pos = (merged.get("place_of_supply") or profile["state_code"])[:2]
+            calc = ledger.compute_lines(invoice_data["items"], pos, profile["state_code"], export=(pos == "96"))
+            calc.pop("tax_type", None)
+            paid = float(merged.get("amount_paid") or 0)
+            invoice_data.update(calc, total=calc["total_amount"],
+                                balance_due=max(0.0, round(calc["total_amount"] - paid, 2)))
+            merged.update(invoice_data)
+        # A draft gets its series number (CR/26-27/NNN) when it is issued.
+        if (current.get("status") or "draft") == "draft" and merged.get("status") not in (None, "draft") \
+                and str(current.get("invoice_number") or "").startswith("DRAFT-"):
+            invoice_data["invoice_number"] = generate_invoice_number(
+                branch=merged.get("branch"), on=_as_dt(merged.get("invoice_date")))
         _require_positive_total(merged.get("status"),
                                 merged.get("total_amount") if merged.get("total_amount") is not None else merged.get("total"),
                                 merged)
@@ -2316,7 +2383,9 @@ def update_invoice(request: Request, invoice_id: str, invoice_data: Dict[str, An
         )
         if result.matched_count == 0:
             raise HTTPException(status_code=404, detail="Invoice not found")
-        return {"message": "Invoice updated successfully"}
+        _refresh_customer(merged.get("customer_id"))
+        return {"message": "Invoice updated successfully",
+                "invoice_number": invoice_data.get("invoice_number") or current.get("invoice_number")}
     except HTTPException:
         raise
     except Exception as e:
@@ -2335,13 +2404,6 @@ def delete_invoice(request: Request, invoice_id: str):
         if not invoice:
             raise HTTPException(status_code=404, detail="Invoice not found")
         
-        # Update customer receivables
-        if invoice.get("customer_id"):
-            customers_collection.update_one(
-                {"_id": ObjectId(invoice["customer_id"])},
-                {"$inc": {"total_receivables": -invoice.get("balance_due", 0)}}
-            )
-        
         # Soft delete - set is_deleted flag instead of removing
         result = invoices_collection.update_one(
             {"_id": ObjectId(invoice_id)},
@@ -2353,6 +2415,7 @@ def delete_invoice(request: Request, invoice_id: str):
                 }
             }
         )
+        _refresh_customer(invoice.get("customer_id"))
         return {"message": "Invoice deleted successfully (soft delete)"}
     except HTTPException:
         raise
@@ -2692,15 +2755,14 @@ def create_bill(request: Request, bill_data: Dict[str, Any] = Body(...)):
         bill_data["total_amount"] = subtotal + tax_total
         bill_data["balance_due"] = bill_data["total_amount"]
         bill_data["amount_paid"] = 0
-        
+        bill_data["total"] = bill_data["total_amount"]
+        bill_data["tds_amount"] = 0
+        bill_data["currency_code"] = bill_data["currency"] = (
+            bill_data.get("currency_code") or bill_data.get("currency") or "INR").upper()
+
         result = bills_collection.insert_one(bill_data)
         bill_data["_id"] = str(result.inserted_id)
-        
-        # Update vendor payables
-        vendors_collection.update_one(
-            {"_id": ObjectId(bill_data["vendor_id"])},
-            {"$inc": {"total_payables": bill_data["total_amount"]}}
-        )
+        _refresh_vendor(bill_data["vendor_id"])
         
         return bill_data
     except HTTPException:
@@ -2742,13 +2804,6 @@ def delete_bill(request: Request, bill_id: str):
         if not bill:
             raise HTTPException(status_code=404, detail="Bill not found")
         
-        # Update vendor payables
-        if bill.get("vendor_id"):
-            vendors_collection.update_one(
-                {"_id": ObjectId(bill["vendor_id"])},
-                {"$inc": {"total_payables": -bill.get("balance_due", 0)}}
-            )
-        
         # Soft delete - set is_deleted flag instead of removing
         result = bills_collection.update_one(
             {"_id": ObjectId(bill_id)},
@@ -2760,6 +2815,7 @@ def delete_bill(request: Request, bill_id: str):
                 }
             }
         )
+        _refresh_vendor(bill.get("vendor_id"))
         return {"message": "Bill deleted successfully (soft delete)"}
     except HTTPException:
         raise
@@ -3569,52 +3625,82 @@ def get_payments_made(
         raise HTTPException(status_code=500, detail=f"Error fetching payments made: {str(e)}")
 
 
+def _record_payment(kind: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The one payment rule (owner, 2026-12-24), for money received and paid.
+
+    `amount` is the cash that moved; `tds_amount` is tax withheld (by the
+    client on our invoice, or by us on a vendor's bill). Both settle the
+    document, as in Zoho: amount_paid includes TDS. Cash beyond the open
+    balance is kept as unapplied credit, never pushed into a negative balance.
+    """
+    received = kind == "received"
+    docs = invoices_collection if received else bills_collection
+    payments = payments_received_collection if received else payments_made_collection
+    party_field = "customer_id" if received else "vendor_id"
+    id_field = "invoice_id" if received else "bill_id"
+
+    cash = float(payload.get("amount") or 0)
+    tds = float(payload.get("tds_amount") or 0)
+    if cash < 0 or tds < 0 or cash + tds <= 0:
+        raise HTTPException(status_code=400, detail="amount (cash) and/or tds_amount must be above 0")
+    ids = payload.get(id_field + "s") or ([payload[id_field]] if payload.get(id_field) else [])
+    now = datetime.utcnow()
+    applied, rem_cash, rem_tds, party = [], cash, tds, payload.get(party_field)
+    for did in ids:
+        if rem_cash + rem_tds <= 0:
+            break
+        try:
+            doc = docs.find_one({"_id": ObjectId(str(did)), "is_deleted": {"$ne": True}})
+        except Exception:
+            doc = None
+        if not doc:
+            raise HTTPException(status_code=404, detail=f"{id_field} {did} not found")
+        if party and doc.get(party_field) and str(doc.get(party_field)) != str(party):
+            raise HTTPException(status_code=400, detail=f"{doc.get('invoice_number') or doc.get('bill_number')} "
+                                                        f"belongs to another {party_field[:-3]}")
+        party = party or doc.get(party_field)
+        res = ledger.apply_payment(doc, rem_cash, rem_tds)
+        if res["applied_cash"] + res["applied_tds"] <= 0:
+            continue
+        docs.update_one({"_id": doc["_id"]}, {"$set": {**res["set"], "updated_at": now, "last_payment_at": now}})
+        rem_cash = round(rem_cash - res["applied_cash"], 2)
+        rem_tds = round(rem_tds - res["applied_tds"], 2)
+        applied.append({id_field: str(doc["_id"]), "amount_applied": res["applied_cash"],
+                        "tds_applied": res["applied_tds"], "new_status": res["set"]["status"]})
+    if not party:
+        raise HTTPException(status_code=400, detail=f"{party_field} is required")
+    if rem_tds > 0:
+        raise HTTPException(status_code=400, detail="TDS is more than the open balance of the documents given")
+
+    payment = {k: v for k, v in payload.items() if k not in ("_id",)}
+    payment.update({
+        "payment_number": generate_payment_number("RCV" if received else "PAY"),
+        party_field: str(party),
+        "amount": cash,
+        "tds_amount": tds,
+        "amount_unapplied": rem_cash,
+        id_field + "s": [a[id_field] for a in applied],
+        "applications": applied,
+        "payment_date": _as_dt(payload.get("payment_date")) or now,
+        "method": payload.get("method") or "bank_transfer",
+        "currency_code": (payload.get("currency_code") or payload.get("currency") or "INR").upper(),
+        "created_at": now, "updated_at": now,
+    })
+    if applied:
+        payment[id_field] = applied[0][id_field]
+    if tds:
+        payment["tds_status"] = "pending_26as"
+    payment["_id"] = str(payments.insert_one(payment).inserted_id)
+    (_refresh_customer if received else _refresh_vendor)(party)
+    return {"payment": payment, "applied": applied, "unapplied": rem_cash}
+
+
 @router.post("/payments/received/")
-def create_payment_received(payment_data: Dict[str, Any] = Body(...)):
-    """Record a payment received from a customer"""
+@require_any_permission(Permissions.FINANCE_PAYMENT_CREATE, Permissions.ADMIN_ALL)
+def create_payment_received(request: Request, payment_data: Dict[str, Any] = Body(...)):
+    """Record a payment received from a customer (cash + any TDS the client withheld)."""
     try:
-        if not payment_data.get("customer_id"):
-            raise HTTPException(status_code=400, detail="Customer is required")
-        if not payment_data.get("amount"):
-            raise HTTPException(status_code=400, detail="Amount is required")
-        
-        payment_data["payment_number"] = generate_payment_number("RCV")
-        payment_data["created_at"] = datetime.utcnow()
-        
-        result = payments_received_collection.insert_one(payment_data)
-        payment_data["_id"] = str(result.inserted_id)
-        
-        # Update invoice if linked
-        if payment_data.get("invoice_id"):
-            invoices_collection.update_one(
-                {"_id": ObjectId(payment_data["invoice_id"])},
-                {
-                    "$inc": {
-                        "amount_paid": payment_data["amount"],
-                        "balance_due": -payment_data["amount"]
-                    }
-                }
-            )
-            # Check if fully paid
-            invoice = invoices_collection.find_one({"_id": ObjectId(payment_data["invoice_id"])})
-            if invoice and invoice.get("balance_due", 0) <= 0:
-                invoices_collection.update_one(
-                    {"_id": ObjectId(payment_data["invoice_id"])},
-                    {"$set": {"status": "paid"}}
-                )
-        
-        # Update customer totals
-        customers_collection.update_one(
-            {"_id": ObjectId(payment_data["customer_id"])},
-            {
-                "$inc": {
-                    "total_paid": payment_data["amount"],
-                    "total_receivables": -payment_data["amount"]
-                }
-            }
-        )
-        
-        return payment_data
+        return serialize_doc(_record_payment("received", payment_data)["payment"])
     except HTTPException:
         raise
     except Exception as e:
@@ -3622,51 +3708,11 @@ def create_payment_received(payment_data: Dict[str, Any] = Body(...)):
 
 
 @router.post("/payments/made/")
-def create_payment_made(payment_data: Dict[str, Any] = Body(...)):
-    """Record a payment made to a vendor"""
+@require_any_permission(Permissions.FINANCE_PAYMENT_CREATE, Permissions.ADMIN_ALL)
+def create_payment_made(request: Request, payment_data: Dict[str, Any] = Body(...)):
+    """Record a payment made to a vendor (cash + any TDS we deducted)."""
     try:
-        if not payment_data.get("vendor_id"):
-            raise HTTPException(status_code=400, detail="Vendor is required")
-        if not payment_data.get("amount"):
-            raise HTTPException(status_code=400, detail="Amount is required")
-        
-        payment_data["payment_number"] = generate_payment_number("PAY")
-        payment_data["created_at"] = datetime.utcnow()
-        
-        result = payments_made_collection.insert_one(payment_data)
-        payment_data["_id"] = str(result.inserted_id)
-        
-        # Update bill if linked
-        if payment_data.get("bill_id"):
-            bills_collection.update_one(
-                {"_id": ObjectId(payment_data["bill_id"])},
-                {
-                    "$inc": {
-                        "amount_paid": payment_data["amount"],
-                        "balance_due": -payment_data["amount"]
-                    }
-                }
-            )
-            # Check if fully paid
-            bill = bills_collection.find_one({"_id": ObjectId(payment_data["bill_id"])})
-            if bill and bill.get("balance_due", 0) <= 0:
-                bills_collection.update_one(
-                    {"_id": ObjectId(payment_data["bill_id"])},
-                    {"$set": {"status": "paid"}}
-                )
-        
-        # Update vendor totals
-        vendors_collection.update_one(
-            {"_id": ObjectId(payment_data["vendor_id"])},
-            {
-                "$inc": {
-                    "total_paid": payment_data["amount"],
-                    "total_payables": -payment_data["amount"]
-                }
-            }
-        )
-        
-        return payment_data
+        return serialize_doc(_record_payment("made", payment_data)["payment"])
     except HTTPException:
         raise
     except Exception as e:
@@ -3726,7 +3772,8 @@ def export_payments_received_csv():
 
 
 @router.post("/payments/received/import/csv")
-async def import_payments_received_csv(file: UploadFile = File(...)):
+@require_any_permission(Permissions.FINANCE_PAYMENT_CREATE, Permissions.ADMIN_ALL)
+async def import_payments_received_csv(request: Request, file: UploadFile = File(...)):
     """Import payments received from CSV file"""
     try:
         if not file.filename.endswith('.csv'):
@@ -3844,7 +3891,8 @@ def export_payments_made_csv():
 
 
 @router.post("/payments/made/import/csv")
-async def import_payments_made_csv(file: UploadFile = File(...)):
+@require_any_permission(Permissions.FINANCE_PAYMENT_CREATE, Permissions.ADMIN_ALL)
+async def import_payments_made_csv(request: Request, file: UploadFile = File(...)):
     """Import payments made from CSV file"""
     try:
         if not file.filename.endswith('.csv'):
@@ -3913,157 +3961,104 @@ async def import_payments_made_csv(file: UploadFile = File(...)):
 # DASHBOARD ENDPOINTS
 # ============================================================
 
+def dashboard_figures(invoices: List[Dict[str, Any]], bills: List[Dict[str, Any]],
+                      expenses: List[Dict[str, Any]], received: List[Dict[str, Any]],
+                      made: List[Dict[str, Any]], now: datetime, currency: str = "INR") -> Dict[str, Any]:
+    """Dashboard money, one currency at a time (INR and USD are never added).
+
+    Revenue and profit are before GST (GST collected is owed to the government,
+    GST on bills is input credit). Issued invoices count whether paid, partly
+    paid or overdue; drafts, cancelled, written-off, deleted and inter-company
+    invoices don't. Bills still pending verification against Zoho don't count.
+    """
+    cur = lambda d: ledger.currency_of(d) == currency
+    issued = [d for d in invoices if cur(d) and not d.get("is_deleted") and not d.get("intercompany")
+              and (d.get("status") or "draft") not in ledger.CLOSED_STATUSES]
+    live_bills = [b for b in bills if cur(b) and not b.get("is_deleted")
+                  and (b.get("status") or "") not in ledger.CLOSED_STATUSES
+                  and b.get("verification_status") != "pending_verification"]
+    open_inv = [d for d in issued if ledger.inv_balance(d) > ledger.EPS]
+    overdue = [d for d in open_inv if (_as_dt(d.get("due_date")) or now) < now]
+    gst_hold = [d for d in open_inv if ledger.gst_pending(d)]
+    revenue = sum(ledger.inv_net(d) for d in issued)
+    bill_cost = sum(ledger.inv_net(b) for b in live_bills)
+    exp_cost = sum(float(e.get("amount") or 0) - float(e.get("tax_amount") or 0) for e in expenses
+                   if cur(e) and e.get("approval_status") == "approved" and not e.get("is_deleted"))
+    net = revenue - bill_cost - exp_cost
+    cash_in = sum(float(p.get("amount") or 0) for p in received if cur(p))
+    cash_out = sum(float(p.get("amount") or 0) for p in made if cur(p))
+    return {
+        "revenue": {"total_sales": round(revenue, 2), "gross_with_gst": round(sum(ledger.inv_total(d) for d in issued), 2),
+                    "total_invoices": len(issued)},
+        "expenses": {"total": round(bill_cost + exp_cost, 2), "bills": round(bill_cost, 2), "expenses": round(exp_cost, 2)},
+        "profitability": {"net_profit": round(net, 2),
+                          "profit_margin": round(net / revenue * 100, 1) if revenue > 0 else 0},
+        "cash_flow": {"net_flow": round(cash_in - cash_out, 2), "received": round(cash_in, 2), "paid": round(cash_out, 2)},
+        "receivables": {"outstanding": round(sum(ledger.inv_balance(d) for d in open_inv), 2),
+                        "overdue_count": len(overdue),
+                        "overdue_amount": round(sum(ledger.inv_balance(d) for d in overdue), 2),
+                        "gst_pending_count": len(gst_hold),
+                        "gst_pending_amount": round(sum(ledger.inv_balance(d) for d in gst_hold), 2)},
+        "payables": {"outstanding": round(sum(ledger.inv_balance(b) for b in live_bills), 2)},
+        "tds": {"receivable": round(sum(float(d.get("tds_amount") or 0) for d in issued
+                                        if d.get("tds_status") != "claimed"), 2),
+                "payable": round(sum(float(b.get("tds_amount") or 0) for b in live_bills
+                                     if b.get("tds_status") != "deposited"), 2)},
+    }
+
+
 @router.get("/dashboard/summary")
-def get_dashboard_summary():
-    """Get finance dashboard summary data"""
+def get_dashboard_summary(currency: str = Query("INR")):
+    """Finance dashboard: KPIs for one currency (default INR), plus the other
+    currencies' figures under by_currency."""
     try:
-        # Calculate date ranges
-        today = datetime.utcnow()
-        start_of_month = today.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        start_of_year = today.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-        
-        # Revenue (from invoices) - use aggregation instead of iterating
-        invoice_stats_pipeline = [
-            {"$facet": {
-                "total_count": [{"$count": "count"}],
-                "total_sales": [
-                    {"$match": {"status": {"$in": ["sent", "paid"]}}},
-                    {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$total_amount", 0]}}}}
-                ],
-                "outstanding_receivables": [
-                    {"$match": {"status": {"$ne": "paid"}}},
-                    {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$balance_due", 0]}}}}
-                ],
-                "overdue_count": [
-                    {"$match": {"due_date": {"$lt": today.isoformat()}, "status": {"$ne": "paid"}}},
-                    {"$count": "count"}
-                ],
-                "recent": [
-                    {"$sort": {"created_at": -1}},
-                    {"$limit": 5}
-                ]
-            }}
-        ]
-        invoice_stats = list(invoices_collection.aggregate(invoice_stats_pipeline))
-        inv = invoice_stats[0] if invoice_stats else {}
-        
-        total_invoices = inv.get("total_count", [{}])[0].get("count", 0) if inv.get("total_count") else 0
-        total_sales = inv.get("total_sales", [{}])[0].get("total", 0) if inv.get("total_sales") else 0
-        outstanding_receivables = inv.get("outstanding_receivables", [{}])[0].get("total", 0) if inv.get("outstanding_receivables") else 0
-        overdue_invoices = inv.get("overdue_count", [{}])[0].get("count", 0) if inv.get("overdue_count") else 0
-        recent_invoices = inv.get("recent", [])
-        
-        # Expenses - aggregation
-        total_expenses_result = list(expenses_collection.aggregate([
-            {"$match": {"approval_status": "approved"}},
-            {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$amount", 0]}}}}
-        ]))
-        total_expenses = total_expenses_result[0]["total"] if total_expenses_result else 0
-        
-        # Bills total - aggregation with facet
-        bills_stats_pipeline = [
-            {"$facet": {
-                "total_bills": [
-                    {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$total_amount", 0]}}}}
-                ],
-                "outstanding_payables": [
-                    {"$match": {"status": {"$ne": "paid"}}},
-                    {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$balance_due", 0]}}}}
-                ]
-            }}
-        ]
-        bills_stats = list(bills_collection.aggregate(bills_stats_pipeline))
-        bs = bills_stats[0] if bills_stats else {}
-        total_bills = bs.get("total_bills", [{}])[0].get("total", 0) if bs.get("total_bills") else 0
-        outstanding_payables = bs.get("outstanding_payables", [{}])[0].get("total", 0) if bs.get("outstanding_payables") else 0
-        
-        # Payments - aggregation
-        payments_received_result = list(payments_received_collection.aggregate([
-            {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$amount", 0]}}}}
-        ]))
-        payments_received_total = payments_received_result[0]["total"] if payments_received_result else 0
-        
-        payments_made_result = list(payments_made_collection.aggregate([
-            {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$amount", 0]}}}}
-        ]))
-        payments_made_total = payments_made_result[0]["total"] if payments_made_result else 0
-        
-        # Net profit
-        net_profit = total_sales - total_expenses - total_bills
-        profit_margin = (net_profit / total_sales * 100) if total_sales > 0 else 0
-        
-        # Recent activities
+        now = datetime.utcnow()
+        inv_fields = {"invoice_number": 1, "customer_id": 1, "status": 1, "total": 1, "total_amount": 1,
+                      "subtotal": 1, "tax_total": 1, "tax_amount": 1, "balance_due": 1, "amount_paid": 1,
+                      "tds_amount": 1, "tds_status": 1, "due_date": 1, "currency": 1, "currency_code": 1,
+                      "is_deleted": 1, "intercompany": 1, "created_at": 1}
+        invoices = list(invoices_collection.find({}, inv_fields))
+        bills = list(bills_collection.find({}, {k: 1 for k in list(inv_fields) + ["verification_status"]}))
+        expenses = list(expenses_collection.find({}, {"amount": 1, "tax_amount": 1, "currency": 1,
+                                                      "currency_code": 1, "approval_status": 1, "is_deleted": 1}))
+        received = list(payments_received_collection.find({}, {"amount": 1, "currency": 1, "currency_code": 1}))
+        made = list(payments_made_collection.find({}, {"amount": 1, "currency": 1, "currency_code": 1}))
+
+        currency = (currency or "INR").upper()
+        kpis = dashboard_figures(invoices, bills, expenses, received, made, now, currency)
+        others = sorted({ledger.currency_of(d) for d in invoices + bills} - {currency})
+        by_currency = {c: dashboard_figures(invoices, bills, expenses, received, made, now, c) for c in others}
+
+        recent_invoices = sorted((d for d in invoices if not d.get("is_deleted")),
+                                 key=lambda d: d.get("created_at") or datetime.min, reverse=True)[:5]
         recent_payments = list(payments_received_collection.find().sort("created_at", -1).limit(5))
-        
-        activities = []
-        for inv in recent_invoices:
-            activities.append({
-                "type": "invoice",
-                "description": f"Invoice {inv.get('invoice_number')} created",
-                "amount": inv.get("total_amount", 0),
-                "date": inv.get("created_at", datetime.utcnow()).isoformat()
-            })
-        for pmt in recent_payments:
-            activities.append({
-                "type": "payment",
-                "description": f"Payment {pmt.get('payment_number')} received",
-                "amount": pmt.get("amount", 0),
-                "date": pmt.get("created_at", datetime.utcnow()).isoformat()
-            })
-        
-        # Sort activities by date
+        activities = [{"type": "invoice", "description": f"Invoice {d.get('invoice_number')} created",
+                       "amount": ledger.inv_total(d), "currency": ledger.currency_of(d),
+                       "date": (d.get("created_at") or now).isoformat()} for d in recent_invoices]
+        activities += [{"type": "payment", "description": f"Payment {p.get('payment_number')} received",
+                        "amount": float(p.get("amount") or 0), "currency": ledger.currency_of(p),
+                        "date": (p.get("created_at") or now).isoformat()} for p in recent_payments]
         activities.sort(key=lambda x: x["date"], reverse=True)
-        
-        # Top customers by revenue
-        top_customers_pipeline = [
-            {"$match": {"status": {"$in": ["sent", "paid"]}}},
-            {"$group": {"_id": "$customer_id", "total": {"$sum": "$total_amount"}}},
-            {"$sort": {"total": -1}},
-            {"$limit": 5}
-        ]
-        top_customer_data = list(invoices_collection.aggregate(top_customers_pipeline))
-        
+
+        revenue_by_customer: Dict[str, float] = {}
+        for d in invoices:
+            if (ledger.currency_of(d) == currency and not d.get("is_deleted") and not d.get("intercompany")
+                    and (d.get("status") or "draft") not in ledger.CLOSED_STATUSES and d.get("customer_id")):
+                key = str(d["customer_id"])
+                revenue_by_customer[key] = revenue_by_customer.get(key, 0) + ledger.inv_net(d)
         top_customers = []
-        for tc in top_customer_data:
-            if tc["_id"]:
-                try:
-                    customer = customers_collection.find_one({"_id": ObjectId(tc["_id"])})
-                    if customer:
-                        top_customers.append({
-                            "name": customer.get("name", "Unknown"),
-                            "revenue": tc["total"]
-                        })
-                except Exception:
-                    pass
-        
-        return {
-            "kpis": {
-                "revenue": {
-                    "total_sales": total_sales,
-                    "total_invoices": total_invoices
-                },
-                "expenses": {
-                    "total": total_expenses + total_bills
-                },
-                "profitability": {
-                    "net_profit": net_profit,
-                    "profit_margin": round(profit_margin, 1)
-                },
-                "cash_flow": {
-                    "net_flow": payments_received_total - payments_made_total
-                },
-                "receivables": {
-                    "outstanding": outstanding_receivables,
-                    "overdue_count": overdue_invoices
-                },
-                "payables": {
-                    "outstanding": outstanding_payables
-                }
-            },
-            "recent_activities": activities[:10],
-            "top_customers": top_customers,
-            "unread_notifications": []
-        }
+        for cid, total in sorted(revenue_by_customer.items(), key=lambda kv: -kv[1])[:5]:
+            try:
+                c = customers_collection.find_one({"_id": ObjectId(cid)}, {"name": 1, "company_name": 1})
+            except Exception:
+                c = None
+            if c:
+                top_customers.append({"name": c.get("company_name") or c.get("name") or "Unknown",
+                                      "revenue": round(total, 2)})
+
+        return {"currency": currency, "kpis": kpis, "by_currency": by_currency,
+                "recent_activities": activities[:10], "top_customers": top_customers,
+                "unread_notifications": []}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching dashboard data: {str(e)}")
 
@@ -4266,63 +4261,12 @@ def list_open_invoice_followups(
 
 
 @router.post("/payments/reconcile")
-def reconcile_payment(payload: Dict[str, Any] = Body(...)):
-    """Apply a payment to one or more invoices; mark paid/partial."""
+@require_any_permission(Permissions.FINANCE_PAYMENT_CREATE, Permissions.ADMIN_ALL)
+def reconcile_payment(request: Request, payload: Dict[str, Any] = Body(...)):
+    """Apply one payment (cash + TDS) to one or more invoices, oldest first as given."""
     try:
-        invoice_id = payload.get("invoice_id")
-        invoice_ids = payload.get("invoice_ids") or ([invoice_id] if invoice_id else [])
-        amount = float(payload.get("amount") or 0)
-        if not invoice_ids or amount <= 0:
-            raise HTTPException(status_code=400, detail="invoice_id and positive amount required")
-        now = datetime.utcnow()
-        remaining = amount
-        applied = []
-        for iid in invoice_ids:
-            if remaining <= 0:
-                break
-            inv = invoices_collection.find_one({"_id": ObjectId(str(iid))})
-            if not inv:
-                continue
-            total = float(inv.get("total_amount") or inv.get("total") or 0)
-            paid = float(inv.get("amount_paid") or 0)
-            due = max(0.0, total - paid)
-            apply_amt = min(remaining, due)
-            if apply_amt <= 0:
-                continue
-            new_paid = paid + apply_amt
-            new_status = "paid" if new_paid >= total - 0.01 else "partial"
-            invoices_collection.update_one(
-                {"_id": inv["_id"]},
-                {"$set": {
-                    "amount_paid": new_paid,
-                    "balance_due": max(0.0, total - new_paid),
-                    "status": new_status,
-                    "updated_at": now,
-                    "last_payment_at": now,
-                }},
-            )
-            remaining -= apply_amt
-            applied.append({"invoice_id": str(inv["_id"]), "amount_applied": apply_amt,
-                            "new_status": new_status})
-        payment_doc = {
-            "payment_number": generate_payment_number("PMT"),
-            "amount": amount,
-            "amount_unapplied": remaining,
-            "invoice_ids": [a["invoice_id"] for a in applied],
-            "applications": applied,
-            "payment_date": payload.get("payment_date") or now,
-            "method": payload.get("method") or "bank_transfer",
-            "reference": payload.get("reference") or "",
-            "notes": payload.get("notes") or "",
-            "customer_id": payload.get("customer_id"),
-            "project_id": payload.get("project_id"),
-            "created_at": now,
-            "updated_at": now,
-        }
-        result = payments_received_collection.insert_one(payment_doc)
-        payment_doc["_id"] = str(result.inserted_id)
-        return {"message": "Payment reconciled", "payment": payment_doc,
-                "applied": applied, "unapplied": remaining}
+        out = _record_payment("received", payload)
+        return serialize_doc({"message": "Payment reconciled", **out})
     except HTTPException:
         raise
     except Exception as e:

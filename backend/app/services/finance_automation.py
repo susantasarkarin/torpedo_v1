@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 from bson import ObjectId
 
 from db import DB_FINANCE, get_client
+import finance_ledger as ledger
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +56,7 @@ def _from_mailbox() -> str:
 
 
 def _balance(inv: Dict[str, Any]) -> float:
-    total = float(inv.get("total_amount") or inv.get("total") or 0)
-    paid = float(inv.get("amount_paid") or 0)
-    bal = inv.get("balance_due")
-    return float(bal) if bal is not None else max(0.0, total - paid)
+    return ledger.inv_balance(inv)
 
 
 def _as_dt(value) -> Optional[datetime]:
@@ -144,13 +142,26 @@ def due_milestone(days_overdue: int, already_sent: List[int]) -> Optional[int]:
 
 def reminder_text(inv: Dict[str, Any], customer: Dict[str, Any], days_overdue: int) -> Dict[str, str]:
     number = inv.get("invoice_number") or "your invoice"
-    currency = inv.get("currency") or inv.get("currency_code") or ""
+    currency = ledger.currency_of(inv)
     amount = f"{currency} {_balance(inv):,.2f}".strip()
     due = _as_dt(inv.get("due_date"))
     due_s = due.strftime("%d %b %Y") if due else "the due date"
     name = (customer.get("name") or "").strip() or "there"
     firm = "a gentle reminder" if days_overdue < 15 else "a follow-up"
     subject = f"Payment reminder: invoice {number} ({amount} outstanding)"
+    if ledger.gst_pending(inv):
+        # The client paid the base amount and is holding the GST (owner, 2026-12-24).
+        subject = f"GST pending: invoice {number} ({amount} GST outstanding)"
+        body = (
+            f"Dear {name},\n\n"
+            f"Thank you for the payment against invoice {number}. The GST portion of {amount} "
+            f"is still outstanding; the invoice was due on {due_s}.\n\n"
+            f"The invoice has been reported in our GSTR-1, so it should now appear in your GSTR-2B. "
+            f"We would be grateful if you could release the GST amount, or let us know if anything "
+            f"is holding it up.\n\n"
+            f"Best regards,\nAccounts"
+        )
+        return {"subject": subject, "body": body}
     body = (
         f"Dear {name},\n\n"
         f"This is {firm} that invoice {number} for {amount} was due on {due_s} "
@@ -227,17 +238,14 @@ def run_invoice_reminders(now: Optional[datetime] = None, limit: int = 50) -> Di
 # 3. auto-reconcile on exact invoice-number reference
 # ---------------------------------------------------------------------------
 def _apply_payment(fin, payment: Dict[str, Any], inv: Dict[str, Any], now: datetime) -> float:
-    total = float(inv.get("total_amount") or inv.get("total") or 0)
-    paid = float(inv.get("amount_paid") or 0)
+    """Same rule as the payment endpoints (finance_ledger.apply_payment)."""
     unapplied = float(payment.get("amount_unapplied", payment.get("amount") or 0) or 0)
-    apply_amt = min(unapplied, max(0.0, total - paid))
+    res = ledger.apply_payment(inv, unapplied, 0.0)
+    apply_amt = res["applied_cash"]
     if apply_amt <= 0:
         return 0.0
-    new_paid = paid + apply_amt
     fin["invoices"].update_one({"_id": inv["_id"]}, {"$set": {
-        "amount_paid": new_paid, "balance_due": max(0.0, total - new_paid),
-        "status": "paid" if new_paid >= total - 0.01 else "partial",
-        "updated_at": now, "last_payment_at": now}})
+        **res["set"], "updated_at": now, "last_payment_at": now}})
     fin["payments_received"].update_one({"_id": payment["_id"]}, {
         "$set": {"amount_unapplied": unapplied - apply_amt, "updated_at": now,
                  "reconciled_by": "auto_reference_match"},
