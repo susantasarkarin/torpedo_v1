@@ -107,13 +107,17 @@ function FinanceDashboard({ loading, displayKpis, formatCurrency, activities, to
     {
       title: "Total Expenses",
       value: formatCurrency(displayKpis.expenses.total),
-      subtitle: "Purchases + Operating",
+      subtitle: displayKpis.payables?.unverified_bills
+        ? `${displayKpis.payables.unverified_bills} bills not yet checked against Zoho are left out`
+        : "Purchases + Operating, before GST",
       color: "#5c5c5c",
     },
     {
       title: "Net Profit",
       value: formatCurrency(displayKpis.profitability.net_profit),
-      subtitle: `${Number(displayKpis.profitability.profit_margin || 0).toFixed(1)}% margin`,
+      subtitle: displayKpis.payables?.unverified_bills
+        ? "Incomplete: unchecked bills are not counted"
+        : `${Number(displayKpis.profitability.profit_margin || 0).toFixed(1)}% margin`,
       color: "#166534",
     },
     {

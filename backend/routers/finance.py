@@ -3999,7 +3999,9 @@ def dashboard_figures(invoices: List[Dict[str, Any]], bills: List[Dict[str, Any]
                         "overdue_amount": round(sum(ledger.inv_balance(d) for d in overdue), 2),
                         "gst_pending_count": len(gst_hold),
                         "gst_pending_amount": round(sum(ledger.inv_balance(d) for d in gst_hold), 2)},
-        "payables": {"outstanding": round(sum(ledger.inv_balance(b) for b in live_bills), 2)},
+        "payables": {"outstanding": round(sum(ledger.inv_balance(b) for b in live_bills), 2),
+                     "unverified_bills": sum(1 for b in bills if cur(b) and not b.get("is_deleted")
+                                             and b.get("verification_status") == "pending_verification")},
         "tds": {"receivable": round(sum(float(d.get("tds_amount") or 0) for d in issued
                                         if d.get("tds_status") != "claimed"), 2),
                 "payable": round(sum(float(b.get("tds_amount") or 0) for b in live_bills
