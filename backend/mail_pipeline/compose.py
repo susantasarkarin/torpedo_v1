@@ -57,11 +57,18 @@ def summarize(msg: Dict[str, Any], text: str, model: Optional[Callable[..., Dict
         return {"summary": t, "asks": [], "deadline": None, "tier": "rules"}
     if model is None:
         return None
-    r = model(task="mail_summary", system=SUMMARY_SYSTEM, subject=msg.get("subject") or "", body=text,
-              schema=SUMMARY_SCHEMA, code_check=summary_check, ref=ref, enqueue_on_fail=False)
-    if r.get("status") in ("ok", "review") and isinstance(r.get("data"), dict) and not r.get("problems"):
-        return {**r["data"], "tier": r.get("tier")}
-    return None
+    # From the one combined read of this email (2026-12-25), shared with every mail job.
+    from . import mail_read
+    read = mail_read.read(subject=msg.get("subject") or "", body=msg.get("body_plain") or text,
+                          from_email=(msg.get("from_email") or "").lower(),
+                          to_emails=[a for a in (msg.get("to_emails") or []) if a], ref=ref, model=model)
+    if not read:
+        return None
+    data = {"summary": read.get("summary") or "", "asks": (read.get("asks") or [])[:3],
+            "deadline": read.get("deadline")}
+    if summary_check(data, text):
+        return None
+    return {**data, "tier": "mail_read"}
 
 
 # ---------------------------------------------------------------- drafts

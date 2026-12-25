@@ -60,6 +60,16 @@ SENDER_SYSTEM = ("Decide who sent this email to a market-research data-collectio
                  "internal, or other (newsletters, tools, spam). Return JSON only: {\"sender_type\": ...}.")
 
 
+def _read(msg: Dict[str, Any], model) -> Optional[Dict[str, Any]]:
+    """The one combined read of this email (mail_read), shared with every mail job."""
+    from . import mail_read
+    rcpts = [a for a in (msg.get("to_emails") or []) if a]
+    return mail_read.read(subject=msg.get("subject") or "", body=msg.get("body_plain") or msg.get("snippet") or "",
+                          from_email=(msg.get("from_email") or "").lower(), to_emails=rcpts,
+                          ref={"collection": "torpedo_gmail.email_metadata", "id": str(msg.get("_id"))},
+                          model=model)
+
+
 def _domain(addr: str) -> str:
     return (addr or "").rsplit("@", 1)[-1].lower().strip(">")
 
@@ -127,12 +137,10 @@ def sender_type(msg: Dict[str, Any], linked: Dict[str, Any], ctx: Any, db: Dict[
         return {"type": "client", "how": "account domain"}
     if model is None:
         return {"type": "unknown", "how": "no rule; model not run"}
-    res = model(task="sender_type", system=SENDER_SYSTEM, subject=msg.get("subject") or "",
-                body=msg.get("body_plain") or "", schema=SENDER_SCHEMA,
-                ref={"collection": "torpedo_gmail.email_metadata", "id": str(msg.get("_id"))})
-    if res.get("status") == "ok":
-        return {"type": res["data"]["sender_type"], "how": "model"}
-    return {"type": "unknown", "how": f"model {res.get('status')}", "review_item": res.get("review_item")}
+    read = _read(msg, model)
+    if read and read.get("sender_type") in ("client", "vendor", "internal", "other"):
+        return {"type": read["sender_type"], "how": "model"}
+    return {"type": "unknown", "how": "model waiting"}
 
 
 # --------------------------------------------------------------- 3 category
@@ -200,18 +208,19 @@ def categorize(msg: Dict[str, Any], sender: Dict[str, Any], model: Optional[Any]
             problems.append("model says confirmation but no award/go-ahead/PO language")
         return problems
 
-    res = model(task="reply_classification", system=f"{REPLY_SYSTEM}\nSender type: {sender['type']}",
-                subject=subject, body=text, schema=REPLY_SCHEMA, code_check=check,
-                ref={"collection": "torpedo_gmail.email_metadata", "id": str(msg.get("_id"))})
-    if res.get("status") == "ok":
-        d = res["data"]
+    read = _read(msg, model)
+    d = (read or {}).get("reply")
+    if isinstance(d, dict) and d.get("category") in CATEGORIES:
+        problems = check(d, text)
+        if problems:
+            return {"category": "other", "source": "model rejected", "problems": problems}
         out = {"category": d["category"], "source": "model", "wants": d.get("wants") or []}
         if d["category"] == "neutral":
             out["neutral_subtype"] = d.get("neutral_subtype") or "other"
         if d["category"] == "negative":
             out["company_wide_decline"] = bool(d.get("company_wide_decline"))
         return out
-    return {"category": "other", "source": f"model {res.get('status')}", "review_item": res.get("review_item")}
+    return {"category": "other", "source": "model waiting"}
 
 
 # ------------------------------------------------------------------ 4 plan

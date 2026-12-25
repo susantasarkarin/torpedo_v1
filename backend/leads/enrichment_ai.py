@@ -44,6 +44,18 @@ def _ai_json(task: str, prompt: str, schema: Dict[str, Any], required: str, max_
     return data
 
 
+def _mail_read(body: str, subject: Optional[str] = None, sender: str = "") -> Optional[Dict[str, Any]]:
+    """The one combined read of an email (mail_pipeline.mail_read), or None."""
+    if os.getenv("DISABLE_AI_CALLS", "false").lower() == "true":
+        return None
+    try:
+        from mail_pipeline import mail_read
+        return mail_read.read(subject=subject or "", body=body or "", from_email=sender or "")
+    except Exception as e:
+        logger.warning("mail read failed: %s", e)
+        return None
+
+
 def _classify_lead_rule_based(lead_data: dict) -> dict:
     """
     Rule-based lead classification using keywords and patterns — NO AI.
@@ -425,26 +437,14 @@ Mark primary_contact as the most senior or relevant person.
 Leave fields empty if not found.
 """
     
-    try:
-        _c = {"type": "object",
-              "properties": {"name": {"type": "string"}, "title": {"type": "string"}, "email": {"type": "string"},
-                             "phone": {"type": "string"}, "company": {"type": "string"}},
-              "required": ["name", "title", "email", "phone", "company"]}
-        return _ai_json(
-            "contact_extraction", prompt,
-            {"type": "object",
-             "properties": {"contacts": {"type": "array", "items": _c},
-                            "primary_contact": _c,
-                            "signature_extracted": {"type": "boolean"}},
-             "required": ["contacts", "primary_contact", "signature_extracted"]},
-            "contacts", 1000)
-
-    except Exception as e:
-        return {
-            "contacts": [],
-            "primary_contact": None,
-            "signature_extracted": False
-        }
+    # From the one combined read of this email (2026-12-25).
+    read = _mail_read(email_body, "", from_email)
+    if read is None:
+        return {"contacts": [], "primary_contact": None, "signature_extracted": False}
+    contacts = [{k: (c.get(k) or "") for k in ("name", "title", "email", "phone", "company")}
+                for c in (read.get("contacts") or []) if isinstance(c, dict)]
+    return {"contacts": contacts, "primary_contact": contacts[0] if contacts else None,
+            "signature_extracted": bool(contacts)}
 
 
 def summarize_email(email_body: str, subject: str = None) -> dict:
@@ -489,19 +489,9 @@ Provide analysis in JSON format:
 Focus on business relevance and actionable insights.
 """
     
-    try:
-        _s = {"type": "array", "items": {"type": "string"}}
-        return _ai_json(
-            "email_summary", prompt,
-            {"type": "object",
-             "properties": {"summary": {"type": "string"}, "key_points": _s, "action_items": _s,
-                            "sentiment": {"type": "string"}, "urgency": {"type": "string"},
-                            "contains_offer": {"type": "boolean"}, "next_steps": {"type": "string"}},
-             "required": ["summary", "key_points", "action_items", "sentiment", "urgency",
-                          "contains_offer", "next_steps"]},
-            "summary", 800)
-
-    except Exception as e:
+    # From the one combined read of this email (2026-12-25).
+    read = _mail_read(email_body, subject)
+    if read is None:
         return {
             "summary": "Unable to summarize",
             "key_points": [],
@@ -511,6 +501,12 @@ Focus on business relevance and actionable insights.
             "contains_offer": False,
             "next_steps": "Review manually"
         }
+    return {"summary": read.get("summary") or "", "key_points": read.get("key_points") or [],
+            "action_items": read.get("action_items") or read.get("asks") or [],
+            "sentiment": (read.get("sentiment") or "neutral").upper(),
+            "urgency": (read.get("urgency") or "medium").upper(),
+            "contains_offer": bool(read.get("contains_offer")),
+            "next_steps": read.get("next_steps") or ""}
 
 
 def segment_email(subject: str, body: str, sender_email: str = None) -> dict:
@@ -554,21 +550,12 @@ Definitions:
 - SPAM: Unsolicited marketing, irrelevant content, mass emails
 """
     
-    try:
-        return _ai_json(
-            "email_segmentation", prompt,
-            {"type": "object",
-             "properties": {"segment": {"type": "string"}, "confidence": {"type": "number"},
-                            "reasoning": {"type": "string"}},
-             "required": ["segment", "confidence", "reasoning"]},
-            "segment", 200)
-
-    except Exception as e:
-        return {
-            "segment": "UNKNOWN",
-            "confidence": 0.0,
-            "reasoning": f"Error: {str(e)}"
-        }
+    # From the one combined read of this email (2026-12-25).
+    read = _mail_read(body, subject, sender_email or "")
+    if read is None:
+        return {"segment": "UNKNOWN", "confidence": 0.0, "reasoning": "Error: no AI answer yet"}
+    return {"segment": read.get("segment") or "UNKNOWN", "confidence": float(read.get("confidence") or 0.0),
+            "reasoning": read.get("reason") or ""}
 
 
 def batch_categorize(leads: List[dict]) -> List[dict]:

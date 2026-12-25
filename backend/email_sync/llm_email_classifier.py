@@ -61,6 +61,21 @@ EMAIL_CATEGORIES = [
 ]
 
 # Classification prompts
+READ_QUEUE_DAYS = 3      # newer mail waits for the Claude Code queue; older mail is not queued
+
+
+def tier2_from_read(read: Dict[str, Any], category: str) -> Dict[str, Any]:
+    """The old tier-2 analysis fields, taken from the combined mail read."""
+    return {"category": category, "sub_category": read.get("sub_category"),
+            "confidence_score": read.get("confidence"), "intent": read.get("intent"),
+            "urgency": read.get("urgency"), "sentiment": read.get("sentiment"),
+            "summary": read.get("summary"), "key_points": read.get("key_points") or [],
+            "action_items": read.get("action_items") or read.get("asks") or [],
+            "mentioned_amounts": read.get("mentioned_amounts") or [],
+            "mentioned_dates": read.get("mentioned_dates") or [],
+            "suggested_response": None}
+
+
 TIER1_SYSTEM_PROMPT = """You are an email classifier for a B2B CRM system. Classify emails into one of these categories:
 
 - client: Customer/client communication, inquiries, requests, feedback
@@ -503,45 +518,38 @@ class OpenAIEmailClassifier:
         # Rule-based confidence too low — fall through to AI
         logger.info(f"Rule-based low confidence ({rule_result['confidence_score']}) for {email.get('_id')}, falling through to AI")
         
-        from ai_governance.claude_gateway import chat_completion_with_escalation
-        
-        # Build prompt
-        user_prompt = EMAIL_PROMPT_TEMPLATE.format(
-            from_email=from_email,
-            to_email=to_email,
-            subject=subject,
-            date=str(date),
-            body=body
-        )
-        
-        messages = [
-            {"role": "system", "content": TIER1_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt}
-        ]
-        
-        # Call AI with escalation (GPT-4o-mini → GPT-4o, NO Gemini fallback)
-        result = chat_completion_with_escalation(
-            messages=messages,
-            source="background",
-            endpoint="email_classification",
-            max_output_tokens=300,
-            response_format={"type": "json_object"},
-            confidence_key="confidence_score",
-            confidence_threshold=0.7
-        )
-        
-        if not result["success"]:
+        # One combined read per email (owner, 2026-12-25): category, the deeper
+        # client/vendor analysis, summary, contacts and writing style come from a
+        # single model answer that the other mail jobs reuse.
+        from mail_pipeline import mail_read
+        ts = email.get("received_at") or email.get("timestamp")
+        recent = (isinstance(ts, datetime) and (datetime.utcnow() - ts) <= timedelta(days=READ_QUEUE_DAYS)
+                  and (mail_read.cached(subject, email.get("body_plain") or email.get("snippet") or "") is not None
+                       or mail_read.queue_room()))
+        full_body = email.get("body_plain") or email.get("snippet") or ""
+        read = mail_read.read(subject=subject, body=full_body, from_email=from_email,
+                              to_emails=[to_email] if to_email else [],
+                              ref={"collection": "torpedo_gmail.email_metadata", "id": str(email.get("_id"))},
+                              enqueue=recent)
+
+        if read is None and recent:
+            # Waiting for the Claude Code queue: leave the email unclassified so the
+            # next run picks up the answer (no paid call is repeated meanwhile).
+            self.stats["queued"] = self.stats.get("queued", 0) + 1
+            return {"success": False, "queued": True, "email_id": str(email.get("_id"))}
+
+        if read is None:
             # Mark as Human Intervention Needed
-            logger.warning(f"Classification failed for email {email.get('_id')}: {result.get('error')}")
+            logger.warning(f"Classification failed for email {email.get('_id')}: no AI answer (older mail is not queued)")
             self.stats["human_intervention_needed"] += 1
-            
+
             # Mark email as needing human intervention
             human_intervention_result = {
                 "success": True,
                 "email_id": str(email.get("_id")),
                 "category": "human_intervention_needed",
                 "confidence": 0.0,
-                "reasoning": f"AI classification failed: {result.get('error')}",
+                "reasoning": "AI classification unavailable",
                 "model": None,
                 "provider": None,
                 "escalated": False,
@@ -549,72 +557,59 @@ class OpenAIEmailClassifier:
                 "tier2_analysis": None,
                 "classified_at": datetime.utcnow()
             }
-            
+
             # Update email in database
             self._update_email_classification(email["_id"], human_intervention_result)
-            
+
             # Queue for human review with high priority
             self._add_to_review_queue(email, human_intervention_result, priority="high")
-            
+
             return human_intervention_result
+
+        result = {"model": "mail_read", "provider": "ladder", "escalated": False}
+        category = read.get("kind") or "others"
+        confidence = float(read.get("confidence") or 0.5)
+        parsed = {"reasoning": read.get("reason")}
+
+        # Determine if we need Tier 2 deep analysis
+        needs_tier2 = force_tier2 or (category in ["client", "vendor"] and confidence >= 0.7)
+        tier2_result = tier2_from_read(read, category) if needs_tier2 else None
+
+        # Update statistics
+        self.stats["total_processed"] += 1
+        if result.get("escalated"):
+            self.stats["tier2_escalated"] += 1
+        else:
+            self.stats["tier1_only"] += 1
         
-        # Parse result
-        try:
-            parsed = json.loads(result["content"])
-            category = parsed.get("category", "others")
-            confidence = parsed.get("confidence_score", 0.5)
+        # Build classification result
+        classification = {
+            "success": True,
+            "email_id": str(email.get("_id")),
+            "category": category,
+            "confidence": confidence,
+            "reasoning": parsed.get("reasoning"),
+            "model": result.get("model"),
+            "provider": result.get("provider"),
+            "escalated": result.get("escalated", False),
+            "human_intervention_needed": False,
+            "tier2_analysis": tier2_result,
+            "classified_at": datetime.utcnow()
+        }
+        
+        # Update email in database
+        self._update_email_classification(email["_id"], classification)
+        
+        # Extract and save lead for client/vendor emails
+        if category in ["client", "vendor"] and confidence >= 0.5:
+            self._extract_and_save_lead(email, classification)
+        
+        # Queue for human review (ALL emails)
+        self._add_to_review_queue(email, classification)
+        
+        return classification
             
-            # Determine if we need Tier 2 deep analysis
-            needs_tier2 = force_tier2 or (category in ["client", "vendor"] and confidence >= 0.7)
-            tier2_result = None
-            
-            if needs_tier2:
-                tier2_result = self._tier2_analysis(email, category)
-            
-            # Update statistics
-            self.stats["total_processed"] += 1
-            if result.get("escalated"):
-                self.stats["tier2_escalated"] += 1
-            else:
-                self.stats["tier1_only"] += 1
-            
-            # Build classification result
-            classification = {
-                "success": True,
-                "email_id": str(email.get("_id")),
-                "category": category,
-                "confidence": confidence,
-                "reasoning": parsed.get("reasoning"),
-                "model": result.get("model"),
-                "provider": result.get("provider"),
-                "escalated": result.get("escalated", False),
-                "human_intervention_needed": False,
-                "tier2_analysis": tier2_result,
-                "classified_at": datetime.utcnow()
-            }
-            
-            # Update email in database
-            self._update_email_classification(email["_id"], classification)
-            
-            # Extract and save lead for client/vendor emails
-            if category in ["client", "vendor"] and confidence >= 0.5:
-                self._extract_and_save_lead(email, classification)
-            
-            # Queue for human review (ALL emails)
-            self._add_to_review_queue(email, classification)
-            
-            return classification
-            
-        except json.JSONDecodeError as e:
-            logger.warning(f"Failed to parse classification for email {email.get('_id')}: {e}")
-            self.stats["failed"] += 1
-            return {
-                "success": False,
-                "error": f"JSON parse error: {e}",
-                "email_id": str(email.get("_id")),
-                "raw_response": result.get("content")
-            }
-    
+
     def _tier2_analysis(
         self,
         email: Dict[str, Any],

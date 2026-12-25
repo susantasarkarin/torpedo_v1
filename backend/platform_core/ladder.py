@@ -46,6 +46,8 @@ DEFAULTS: Dict[str, Any] = {
         "growth_edit": {"max_input_chars": 64000, "raw_input": True},
         # demand_article sends ~10 knowledge-base passages; numbers and [n] citations must survive unchanged
         "demand_article": {"max_input_chars": 24000, "raw_input": True},
+        # mail_read: one combined read per email; the quoted thread is kept so the receiver's style can be read
+        "mail_read": {"max_input_chars": 4500, "raw_input": True},
         "reply_classification": {"max_input_chars": 2500},
         "mail_summary": {"max_input_chars": 2500},
         "contact_classification": {"max_input_chars": 2000},
@@ -81,7 +83,8 @@ DEFAULTS: Dict[str, Any] = {
     "cloud_max_tokens": {"default": 400, "rfq_extraction": 3000, "vendor_bid_parse": 800, "reply_draft": 600,
                          "mail_summary": 250, "company_review": 300, "mail_reanalysis": 900, "query_refinement": 600,
                          "marketing_decision_p3": 900, "demand_article": 3500,
-                         "lead_extraction": 1500, "sender_type": 1500, "web_search": 1500},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
+                         "lead_extraction": 1500, "sender_type": 1500, "web_search": 1500,
+                         "mail_read": 900},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
 }
 
 _UNAVAILABLE: Dict[str, float] = {}       # tier -> retry-after epoch (no credit / bad key / outage)
@@ -530,7 +533,8 @@ def _log(db, task, ref, a, now):
 def escalate_json(*, task: str, system: str, user: str, schema: Optional[Dict[str, Any]],
                   check: Callable[[Any], List[str]],
                   tiers: Optional[List[str]] = None, db=None, cloud_transport=None,
-                  max_tokens: Optional[int] = None) -> Tuple[Any, Optional[str], List[Dict[str, Any]]]:
+                  max_tokens: Optional[int] = None,
+                  enqueue: bool = True) -> Tuple[Any, Optional[str], List[Dict[str, Any]]]:
     """For modules with their own prompt and their own check. Tries the cloud
     rungs in order, each judged by `check(data) -> [problems]`. Returns
     (data or None, tier or None, attempts); never opens a review item -- the caller
@@ -566,6 +570,9 @@ def escalate_json(*, task: str, system: str, user: str, schema: Optional[Dict[st
         attempts.append({k: a.get(k) for k in ("tier", "status", "problems", "error", "usd")})
         if a["status"] == "ok":
             return a["data"], tier, attempts
+    if not enqueue:              # e.g. old mail: not worth a Claude Code request
+        attempts.append({"tier": "claude_code", "status": "skipped", "problems": ["not queued"]})
+        return None, None, attempts
     _enqueue(db, task, system, user, schema, max_tokens)
     attempts.append({"tier": "claude_code", "status": "queued", "problems": ["waiting for the Claude Code queue"]})
     return None, None, attempts

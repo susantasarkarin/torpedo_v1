@@ -31,30 +31,12 @@ def generate_single_email_summary(
     if os.getenv("DISABLE_AI_CALLS", "").lower() in ("1", "true", "yes"):
         return ""
 
+    # One combined read per email (2026-12-25): the summary comes from the shared
+    # read that the classifier and the other mail jobs use, so no extra call.
     try:
-        # COST CONTROL: Truncate to 1500 chars (was 3000)
-        truncated_body = body[:1500] if len(body) > 1500 else body
-        
-        result = chat_completion(
-            messages=[
-                {"role": "system", "content": "Email summarizer. Be concise."},
-                {"role": "user", "content": SINGLE_EMAIL_SUMMARY_PROMPT.format(
-                    subject=subject or "-",
-                    from_email=from_email or "-",
-                    date=date or "-",
-                    body=truncated_body
-                )}
-            ],
-            source=source,
-            endpoint="email_summary",
-            max_output_tokens=150,  # COST CONTROL: Reduced from 500
-        )
-        
-        if not result["success"]:
-            return ""
-        
-        return result["content"].strip()
-        
+        from mail_pipeline import mail_read
+        read = mail_read.read(subject=subject or "", body=body, from_email=from_email or "")
+        return ((read or {}).get("summary") or "").strip()
     except Exception as e:
         print(f"Error generating email summary: {e}")
         return ""

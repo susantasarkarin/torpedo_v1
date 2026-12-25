@@ -547,20 +547,19 @@ _MODEL_SYSTEM = (
 
 
 def model_categorize(doc: Dict[str, Any]) -> Tuple[Optional[str], str]:
-    from platform_core import ladder
-    from sales.reply_triage import strip_quoted
-    body = strip_quoted(doc.get("body") or doc.get("body_plain") or doc.get("snippet") or "")
-    user = (f"FROM: {doc.get('from_email') or ''}\nSUBJECT: {(doc.get('subject') or '')[:150]}\n\n"
-            f"BODY:\n{body[:1000]}")
-    out, _tier, attempts = ladder.escalate_json(
-        task="mail_category", system=_MODEL_SYSTEM, user=user, schema=_MODEL_SCHEMA, max_tokens=300,
-        check=lambda d: [] if isinstance(d, dict) else ["not a JSON object"])
-    if out is None:
-        return None, ("model unavailable: " + "; ".join(str(a.get("problems") or a.get("error")) for a in attempts))[:300]
-    cat = out.get("category")
+    """The category from the one combined read of this email (2026-12-25),
+    shared with the classifier and the other mail jobs."""
+    from mail_pipeline import mail_read
+    body = doc.get("body") or doc.get("body_plain") or doc.get("snippet") or ""
+    read = mail_read.read(subject=doc.get("subject") or "", body=body, from_email=doc.get("from_email") or "",
+                          to_emails=list(doc.get("to_emails") or []),
+                          ref={"collection": "torpedo_gmail.email_metadata", "id": str(doc.get("_id"))})
+    if read is None:
+        return None, "model unavailable: waiting for the mail read"
+    cat = read.get("business_category")
     if cat not in MODEL_CATEGORIES:
         return None, "model returned an invalid category"
-    return cat, str(out.get("reason") or "")[:300]
+    return cat, str(read.get("reason") or "")[:300]
 
 
 # ---------------------------------------------------------------------------

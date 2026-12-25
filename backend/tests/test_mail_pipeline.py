@@ -66,7 +66,7 @@ def test_client_by_account_domain(db):
 def test_unknown_sender_goes_to_model_and_review_when_not_ok(db):
     s = p.sender_type(msg(from_email="x@unknown.io"), {"type": None}, Ctx(), db,
                       model=lambda **k: {"status": "review", "review_item": "r1"})
-    assert s["type"] == "unknown" and s["review_item"] == "r1"
+    assert s["type"] == "unknown" and s["how"] == "model waiting"
 
 
 # ---------------------------------------------------------------- category
@@ -114,13 +114,12 @@ def test_rfq_confirmation_redirect_events_for_clients():
 
 
 def test_model_rfq_without_spec_is_checked_and_not_acted_on():
-    seen = {}
-
-    def model(**kw):
-        seen["problems"] = kw["code_check"]({"category": "rfq"}, "")
-        return {"status": "review", "review_item": "r9"}
+    def model(**kw):        # the combined mail read says "rfq"; the pipeline's own check refuses it
+        assert kw["task"] == "mail_read"
+        return {"status": "ok", "data": {"kind": "client", "sender_type": "client", "summary": "Asks about us.",
+                                         "reply": {"category": "rfq"}}}
     cat = p.categorize(msg(body_plain="Hmm, interesting idea, tell me more about yourselves"), CLIENT, model, PATTERNS)
-    assert "no spec" in seen["problems"][0] and cat["category"] == "other" and cat["review_item"] == "r9"
+    assert cat["category"] == "other" and "no spec" in cat["problems"][0]
 
 
 def test_positive_goes_to_review_with_a_draft_not_sent():
