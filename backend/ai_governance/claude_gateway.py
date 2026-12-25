@@ -131,7 +131,8 @@ class AnthropicPaused(RuntimeError):
 _PAUSED_UNTIL = 0.0
 
 
-def _text_call(system: str, user: str, *, model: str, max_tokens: int) -> Tuple[str, Any]:
+def _text_call(system: str, user: str, *, model: str, max_tokens: int,
+               task: Optional[str] = None) -> Tuple[str, Any]:
     """One governed text call through the ladder's Anthropic transport. -> (text, usage).
     After a no-credit, bad-key or outage reply, calls fail fast for the ladder's off period
     instead of hitting the API (and the log) on every batch."""
@@ -141,6 +142,7 @@ def _text_call(system: str, user: str, *, model: str, max_tokens: int) -> Tuple[
                               + time.strftime("%H:%M UTC", time.gmtime(_PAUSED_UNTIL)))
     _governance_gate()
     lad = _ladder()
+    max_tokens = lad.output_cap(max_tokens, task)
     try:
         text, tin, tout = lad.anthropic_transport(
             model=model, system=system or "", user=user, schema=None, max_tokens=max_tokens,
@@ -167,7 +169,8 @@ class ClaudeGateway:
         model = model or model_for("fast")
         if json_only:
             prompt = prompt + "\n\nReturn ONLY valid JSON. No preamble. No markdown."
-        text, usage = _text_call(system or "", prompt, model=model, max_tokens=max_tokens)
+        text, usage = _text_call(system or "", prompt, model=model, max_tokens=max_tokens,
+                                 task=task_type)
         _log_usage(task_type, model, usage, caller)
         return _strip_markdown_json(text) if json_only else text
 
@@ -188,7 +191,7 @@ class ClaudeGateway:
         model = model or os.getenv("LLM_MODEL_WEB_SEARCH") or model_for("fast")
         response = _anthropic_client().messages.create(
             model=model,
-            max_tokens=16000,
+            max_tokens=_ladder().output_cap(None, "web_search"),
             tools=[{"type": "web_search_20260209", "name": "web_search",
                     "max_uses": max(1, min(num_results, 10))}],
             messages=[{"role": "user", "content": query}],
@@ -266,7 +269,8 @@ class _WebSearchCompletions:
         system, turns = _split_messages(kwargs.get("messages") or [])
         ck: Dict[str, Any] = dict(
             model=os.getenv("LLM_MODEL_WEB_SEARCH") or model_for("fast"),
-            max_tokens=kwargs.get("max_tokens") or kwargs.get("max_completion_tokens") or 16000,
+            max_tokens=_ladder().output_cap(kwargs.get("max_tokens") or kwargs.get("max_completion_tokens"),
+                                            "web_search"),
             messages=turns,
             tools=[{"type": "web_search_20260209", "name": "web_search", "max_uses": 8}],
         )
@@ -345,7 +349,8 @@ def chat_completion(messages: List[Dict[str, Any]], model: Optional[str] = None,
             turns[-1] = last
         use_model = model or model_for("fast")
         system, user = _flatten(turns)
-        text, usage = _text_call(system, user, model=use_model, max_tokens=max_output_tokens)
+        text, usage = _text_call(system, user, model=use_model, max_tokens=max_output_tokens,
+                                 task=endpoint or None)
         _log_usage(endpoint or "chat_completion", use_model, usage, caller=source)
         return {"success": True, "content": _strip_markdown_json(text),
                 "model": use_model, "provider": "anthropic",

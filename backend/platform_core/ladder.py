@@ -80,7 +80,8 @@ DEFAULTS: Dict[str, Any] = {
     },
     "cloud_max_tokens": {"default": 400, "rfq_extraction": 3000, "vendor_bid_parse": 800, "reply_draft": 600,
                          "mail_summary": 250, "company_review": 300, "mail_reanalysis": 900, "query_refinement": 600,
-                         "marketing_decision_p3": 900, "demand_article": 3500},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
+                         "marketing_decision_p3": 900, "demand_article": 3500,
+                         "lead_extraction": 1500, "sender_type": 1500, "web_search": 1500},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
 }
 
 _UNAVAILABLE: Dict[str, float] = {}       # tier -> retry-after epoch (no credit / bad key / outage)
@@ -316,6 +317,34 @@ def _add_spend(db, usd: float, tier: str, task: str) -> None:
                                                                f"by_task.{task}": usd, "calls": 1}}, upsert=True)
 
 
+# ---------------------------------------------------------------- output cap
+# Owner, 2026-12-25: cap billed output tokens on every paid call. A task listed
+# in cloud_max_tokens may use up to its own value; any other call is held to
+# AI_MAX_OUTPUT_TOKENS (default 1000), whatever the caller asks for.
+OUTPUT_CAP_DEFAULT = 1000
+
+
+def output_cap(requested: Optional[int] = None, task: Optional[str] = None) -> int:
+    """The output-token limit to send: the caller's request, never above the task's ceiling."""
+    import os
+    try:
+        ceiling = int(os.getenv("AI_MAX_OUTPUT_TOKENS") or OUTPUT_CAP_DEFAULT)
+    except ValueError:
+        ceiling = OUTPUT_CAP_DEFAULT
+    per_task = {**DEFAULTS["cloud_max_tokens"], **(cfg().get("cloud_max_tokens") or {})}
+    if task and task in per_task and task != "default":
+        ceiling = int(per_task[task])
+    hard = max([ceiling] + [int(v) for v in per_task.values()])
+    want = int(requested or ceiling)
+    return max(1, min(want, ceiling, hard))
+
+
+def hard_output_cap() -> int:
+    """Absolute ceiling for any single paid call (the largest per-task ceiling)."""
+    tasks = {**DEFAULTS["cloud_max_tokens"], **(cfg().get("cloud_max_tokens") or {})}
+    return max(output_cap(None, t) for t in list(tasks) + [None])
+
+
 # ---------------------------------------------------------------- cloud transport
 
 
@@ -324,6 +353,7 @@ def anthropic_transport(*, model: str, system: str, user: str, schema: Dict[str,
     """One Messages API call returning only JSON for `schema`. -> (text, input_tokens, output_tokens)."""
     import anthropic
     client = anthropic.Anthropic(max_retries=2, timeout=60.0)
+    max_tokens = min(int(max_tokens or OUTPUT_CAP_DEFAULT), hard_output_cap())
     resp = client.messages.create(
         model=model, max_tokens=max_tokens, system=system,
         messages=[{"role": "user", "content": user}],
@@ -356,6 +386,7 @@ def _cloud_attempt(tier: str, *, task: str, system: str, clean: str, schema: Opt
     st = strict_schema(schema) if schema else None          # no schema: free JSON (legacy callers check it themselves)
     max_tokens = int(max_tokens or (c.get("cloud_max_tokens") or {}).get(task)
                      or (c.get("cloud_max_tokens") or {}).get("default") or 400)
+    max_tokens = output_cap(max_tokens, task)
     t0 = time.time()
     try:
         raw, tin, tout = transport(model=m["model"], system=system + "\nReturn only the JSON object. No explanation.",
