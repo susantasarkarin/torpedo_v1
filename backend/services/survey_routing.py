@@ -576,6 +576,18 @@ async def repeat_entry(url_col, projects_col, record: Dict[str, Any], project: D
     return "ip_repeat" if nos & await taken_from_ip(url_col, record) else ""
 
 
+def own_supplier_vendor(record: Dict[str, Any], projects: List[Dict[str, Any]]) -> str:
+    """The supplier whose links a routed respondent may enter (owner, 2026-12-25): their own
+    supplier's, so entries and completes count under the supplier that sent them. Traffic
+    from a source with no live link of its own here (ad traffic) uses SurveyFieldwork
+    Panel's links, which every study has; "" (any link) only when neither has a live link."""
+    suppliers = {str(p.get("vendorId") or "").strip() for p in projects}
+    vendor = str(record.get("vendorId") or "").strip()
+    if vendor and vendor in suppliers:
+        return vendor
+    return panel_vendor_id() if panel_vendor_id() in suppliers else ""
+
+
 async def eligible_projects(
     url_col, projects_col, record: Dict[str, Any], country: str, exclude: List[str],
     objective: str = "balanced", same_country_any_live: bool = False, entered: Optional[List[str]] = None,
@@ -585,13 +597,16 @@ async def eligible_projects(
     objective="conversion" ranks by chance of completing alone (Panel members).
     entered: surveys already taken in this session; their studies are out under any supplier link.
     vendor_only: only that supplier's links (Panel members: SFW Panel's, 2026-12-24). Entries
-    under the study's other links still count as taken."""
+    under the study's other links still count as taken. When not given, the respondent's own
+    supplier's links (own_supplier_vendor)."""
     from services import survey_allocation
     answers = record.get("qualificationAnswers") or {}
     profile = record.get("profilingData") or {}
     bank = await load_bank(projects_col.database)
     out = []
     projects = await routable_projects(projects_col, country, same_country_any_live)
+    if not vendor_only:
+        vendor_only = own_supplier_vendor(record, projects)
     studies = await links_by_study(projects_col, projects)
     ip_taken = await taken_from_ip(url_col, record)
     for project in projects:

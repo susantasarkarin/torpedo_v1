@@ -714,3 +714,16 @@ def test_not_routed_shows_as_terminate():
     from app.services import traffic_service as ts
     assert ts.TrafficService._normalize_status(None, "NOT_ROUTED") == "Terminate"
     assert "NOT_ROUTED" in ts.raw_statuses_for("Terminate")
+
+
+def test_routed_respondents_use_their_own_suppliers_links():
+    """Owner 2026-12-25: routed people enter only their own supplier's link of a study;
+    a source with no live link of its own (ad traffic) uses SurveyFieldwork Panel's."""
+    from services.survey_routing import own_supplier_vendor, panel_vendor_id
+    projects = [{"surveyNo": "24842", "vendorId": "3374"}, {"surveyNo": "60231", "vendorId": "2656"},
+                {"surveyNo": "98063", "vendorId": "8236"}]
+    assert own_supplier_vendor({"vendorId": "3374"}, projects) == "3374"
+    assert own_supplier_vendor({"vendorId": " 8236 "}, projects) == "8236"
+    assert own_supplier_vendor({"vendorId": "6499"}, projects) == panel_vendor_id()
+    assert own_supplier_vendor({}, projects) == panel_vendor_id()
+    assert own_supplier_vendor({"vendorId": "6499"}, [{"surveyNo": "1", "vendorId": "3374"}]) == ""
