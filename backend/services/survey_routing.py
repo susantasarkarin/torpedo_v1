@@ -498,6 +498,9 @@ async def routable_projects(projects_col, country: str, same_country_any_live: b
     if not same_country_any_live:
         # on unless switched off: older and imported projects have no routingEnabled field (2026-11-28)
         query["routingEnabled"] = {"$ne": False}
+    # Live links only, in the query: with 500+ links in all, a 500-row read left the newest
+    # live links (SFW Panel / Ad Traffic twins) out of routing (found 2026-12-25).
+    query["projectStatus"] = {"$regex": r"^\s*live\s*$", "$options": "i"}
     docs = await projects_col.find(query).to_list(length=500)
     out = []
     for p in docs:
