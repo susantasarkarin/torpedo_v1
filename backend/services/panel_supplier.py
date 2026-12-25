@@ -15,6 +15,11 @@ went in through whichever supplier's link the router picked (Dynata DIY on 24842
 
 The twin is a normal link afterwards: the team can pause, price or edit it on its
 own. Nothing here copies later changes from the other links.
+
+Ad Traffic gets the same (owner, 2026-12-25): routed people use only their own
+supplier's link of a study, so our ad visitors need an Ad Traffic link in every study
+too. default_supplier_ids() lists the suppliers that get a twin; every function takes
+the supplier as `vid` (SFW Panel when left out).
 """
 import os
 import re
@@ -22,6 +27,16 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from services.survey_routing import panel_vendor_id
+
+
+def ad_vendor_id() -> str:
+    """Ad Traffic's vendor id (our own ad visitors)."""
+    return str(os.getenv("AD_TRAFFIC_VENDOR_ID", "6499")).strip()
+
+
+def default_supplier_ids() -> list:
+    """Suppliers every study gets a link for: SFW Panel and Ad Traffic (2026-12-25)."""
+    return [v for v in dict.fromkeys([panel_vendor_id(), ad_vendor_id()]) if v]
 
 # Fields that belong to one supplier link, never copied to the twin.
 _OWN = {"_id", "id", "surveyNo", "createdAt", "updatedAt", "entryLink", "cpi",
@@ -61,34 +76,34 @@ def entry_link(source_link: Any, vid: str, survey_no: str, country: Any) -> str:
     return f"{base}/takesurvey?api=false&vid={vid}&cc={cc}&pid={survey_no}&rid=[%RID%]"
 
 
-def existing_twin(projects, live_link: str) -> Optional[Dict[str, Any]]:
-    """The active SFW Panel link for this client link, if there is one."""
+def existing_twin(projects, live_link: str, vid: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The supplier's (SFW Panel's by default) active link for this client link, if any."""
     live_link = str(live_link or "").strip()
     if not live_link:
         return None
-    for doc in projects.find({"liveLink": live_link, "vendorId": panel_vendor_id()}):
+    for doc in projects.find({"liveLink": live_link, "vendorId": vid or panel_vendor_id()}):
         if not _dead(doc):
             return doc
     return None
 
 
 def ensure_twin(projects, vendors, source: Dict[str, Any],
-                new_survey_no: Callable[[], str]) -> Tuple[Optional[Dict[str, Any]], bool]:
-    """(the SFW Panel link for source's study, created now?). (None, False) when source
-    is the Panel's own link, has no client link, is deleted, or the Panel vendor is
-    missing or inactive."""
-    vid = panel_vendor_id()
+                new_survey_no: Callable[[], str], vid: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """(the supplier's link for source's study, created now?), SFW Panel unless `vid` is
+    given. (None, False) when source is that supplier's own link, has no client link, is
+    deleted, or the supplier is missing or inactive."""
+    vid = vid or panel_vendor_id()
     live_link = str(source.get("liveLink") or "").strip()
     if not live_link or _dead(source) or str(source.get("vendorId") or "").strip() == vid:
         return None, False
-    found = existing_twin(projects, live_link)
+    found = existing_twin(projects, live_link, vid)
     if found:
         return found, False
     vendor = vendors.find_one({"vid": vid})
     if not vendor or str(vendor.get("status") or "Active").strip().lower() != "active":
         return None, False
     no = str(new_survey_no())
-    vendor_name = str(vendor.get("vendorName") or "SFW Panel")
+    vendor_name = str(vendor.get("vendorName") or ("SFW Panel" if vid == panel_vendor_id() else vid))
     twin = {k: v for k, v in source.items() if k not in _OWN}
     twin.update({
         "projectName": f"{base_name(source)} - {vendor_name}",
@@ -103,7 +118,7 @@ def ensure_twin(projects, vendors, source: Dict[str, Any],
         "vendorTerminateRD": _list(vendor.get("terminateRD")),
         "vendorQuotaFullRD": _list(vendor.get("quotaFullRD") or vendor.get("quotaRD")),
         "panelTwinOf": str(source.get("_id") or ""),
-        "autoCreated": "panel_default_supplier",
+        "autoCreated": "panel_default_supplier" if vid == panel_vendor_id() else "default_supplier",
     })
     twin["_id"] = projects.insert_one(twin).inserted_id
     return twin, True

@@ -3770,10 +3770,15 @@ async def create_project(project_data: Dict[str, Any] = Body(...)):
         panel_link, made = None, False
         try:
             from services import panel_supplier
-            panel_link, made = panel_supplier.ensure_twin(
-                projects_collection, vendors_collection, {**project_data, "_id": result.inserted_id}, generate_survey_no)
-            if made:
-                print(f"[ok] SFW Panel link {panel_link['surveyNo']} added for {project_data['surveyNo']}")
+            # ... and an Ad Traffic link (2026-12-25): routed people use only their own supplier's link
+            for _vid in panel_supplier.default_supplier_ids():
+                _link, _made = panel_supplier.ensure_twin(
+                    projects_collection, vendors_collection, {**project_data, "_id": result.inserted_id},
+                    generate_survey_no, _vid)
+                if _made:
+                    print(f"[ok] supplier {_vid} link {_link['surveyNo']} added for {project_data['surveyNo']}")
+                if _vid == panel_supplier.panel_vendor_id():
+                    panel_link, made = _link, _made
         except Exception as twin_err:
             print(f"[warn] SFW Panel link not added for {project_data['surveyNo']}: {twin_err}")
         project_data["_id"] = str(result.inserted_id)

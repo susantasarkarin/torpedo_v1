@@ -113,3 +113,25 @@ def test_link_set_live_and_backfill_add_the_twin_and_the_supplier(env):
     assert sorted(s["vendorId"] for s in db["survey_suppliers"].docs) == ["2656", "3374"]
     ops.panel_twin_for_link(db["projects"].find_one({"surveyNo": "L1"}), "classic", _numbers())  # re-run
     assert len(db["survey_suppliers"].docs) == 2 and len(db["projects"].find({"vendorId": "2656"})) == 1
+
+
+ADS = {"vid": "6499", "vendorName": "Ad Traffic", "vendorType": "Paid Ads", "status": "Active",
+       "completeRD": ["https://torpedo.example/adpixel?rid="], "terminateRD": [], "quotaFullRD": []}
+
+
+def test_ad_traffic_also_gets_its_own_link_per_study():
+    """Owner 2026-12-25: every supplier, SFW Panel and Ad Traffic use their own link."""
+    projects, vendors = _cols()
+    vendors.insert_one(dict(ADS))
+    assert ps.default_supplier_ids() == ["2656", "6499"]
+    src = _dynata()
+    src["_id"] = projects.insert_one(src).inserted_id
+    ad, made = ps.ensure_twin(projects, vendors, src, _numbers(), "6499")
+    assert made and ad["projectName"] == "Sentientindia_RBB (Wave8) - Ad Traffic"
+    assert ad["vendorId"] == "6499" and "vid=6499" in ad["entryLink"] and ad["vendorCompleteRD"] == ADS["completeRD"]
+    assert ps.existing_twin(projects, STUDY) is None  # SFW Panel's twin is separate
+    panel, made = ps.ensure_twin(projects, vendors, src, _numbers())
+    assert made and panel["vendorId"] == "2656"
+    again, made = ps.ensure_twin(projects, vendors, src, _numbers(), "6499")
+    assert not made and again["surveyNo"] == ad["surveyNo"]
+    assert ps.ensure_twin(projects, vendors, ad, _numbers(), "6499") == (None, False)  # its own link
