@@ -324,25 +324,30 @@ def _add_spend(db, usd: float, tier: str, task: str) -> None:
 OUTPUT_CAP_DEFAULT = 1000
 
 
-def output_cap(requested: Optional[int] = None, task: Optional[str] = None) -> int:
-    """The output-token limit to send: the caller's request, never above the task's ceiling."""
+def _task_caps() -> Dict[str, int]:
+    return {**DEFAULTS["cloud_max_tokens"], **(cfg().get("cloud_max_tokens") or {})}
+
+
+def _global_cap() -> int:
     import os
     try:
-        ceiling = int(os.getenv("AI_MAX_OUTPUT_TOKENS") or OUTPUT_CAP_DEFAULT)
+        return int(os.getenv("AI_MAX_OUTPUT_TOKENS") or OUTPUT_CAP_DEFAULT)
     except ValueError:
-        ceiling = OUTPUT_CAP_DEFAULT
-    per_task = {**DEFAULTS["cloud_max_tokens"], **(cfg().get("cloud_max_tokens") or {})}
-    if task and task in per_task and task != "default":
-        ceiling = int(per_task[task])
-    hard = max([ceiling] + [int(v) for v in per_task.values()])
-    want = int(requested or ceiling)
-    return max(1, min(want, ceiling, hard))
+        return OUTPUT_CAP_DEFAULT
 
 
-def hard_output_cap() -> int:
+def output_cap(requested: Optional[int] = None, task: Optional[str] = None,
+               caps: Optional[Dict[str, int]] = None) -> int:
+    """The output-token limit to send: the caller's request, never above the task's ceiling."""
+    per_task = caps if caps is not None else _task_caps()
+    ceiling = int(per_task[task]) if task and task != "default" and task in per_task else _global_cap()
+    return max(1, min(int(requested or ceiling), ceiling))
+
+
+def hard_output_cap(caps: Optional[Dict[str, int]] = None) -> int:
     """Absolute ceiling for any single paid call (the largest per-task ceiling)."""
-    tasks = {**DEFAULTS["cloud_max_tokens"], **(cfg().get("cloud_max_tokens") or {})}
-    return max(output_cap(None, t) for t in list(tasks) + [None])
+    per_task = caps if caps is not None else _task_caps()
+    return max([_global_cap()] + [int(v) for k, v in per_task.items() if k != "default"])
 
 
 # ---------------------------------------------------------------- cloud transport
