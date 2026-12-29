@@ -10,7 +10,14 @@ FOUND = {"qualification": {"ageMin": 18, "ageMax": 60, "genders": ["f"], "cities
          "loi": 10, "ir": 40}
 
 
-def test_fills_empty_fields_only():
+def test_rfq_email_never_screens_by_default(monkeypatch):
+    """Owner, 2026-12-29: a new study is open to everyone; only LOI and IR come from the email."""
+    monkeypatch.delenv("RFQ_FILL_SCREENING", raising=False)
+    assert qa.merge({"countryCode": "IN", "qualification": {}}, FOUND) == {"loi": "10", "clientIR": "40"}
+
+
+def test_fills_empty_fields_only(monkeypatch):
+    monkeypatch.setenv("RFQ_FILL_SCREENING", "true")
     project = {"countryCode": "IN", "loi": "15", "qualification": {"enabled": True, "genders": ["m"], "cities": ""}}
     sets = qa.merge(project, FOUND)
     q = sets["qualification"]
@@ -59,6 +66,7 @@ def test_manual_projects_are_never_touched(monkeypatch):
 
 
 def test_fill_writes_backup_and_source(monkeypatch):
+    monkeypatch.setenv("RFQ_FILL_SCREENING", "true")
     async def brief(_col, _p):
         return {"subject": "RFQ_X", "text": "Target Group:\n* Women only\n* Aged 18-60 years\nThanks"}
     monkeypatch.setattr(rfq_targeting, "find_brief", brief)

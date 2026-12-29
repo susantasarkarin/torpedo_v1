@@ -4,19 +4,24 @@ Project qualifications filled automatically from the RFQ email (2026-10-22).
 Owner: "the qualification, if present in the mail should be automatically
 filled. if not present then we should be able to fill in manually."
 
+Screening is no longer filled (owner, 2026-12-25 and 2026-12-29: send everyone to the
+client's survey). Only LOI and IR are, unless RFQ_FILL_SCREENING=true. The "Fill from
+RFQ email" button on the Qualifications page still suggests the target group.
+
   when      a project is created or saved, and every 30 min for live / paused
             projects not filled yet (the RFQ email can arrive later); a project
             whose email has no target group is looked at again after 6 h -- each
             look scans the mail store (~4 s), too heavy to repeat every 30 min
   what      services/rfq_targeting.extract on the project's RFQ email: age range,
-            women / men only, cities, children; LOI and IR when
-            the project has none
+            women / men only, cities, children (these only with
+            RFQ_FILL_SCREENING=true); LOI and IR when the project has none
   never     overwrites a value that is already set, and stops for good once
             someone saves the project's Qualifications page
             (qualificationManual = true) -- from then on it is theirs
   record    qualificationSource = {from: "rfq_email", subject, at}; the
             previous values go to projects_qualification_backup_auto first
 """
+import os
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
@@ -33,6 +38,10 @@ def _empty(v: Any) -> bool:
     return v in (None, "", [])
 
 
+def fill_screening() -> bool:
+    return os.getenv("RFQ_FILL_SCREENING", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _dbs() -> Dict[str, Any]:
     """The two databases this module reads and writes, from db.py's shared async client."""
     return {"torpedo_gmail": mail_async(), "email_automation": legacy_async()}
@@ -40,7 +49,7 @@ def _dbs() -> Dict[str, Any]:
 
 def merge(project: Dict[str, Any], found: Dict[str, Any]) -> Dict[str, Any]:
     """The $set for this project: only fields that are empty now. {} when nothing to fill."""
-    fq = dict(found.get("qualification") or {})
+    fq = dict(found.get("qualification") or {}) if fill_screening() else {}
     old = dict(project.get("qualification") or {})
     new = dict(old)
     if ("ageMin" in fq or "ageMax" in fq) and not new.get("ageRanges") \
