@@ -16,11 +16,19 @@ One read-only endpoint answering "how is traffic doing and what needs attention"
   attention  plain-language alerts built from the above
   projects   live projects with target and progress (same metrics as Projects)
 
+An entrant is one visit that entered at least one survey (owner, 2026-12-29). Being moved
+to another study writes a new traffic row, so counting rows counted one person up to five
+times, and people who got no survey at all were counted too. A visit counts once, on the
+day it started, under its last outcome (a complete wins). Visits that never entered a
+survey are the notRouted class and are left out of entrants and rates. The links table is
+per link: a visit that entered three links is an entrant of each.
+
 Traffic comes from traffic_flow_db.url_parameters (createdAt index). Status
 classes mirror app/services/traffic_service.py.
 """
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -42,10 +50,13 @@ MAX_MS = 30000
 # raw status (upper-cased) -> class
 _COMPLETE = ["COMPLETE"]
 _QUOTA = ["OVERQUOTA", "QUOTAFULL", "QUOTA_FULL"]
-_QUALITY = ["QUALITY_TERM", "QUALITY_TERMINATE", "SECURITY_TERM", "SFW_BLOCKED"]
+_QUALITY = ["QUALITY_TERM", "QUALITY_TERMINATE", "SECURITY_TERM", "SECURITY_TERMINATED", "SFW_BLOCKED"]
 _TERMINATE = ["TERMINATED", "TERMINATE", "SCREENOUT", "OUT"]
 _NOT_ROUTED = ["NOT_ROUTED"]
 CLASSES = ("complete", "terminate", "quality", "quota", "notRouted", "incomplete")
+ENTERED = tuple(c for c in CLASSES if c != "notRouted")
+# stopped by us before the client's survey opened, even where a survey was already assigned
+_STOPPED_AT_DOOR = _NOT_ROUTED + ["SFW_BLOCKED", "SECURITY_TERM", "PRESCREEN_TERM"]
 
 # alert thresholds
 DROP_RATIO = 0.5          # entrants below half of the 8-week average
@@ -65,6 +76,15 @@ def _class_expr() -> Dict[str, Any]:
     ], "default": "incomplete"}}
 
 
+def _entered_expr() -> Dict[str, Any]:
+    """True when this row's respondent was sent into a survey."""
+    s = {"$toUpper": {"$ifNull": ["$status", ""]}}
+    return {"$and": [
+        {"$not": [{"$in": [s, _STOPPED_AT_DOOR]}]},
+        {"$or": [{"$gt": [{"$ifNull": ["$assignedSurveyId", ""]}, ""]},
+                 {"$in": [s, _COMPLETE + _QUOTA + _TERMINATE]}]}]}
+
+
 def _source_match(source: str) -> Dict[str, Any]:
     if source == "project":
         return {"params.api": "false"}
@@ -81,10 +101,11 @@ def _window(days: int, now: Optional[datetime] = None):
 
 
 def _rates(c: Dict[str, int]) -> Dict[str, Any]:
-    n = sum(c.get(k, 0) for k in CLASSES)
+    n = sum(c.get(k, 0) for k in ENTERED)
     pct = (lambda x: round(100.0 * x / n, 1)) if n else (lambda x: None)
     return {
         "entrants": n,
+        "noSurvey": c.get("notRouted", 0),
         "completes": c.get("complete", 0),
         "conversion": pct(c.get("complete", 0)),
         "terminationRate": pct(c.get("terminate", 0)),
@@ -93,26 +114,54 @@ def _rates(c: Dict[str, int]) -> Dict[str, Any]:
     }
 
 
-def _grouped(match: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """One pass: counts per (IST day, vendor, country, pid, status class)."""
-    pipeline = [
-        {"$match": match},
+def _visit_stages() -> List[Dict[str, Any]]:
+    """Traffic rows -> one document per visit: {first: {at, vendor, country}, cls}."""
+    return [
         {"$project": {
-            "day": {"$dateToString": {"format": "%Y-%m-%d", "date": "$createdAt", "timezone": "Asia/Kolkata"}},
-            "vendor": {"$ifNull": ["$vendorId", ""]},
-            "country": {"$toUpper": {"$ifNull": ["$countryCode", ""]}},
-            "pid": {"$ifNull": ["$params.pid", ""]},
+            "visit": {"$ifNull": ["$routingSessionId", "$_id"]},
+            "entered": _entered_expr(),
+            "first": {"at": "$createdAt", "vendor": {"$ifNull": ["$vendorId", ""]},
+                      "country": {"$toUpper": {"$ifNull": ["$countryCode", ""]}}},
             "cls": _class_expr(),
         }},
-        {"$group": {"_id": {"day": "$day", "vendor": "$vendor", "country": "$country",
-                            "pid": "$pid", "cls": "$cls"}, "n": {"$sum": 1}}},
+        {"$group": {
+            "_id": "$visit", "entered": {"$max": "$entered"}, "first": {"$min": "$first"},
+            # documents compare field by field: a complete wins, then the latest row
+            "last": {"$max": {"done": {"$eq": ["$cls", "complete"]}, "at": "$first.at", "cls": "$cls"}},
+        }},
+        {"$project": {"first": 1, "cls": {"$cond": [
+            "$entered",
+            # sent on, but nothing was left to take: they did enter a survey
+            {"$cond": [{"$eq": ["$last.cls", "notRouted"]}, "terminate", "$last.cls"]},
+            "notRouted"]}}},
+    ]
+
+
+def _grouped(match: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Visits per (IST day, vendor, country, outcome class)."""
+    pipeline = [
+        {"$match": match}, *_visit_stages(),
+        {"$group": {"_id": {
+            "day": {"$dateToString": {"format": "%Y-%m-%d", "date": "$first.at", "timezone": "Asia/Kolkata"}},
+            "vendor": "$first.vendor", "country": "$first.country", "cls": "$cls"}, "n": {"$sum": 1}}},
+    ]
+    return list(_traffic_col().aggregate(pipeline, maxTimeMS=MAX_MS, allowDiskUse=True))
+
+
+def _grouped_links(match: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Traffic rows per (supplier link, vendor, outcome class)."""
+    pipeline = [
+        {"$match": match},
+        {"$group": {"_id": {"pid": {"$ifNull": ["$params.pid", ""]}, "vendor": {"$ifNull": ["$vendorId", ""]},
+                            "cls": {"$cond": [_entered_expr(), _class_expr(), "notRouted"]}},
+                    "n": {"$sum": 1}}},
     ]
     return list(_traffic_col().aggregate(pipeline, maxTimeMS=MAX_MS, allowDiskUse=True))
 
 
 def _period_counts(match: Dict[str, Any]) -> Dict[str, int]:
-    pipeline = [{"$match": match}, {"$group": {"_id": _class_expr(), "n": {"$sum": 1}}}]
-    return {r["_id"]: r["n"] for r in _traffic_col().aggregate(pipeline, maxTimeMS=MAX_MS)}
+    pipeline = [{"$match": match}, *_visit_stages(), {"$group": {"_id": "$cls", "n": {"$sum": 1}}}]
+    return {r["_id"]: r["n"] for r in _traffic_col().aggregate(pipeline, maxTimeMS=MAX_MS, allowDiskUse=True)}
 
 
 def _vendor_names(vids) -> Dict[str, str]:
@@ -205,16 +254,19 @@ def ops_dashboard(
     prev_start = start - (end - start)
     src = _source_match(source)
 
-    rows = _grouped({"createdAt": {"$gte": start, "$lt": end}, **src})
+    window = {"createdAt": {"$gte": start, "$lt": end}, **src}
+    # 8 weeks before the window, scaled to the window length
+    base_start = start - timedelta(days=56)
+    with ThreadPoolExecutor(max_workers=4) as pool:  # four separate reads, side by side
+        rows_job = pool.submit(_grouped, window)
+        links_job = pool.submit(_grouped_links, window)
+        prev_job = pool.submit(_period_counts, {"createdAt": {"$gte": prev_start, "$lt": start}, **src})
+        base_job = pool.submit(_period_counts, {"createdAt": {"$gte": base_start, "$lt": start}, **src})
+        rows, link_rows, previous = rows_job.result(), links_job.result(), prev_job.result()
+        base_n = _rates(base_job.result())["entrants"]
     current = defaultdict(int)
     for r in rows:
         current[r["_id"]["cls"]] += r["n"]
-    previous = _period_counts({"createdAt": {"$gte": prev_start, "$lt": start}, **src})
-
-    # 8 weeks before the window, scaled to the window length
-    base_start = start - timedelta(days=56)
-    base_n = _traffic_col().count_documents({"createdAt": {"$gte": base_start, "$lt": start}, **src},
-                                            maxTimeMS=MAX_MS)
     span_days = (end - start).total_seconds() / 86400
     baseline = base_n / 56 * span_days if base_n else 0
 
@@ -240,10 +292,10 @@ def ops_dashboard(
     countries = sorted(({"country": cc, **_rates(c)} for cc, c in by_country.items()),
                        key=lambda c: -c["entrants"])
 
-    link_counts = _fold(rows, "pid")
+    link_counts = _fold(link_rows, "pid")
     owners = _link_owners(list(link_counts))
     link_vendor = {}
-    for r in rows:
+    for r in link_rows:
         link_vendor.setdefault(r["_id"]["pid"], r["_id"]["vendor"])
     links = sorted(
         ({"pid": pid, "vendorId": link_vendor.get(pid), **owners.get(pid, {}),

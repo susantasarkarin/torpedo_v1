@@ -25,7 +25,7 @@ const STATUS_LABELS = {
   terminate: "Terminate",
   quality: "Quality / security term",
   quota: "Quota full",
-  notRouted: "Screened out by us",
+  notRouted: "Never entered a survey",
   incomplete: "Incomplete / drop-off",
 }
 const LEVEL = {
@@ -190,8 +190,9 @@ export default function OpsDashboard() {
 
       {cur && (
         <section className="dash-kpis" aria-label="Key numbers">
-          <Kpi label="Entrants" value={fmtInt(cur.entrants)} hint="Respondents who entered a survey link">
+          <Kpi label="Entrants" value={fmtInt(cur.entrants)} hint="People who entered at least one survey. Each visit counts once, however many surveys it was moved through.">
             <Delta cur={cur.entrants} prev={prev.entrants} periodLabel={periodLabel} />
+            {cur.noSurvey > 0 && <div className="dash-muted">{fmtInt(cur.noSurvey)} more never entered a survey</div>}
           </Kpi>
           <Kpi label="Completes" value={fmtInt(cur.completes)} hint="Respondents the client marked complete">
             <Delta cur={cur.completes} prev={prev.completes} periodLabel={periodLabel} />
