@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 READ_VERSION = 1
 KEY_CHARS = 1500           # the key rests on this much of the cleaned body
-INPUT_CHARS = 4000         # the model sees at most this much
+INPUT_CHARS = 3000         # the model sees at most this much (= the categoriser's body projection)
 MAX_TOKENS = 900
 QUEUE_PER_DAY = 300        # Claude Code requests a day (MAIL_READ_QUEUE_PER_DAY); more would eat the plan's limits
 
@@ -185,11 +185,34 @@ def queue_room(db=None) -> bool:
         return False
 
 
-def _user_text(subject: str, body: str, from_email: str, to_emails: List[str]) -> str:
-    # The quoted part is kept (after the newest message) so the receiver's style can be read.
+def _user_text(subject: str, body: str, from_email: str, to_emails: List[str] = None) -> str:
+    """The request text. The same email gives the same text whichever job asks (no TO list,
+    sender lower-cased, a fixed body length), so Claude Code answers it once."""
     full = _WS.sub(" ", body or "").strip()
-    return (f"FROM: {from_email or ''}\nTO: {', '.join(to_emails or [])}\nSUBJECT: {(subject or '')[:200]}\n\n"
+    return (f"FROM: {(from_email or '').lower().strip()}\nSUBJECT: {(subject or '')[:200]}\n\n"
             f"{full[:INPUT_CHARS]}")
+
+
+def _legacy_user_texts(subject: str, body: str, from_email: str, to_emails: List[str]) -> List[str]:
+    """Request texts used before 2026-12-29, so answers already given for them are reused."""
+    full = _WS.sub(" ", body or "").strip()
+
+    def old(frm, to):
+        return f"FROM: {frm or ''}\nTO: {', '.join(to or [])}\nSUBJECT: {(subject or '')[:200]}\n\n{full[:4000]}"
+    return list(dict.fromkeys([old(from_email, to_emails), old((from_email or "").lower(), to_emails), old("", [])]))
+
+
+def _legacy_answer(subject, body, from_email, to_emails, db) -> Optional[Dict[str, Any]]:
+    try:
+        from platform_core import ladder
+        gdb = _db(db)
+        for text in _legacy_user_texts(subject, body, from_email, to_emails):
+            data = ladder._queued_answer(gdb, "mail_read", READ_SYSTEM, text, READ_SCHEMA, check)
+            if data is not None:
+                return data
+    except Exception as e:
+        logger.warning("legacy mail read lookup failed: %s", e)
+    return None
 
 
 def read(*, subject: str, body: str, from_email: str = "", to_emails: Optional[List[str]] = None,
@@ -205,10 +228,12 @@ def read(*, subject: str, body: str, from_email: str = "", to_emails: Optional[L
     enqueue = enqueue and queue_room(db)
     to_emails = [a for a in (to_emails or []) if a]
     user = _user_text(subject, body, from_email, to_emails)
-    data = None
-    tier = None
+    data = _legacy_answer(subject, body, from_email, to_emails, db)
+    tier = "claude_code" if data is not None else None
     try:
-        if model is not None:
+        if data is not None:
+            pass
+        elif model is not None:
             r = model(task="mail_read", system=READ_SYSTEM, subject="", body=user, schema=READ_SCHEMA,
                       code_check=lambda d, _c: check(d), ref=ref, enqueue_on_fail=enqueue)
             if r.get("status") == "ok" and isinstance(r.get("data"), dict):

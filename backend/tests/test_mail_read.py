@@ -116,3 +116,21 @@ def test_daily_queue_limit(monkeypatch):
     mail_read.read(subject="b", body=BODY, db=db)
     assert db["ai_queue"].count_documents({"task": "mail_read"}) == 1
     assert mail_read.queue_room(db) is False
+
+
+def test_same_request_text_whichever_job_asks():
+    a = mail_read._user_text("S", BODY, "Raj@Acme.com", ["x@y.com"])
+    b = mail_read._user_text("S", BODY, "raj@acme.com", [])
+    assert a == b and "TO:" not in a
+
+
+def test_answer_given_for_the_old_request_text_is_reused(monkeypatch):
+    import platform_core.ladder as ladder
+    db = FakeDB()
+    monkeypatch.setattr(ladder, "_queue_only", lambda: True)
+    old = mail_read._legacy_user_texts("S", BODY, "", [])[-1]
+    key = ladder._queue_key("mail_read", mail_read.READ_SYSTEM, old, mail_read.READ_SCHEMA)
+    db["ai_queue"].insert_one({"_id": key, "task": "mail_read", "status": "answered", "answer": READ})
+    out = mail_read.read(subject="S", body=BODY, from_email="raj@acme.com", db=db)
+    assert out["kind"] == "client" and db["ai_queue"].count_documents({"status": "pending"}) == 0
+    assert mail_read.style_of("raj@acme.com", db)["tone"] == "direct"

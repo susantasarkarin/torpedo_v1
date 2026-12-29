@@ -477,8 +477,11 @@ class OpenAIEmailClassifier:
         # ============================================
         
         # TRY RULE-BASED FIRST (saves AI costs ~60% of the time)
-        from_email = self._extract_email_address(email.get("from_address"))
+        # Torpedo's mail records carry from_email / to_emails; from_address / to_addresses are older names.
+        from_email = (self._extract_email_address(email.get("from_address")) or email.get("from_email") or "")
         to_email = self._extract_email_address(email.get("to_addresses", [{}])[0] if email.get("to_addresses") else {})
+        if not to_email and email.get("to_emails"):
+            to_email = (email.get("to_emails") or [""])[0] or ""
         subject = email.get("subject", "")
         body = (email.get("body_plain") or email.get("snippet") or "")[:2000]
         date = email.get("received_at") or email.get("timestamp") or ""
