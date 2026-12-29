@@ -33,6 +33,7 @@ from routers.ops_surveys import (
     _combine,
     _count,
     _ensure_indexes,
+    _entered,
     _find_survey,
     _finish,
     _get_project,
@@ -365,7 +366,8 @@ def project_report(project_id: str, user: str = Depends(verify_session),
                                for no in _pids(sups_by.get(sid, []))]))
         survey_rows.append(_survey_row(s, m))
 
-    t = _finish(*_combine([_count(grouped.get(no, []), cutoff) for no in all_pids]))
+    # one count over all links: a visit that took two of the project's surveys is one entrant
+    t = _agg([r for no in all_pids for r in grouped.get(no, [])], cutoff)
     totals = {
         "entrants": t["entrants"], "terms": t["terms"], "defenderTerms": t["defenderTerms"],
         "oqs": t["oqs"], "sqTerms": t["sqTerms"], "completes": t["completes"], "abandons": t["abandons"],
@@ -453,7 +455,7 @@ def survey_trend(survey_id: str, user: str = Depends(verify_session),
     for r in recs:
         sid = str(by_pid[_pid_of(r)]["_id"])
         d = _ist_day(r.get("createdAt"))
-        if d in idx:
+        if d in idx and _entered(r):
             entrants.setdefault(sid, [0] * days)[idx[d]] += 1
         if _is_complete(r):
             d = _ist_day(r.get("completedAt"))

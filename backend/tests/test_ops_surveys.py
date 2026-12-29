@@ -123,6 +123,7 @@ def _rec(traffic, surveyNo, vendor, status, minutes=None, completed_ago_h=1):
 
 def _raw_row(traffic, no, vendor, status, created):
     traffic.insert_one({"params": {"api": "false", "pid": no}, "vendorId": vendor, "status": status,
+                        "assignedSurveyId": None if status == "NOT_ROUTED" else no,
                         "createdAt": created, "respondentId": f"r{len(traffic.docs)}"})
 
 
@@ -579,7 +580,8 @@ def test_defender_and_sq_terms_count_only_their_statuses(env):
     assert row["terms"] == 2                  # TERMINATED + SECURITY_TERMINATED (all Terminate)
     assert row["oqs"] == 1
     assert row["sqTerms"] == 0                # no screener reason on the NOT_ROUTED row
-    assert row["abandons"] == 1               # non-screener NOT_ROUTED stays non-final
+    assert row["abandons"] == 0               # NOT_ROUTED never entered a survey (2026-12-29)
+    assert row["entrants"] == 4
     body = c.get(f"/api/ops/projects/{pid}/surveys").json()
     assert body["meta"]["unverifiedMetrics"] == []
     assert body["meta"]["sqTermsNote"].startswith("Screened out by our qualification")
@@ -606,20 +608,20 @@ def test_sq_terms_counts_only_screener_not_routed(env, monkeypatch):
     add("NOT_ROUTED", "prescreen_fail")                  # screener -> sqTerms
     add("not_routed", "country")                         # case-insensitive, screener -> sqTerms
     add("NOT_ROUTED", "prescreen_fail", created=now)     # recent screener row: still sqTerms, not in-flight
-    add("NOT_ROUTED", "router_link")                     # capacity: not sqTerms, non-final -> abandon
-    add("NOT_ROUTED", None)                              # no reason: not sqTerms, non-final -> abandon
+    add("NOT_ROUTED", "router_link")                     # capacity: not sqTerms, never entered
+    add("NOT_ROUTED", None)                              # no reason: not sqTerms, never entered
     add("TERMINATED")                                    # terms only
 
     row = c.get(f"/api/ops/projects/{pid}/surveys").json()["items"][0]
     assert row["sqTerms"] == 3
     assert row["terms"] == 1                             # sqTerms rows never inflate terms
     assert row["inFlights"] == 0                         # recent screener row not in-flight
-    assert row["abandons"] == 2                          # router_link + bare NOT_ROUTED only
-    assert row["entrants"] == 6
+    assert row["abandons"] == 0                          # nobody entered and left
+    assert row["entrants"] == 1                          # only the TERMINATED one entered a survey
 
     sup = c.get(f"/api/ops/surveys/{s['id']}/suppliers").json()
     assert sup["items"][0]["sqTerms"] == 3
-    assert sup["items"][0]["abandons"] == 2
+    assert sup["items"][0]["abandons"] == 0
     assert "sqTerms" not in sup["meta"]["unverifiedMetrics"]
 
 
@@ -948,3 +950,30 @@ def test_open_links_counts_only_links_that_take_traffic(env):
     assert counts() == ("live", 1, 1)
     db["projects"].update_one({"_id": ObjectId(sup["legacyProjectId"])}, {"$set": {"projectStatus": "pause"}})
     assert counts() == ("live", 0, 0)
+
+
+def test_a_visit_through_two_surveys_is_one_project_entrant(env):
+    """Owner, 2026-12-29: entrants are people who entered a survey, not routing attempts."""
+    c, db, traffic = env["client"], env["db"], env["traffic"]
+    _seed_vendor(db, "v1", "Vendor One")
+    pid = _project(c)
+    a, b = _survey(c, pid, surveyName="A"), _survey(c, pid, surveyName="B")
+    _link(c, db, a["id"], "v1", "LA")
+    _link(c, db, b["id"], "v1", "LB")
+    old = datetime.utcnow() - timedelta(hours=2)
+
+    def add(link, status, visit, assigned=True):
+        traffic.insert_one({"params": {"api": "false", "pid": link}, "vendorId": "v1", "status": status,
+                            "createdAt": old, "respondentId": visit, "routingSessionId": visit,
+                            **({"assignedSurveyId": link} if assigned else {})})
+
+    add("LA", "TERMINATED", "s1")
+    add("LB", "COMPLETE", "s1")                # same visit, moved on to the second survey
+    add("LA", "INCOMPLETE", "s2")
+    add("LA", "SFW_BLOCKED", "s3")             # stopped before the survey opened
+    add("LA", "INCOMPLETE", "s4", assigned=False)  # left before getting a survey
+    rows = {r["surveyName"]: r for r in c.get(f"/api/ops/projects/{pid}/surveys").json()["items"]}
+    assert (rows["A"]["entrants"], rows["B"]["entrants"]) == (2, 1)
+    from routers import ops_surveys as ops
+    m = ops._agg(list(traffic.docs), None)
+    assert (m["entrants"], m["completes"], m["conversion"], m["terms"], m["abandons"]) == (2, 1, 50.0, 1, 1)

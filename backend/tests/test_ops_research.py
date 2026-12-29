@@ -99,7 +99,7 @@ def _link(client, db, sid, vendor, no, **extra):
 def _row(traffic, no, vendor, status, rid, minutes=None, created=None, completed=None):
     created = created or (datetime.utcnow() - timedelta(hours=2))
     doc = {"params": {"api": "false", "pid": no}, "vendorId": vendor, "status": status,
-           "createdAt": created, "respondentId": rid}
+           "assignedSurveyId": no, "createdAt": created, "respondentId": rid}
     if completed is not None:
         doc["completedAt"] = completed
     elif minutes is not None:

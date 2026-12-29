@@ -91,7 +91,7 @@ WINDOWS = {"p24h": timedelta(hours=24), "p14d": timedelta(days=14)}
 # Pure reuse of the traffic_service definitions (no collections bound).
 _TS = TrafficService.__new__(TrafficService)
 _TRACK_PROJECTION = {"status": 1, "createdAt": 1, "completedAt": 1, "params.pid": 1, "vendorId": 1,
-                     "notRoutedReason": 1}
+                     "notRoutedReason": 1, "assignedSurveyId": 1, "routingSessionId": 1}
 
 # Additive counts; everything else (ir, conversion, loi) is derived by _finish().
 _ADDITIVE = ("entrants", "terms", "defenderTerms", "sqTerms", "oqs", "completes",
@@ -471,9 +471,29 @@ def _is_screener_out(r: Dict[str, Any]) -> bool:
             and r.get("notRoutedReason") in SCREENER_NOT_ROUTED_REASONS)
 
 
+# stopped by us before the client's survey opened (same rule as routers/ops_dashboard.py)
+_STOPPED_AT_DOOR = {"NOT_ROUTED", "SFW_BLOCKED", "SECURITY_TERM", "PRESCREEN_TERM"}
+
+
+def _entered(r: Dict[str, Any]) -> bool:
+    """This row's respondent was sent into a survey."""
+    status = str(r.get("status") or "").strip().upper()
+    if status in _STOPPED_AT_DOOR:
+        return False
+    return bool(r.get("assignedSurveyId")) or _TS._normalize_status(status) != "Incomplete"
+
+
+def _entrants(records: List[Dict[str, Any]]) -> int:
+    """Visits that entered a survey (owner, 2026-12-29): a visit moved through several
+    studies has one routingSessionId and counts once; people who got no survey do not count."""
+    return len({str(r.get("routingSessionId") or r.get("_id") or id(r)) for r in records if _entered(r)})
+
+
 def _count(records: List[Dict[str, Any]], cutoff: Optional[datetime]) -> Tuple[Dict[str, int], List[float]]:
     """Additive counts for one set of traffic rows, plus the raw LOI durations (minutes).
 
+    entrants      = visits that entered a survey (_entrants); the other counts are per row,
+                    and only over rows that entered (sqTerms excepted).
     terms         = every row TrafficService normalises to Terminate.
     defenderTerms = subset of terms with a SECURITY status (client security terminate).
     sqTerms       = screener NOT_ROUTED rows (_is_screener_out). Separate from terms;
@@ -483,15 +503,15 @@ def _count(records: List[Dict[str, Any]], cutoff: Optional[datetime]) -> Tuple[D
     The LOI list is kept raw so that a parent can take the median over all its rows."""
     live_after = _now() - timedelta(minutes=_inflight_minutes())
     c = {k: 0 for k in _ADDITIVE}
+    c["entrants"] = _entrants(records)
     loi: List[float] = []
     for r in records:
-        c["entrants"] += 1
         if _is_screener_out(r):
             c["sqTerms"] += 1
             continue
-        # never reached the client survey, so not a Term here (the traffic table shows Terminate)
-        turned_away = str(r.get("status") or "").strip().upper() == "NOT_ROUTED"
-        norm = "Incomplete" if turned_away else _TS._normalize_status(r.get("status", ""))
+        if not _entered(r):
+            continue  # never reached a survey: not an entrant, so not a Term or an abandon either
+        norm = _TS._normalize_status(r.get("status", ""))
         if norm == "Complete":
             c["completes"] += 1
             created = _TS._safe_parse_datetime(r.get("createdAt"))
@@ -780,7 +800,8 @@ def _project_rows(projects: List[Dict[str, Any]], username: str, cutoff: datetim
         pid = str(p["_id"])
         surveys = surveys_by_parent.get(pid, [])
         member = [r for s in surveys for r in sups.get(str(s["_id"]), [])]
-        m = _finish(*_combine([_count(grouped.get(no, []), cutoff) for no in _pids(member)]))
+        # one count over all links: a visit that took two of the project's surveys is one entrant
+        m = _agg([r for no in _pids(member) for r in grouped.get(no, [])], cutoff)
         rows.append({
             "id": pid,
             "projectName": p.get("projectName"),
