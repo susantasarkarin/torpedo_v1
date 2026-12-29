@@ -132,19 +132,36 @@ SYSTEM_LOCALS = {"panel", "noreply", "no-reply", "donotreply", "do-not-reply", "
                  "notification", "newsletter", "mailer", "mailer-daemon", "alerts", "system"}
 
 
+# Machine senders anywhere (bounces, no-reply mailers, digests): no person to read, no style to learn.
+_MACHINE_LOCAL = re.compile(r"(mailer-daemon|postmaster|no-?reply|do-?not-?reply|donotreply|"
+                            r"notifications?|digest|newsletters?|bounces?)", re.I)
+
+
 def system_sender(from_email: str) -> bool:
     local, _, dom = (from_email or "").lower().strip().strip("<>").rpartition("@")
-    return dom in OWN_DOMAINS and local.split("+")[0] in SYSTEM_LOCALS
+    if not dom:
+        return False
+    if dom in OWN_DOMAINS and local.split("+")[0] in SYSTEM_LOCALS:
+        return True
+    return bool(_MACHINE_LOCAL.search(local))
 
 
-def rule_read(subject: str) -> Dict[str, Any]:
-    """The read for our own system mail, without a model."""
-    return {"kind": "automated", "business_category": "automated", "sender_type": "internal",
-            "segment": "INTERNAL", "confidence": 1.0, "reason": "our own system sender (rule)",
+def rule_read(subject: str, from_email: str = "") -> Dict[str, Any]:
+    """The read for system / machine mail, without a model."""
+    local, _, dom = (from_email or "").lower().rpartition("@")
+    bounce = bool(re.search(r"mailer-daemon|postmaster|bounce", local))
+    news = bool(re.search(r"newsletter|digest", local))
+    own = dom in OWN_DOMAINS
+    return {"kind": "promotional" if news else "automated",
+            "business_category": "promotional" if news else "automated",
+            "sender_type": "internal" if own else "other",
+            "segment": "INTERNAL" if own else "SPAM", "confidence": 1.0,
+            "reason": ("bounce" if bounce else "newsletter / digest" if news else "system sender") + " (rule)",
             "intent": None, "sub_category": None, "summary": (subject or "Automated notice from our own system")[:200],
             "key_points": [], "asks": [], "action_items": [], "deadline": None, "mentioned_amounts": [],
             "mentioned_dates": [], "sentiment": "neutral", "urgency": "low", "contains_offer": False,
-            "next_steps": None, "is_rfq": False, "contacts": [], "reply": {"category": "other"},
+            "next_steps": None, "is_rfq": False, "contacts": [],
+            "reply": {"category": "bounce" if bounce else "other"},
             "style": {"sender": None, "receiver": None}}
 
 
@@ -248,7 +265,7 @@ def read(*, subject: str, body: str, from_email: str = "", to_emails: Optional[L
     if not (subject or body):
         return None
     if system_sender(from_email):
-        return rule_read(subject)
+        return rule_read(subject, from_email)
     enqueue = enqueue and queue_room(db)
     to_emails = [a for a in (to_emails or []) if a]
     user = _user_text(subject, body, from_email, to_emails)

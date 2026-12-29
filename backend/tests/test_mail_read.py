@@ -153,3 +153,11 @@ def test_bounce_with_from_email_field_is_detected_without_ai():
         "from_email": "mailer-daemon@googlemail.com", "subject": "Delivery Status Notification (Failure)",
         "body_plain": "Address not found. Your message wasn't delivered to jane@acme.com"})
     assert skip, why
+
+
+def test_machine_senders_anywhere_are_ruled():
+    assert mail_read.system_sender("mailer-daemon@googlemail.com")
+    assert mail_read.system_sender("messaging-digest-noreply@linkedin.com")
+    assert mail_read.rule_read("x", "mailer-daemon@googlemail.com")["reply"]["category"] == "bounce"
+    assert mail_read.rule_read("x", "newsletters@yourstory.com")["kind"] == "promotional"
+    assert not mail_read.system_sender("raj@acme.com")
