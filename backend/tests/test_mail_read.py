@@ -134,3 +134,14 @@ def test_answer_given_for_the_old_request_text_is_reused(monkeypatch):
     out = mail_read.read(subject="S", body=BODY, from_email="raj@acme.com", db=db)
     assert out["kind"] == "client" and db["ai_queue"].count_documents({"status": "pending"}) == 0
     assert mail_read.style_of("raj@acme.com", db)["tone"] == "direct"
+
+
+def test_own_system_mail_never_reaches_a_model():
+    db = FakeDB()
+
+    def model(**kw):
+        raise AssertionError("no model for our own system mail")
+    out = mail_read.read(subject="Confirm your email", body=BODY, from_email="Panel@SurveyFieldwork.com",
+                         db=db, model=model)
+    assert out["kind"] == "automated" and out["sender_type"] == "internal"
+    assert mail_read.system_sender("susanta@cogentixresearch.com") is False

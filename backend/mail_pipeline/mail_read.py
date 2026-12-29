@@ -125,6 +125,28 @@ READ_SYSTEM = (
 
 _WS = re.compile(r"\s+")
 
+# Our own system senders (Panel notices, no-reply mailers): filed by rule, never sent to a model.
+# 2026-12-29: panel@surveyfieldwork.com alone was 95% of all mail reads (3,308 mails in 3 days).
+OWN_DOMAINS = {"surveyfieldwork.com", "cogentixresearch.com", "bimwavesolutions.com"}
+SYSTEM_LOCALS = {"panel", "noreply", "no-reply", "donotreply", "do-not-reply", "notifications",
+                 "notification", "newsletter", "mailer", "mailer-daemon", "alerts", "system"}
+
+
+def system_sender(from_email: str) -> bool:
+    local, _, dom = (from_email or "").lower().strip().strip("<>").rpartition("@")
+    return dom in OWN_DOMAINS and local.split("+")[0] in SYSTEM_LOCALS
+
+
+def rule_read(subject: str) -> Dict[str, Any]:
+    """The read for our own system mail, without a model."""
+    return {"kind": "automated", "business_category": "automated", "sender_type": "internal",
+            "segment": "INTERNAL", "confidence": 1.0, "reason": "our own system sender (rule)",
+            "intent": None, "sub_category": None, "summary": (subject or "Automated notice from our own system")[:200],
+            "key_points": [], "asks": [], "action_items": [], "deadline": None, "mentioned_amounts": [],
+            "mentioned_dates": [], "sentiment": "neutral", "urgency": "low", "contains_offer": False,
+            "next_steps": None, "is_rfq": False, "contacts": [], "reply": {"category": "other"},
+            "style": {"sender": None, "receiver": None}}
+
 
 def _clean(body: str) -> str:
     try:
@@ -225,6 +247,8 @@ def read(*, subject: str, body: str, from_email: str = "", to_emails: Optional[L
         return hit
     if not (subject or body):
         return None
+    if system_sender(from_email):
+        return rule_read(subject)
     enqueue = enqueue and queue_room(db)
     to_emails = [a for a in (to_emails or []) if a]
     user = _user_text(subject, body, from_email, to_emails)
