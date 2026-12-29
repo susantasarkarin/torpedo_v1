@@ -168,7 +168,7 @@ def detect_system_email(
         SystemEmailDetection with is_system flag and subtype
     """
     # Extract fields safely
-    from_email = _extract_email_address(email.get("from_address", {}))
+    from_email = (_extract_email_address(email.get("from_address", {})) or email.get("from_email") or "")
     subject = (email.get("subject") or "").strip()
     body = (email.get("body_plain") or email.get("snippet") or "")[:1500]
     
@@ -391,7 +391,7 @@ def compute_dedupe_hash(
     normalized_subject = _normalize_subject(subject)
     
     # 2. Canonical sender
-    sender = _extract_email_address(email.get("from_address", {}))
+    sender = (_extract_email_address(email.get("from_address", {})) or email.get("from_email") or "")
     canonical_sender = sender.lower().strip()
     
     # 3. Body fingerprint (whitespace-normalized prefix)
@@ -557,7 +557,7 @@ def generate_system_email_summary(
     Returns:
         Short, deterministic summary string
     """
-    sender = _extract_email_address(email.get("from_address", {}))
+    sender = (_extract_email_address(email.get("from_address", {})) or email.get("from_email") or "")
     subject = (email.get("subject") or "")[:50]
     
     if system_subtype == SystemSubtype.BOUNCE:

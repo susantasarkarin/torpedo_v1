@@ -145,3 +145,11 @@ def test_own_system_mail_never_reaches_a_model():
                          db=db, model=model)
     assert out["kind"] == "automated" and out["sender_type"] == "internal"
     assert mail_read.system_sender("susanta@cogentixresearch.com") is False
+
+
+def test_bounce_with_from_email_field_is_detected_without_ai():
+    from email_sync.system_email_detector import should_skip_llm_classification
+    skip, why = should_skip_llm_classification({
+        "from_email": "mailer-daemon@googlemail.com", "subject": "Delivery Status Notification (Failure)",
+        "body_plain": "Address not found. Your message wasn't delivered to jane@acme.com"})
+    assert skip, why
