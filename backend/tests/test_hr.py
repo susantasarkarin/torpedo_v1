@@ -57,6 +57,8 @@ def mail(i="m1", frm="asha.rao@gmail.com", name="Asha Rao", subject="Application
     ("x@axisbank.com", "Application for statement", "", [("resume.pdf", RESUME)], "no"),
     ("x@mailerdaemon.mta.salesforce.com", "Undeliverable: Application: Data Analyst", "", [], "no"),
     ("x@ipsos.com", "RE: RFQ Germany", "Please see the work order", [("WorkOrder.pdf", "Education level quota\nCompletes 500\nContact a@ipsos.com")], "no"),
+    ("a@gmail.com", "General application – Market Research Intern", "I am interested in your work.", [], "applicant"),
+    ("x@college.edu.in", "Request for internship opportunity", "Our students", [], "review"),
     ("x@sis.com", "SIS Quotation RE: RFQ #10528", "", [("Resume of Experience.doc", "")], "review"),
     ("a@gmail.com", "Business Development Executive | Bengaluru", "", [("Soham.pdf", "B2B business development")], "review"),
     ("x@tecxar.io", "PHP expertise", "We are an IT firm", [("Profile.pdf", "Our services\nExperience\nClients\nmail@tecxar.io")], "no"),
@@ -73,6 +75,12 @@ def test_phone_and_names():
 def test_forwarded_resume_belongs_to_the_person_in_it():
     who = R.identity("Susanta", "susanta@surveyfieldwork.com", RESUME)
     assert who["emails"] == ["asha.rao@gmail.com"] and who["name"] == "Asha Rao" and not who["sender_is_candidate"]
+
+
+def test_name_comes_from_the_resume_when_the_sender_has_none():
+    assert R.identity("", "asha.rao@gmail.com", RESUME)["name"] == "Asha Rao"
+    who = R.identity("Ayushi V", "ayushi@agency.in", "AJAY D\nCareer Objective\nFull stack developer")
+    assert who["name"] == "Ajay D" and who["emails"] == [] and not who["sender_is_candidate"]
 
 
 def test_intern_beats_data_analyst(d):

@@ -186,6 +186,8 @@ def classify(from_email: str, subject: str, body: str, docs: List[Dict[str, Any]
         return "review", "job wording, but it may be a company or college"
     if _APPLY.search(subject) and _BODY_APPLY.search(body[:2500]):
         return "applicant", "application without a resume"
+    if asks and _APPLY.search(subject) and domain(from_email) in FREE_MAIL:
+        return "applicant", "application without a resume"
     if asks:
         return "review", "job wording, no resume"
     if docs and domain(from_email) in FREE_MAIL and not company and not _TRADE.search(subject):
@@ -258,15 +260,17 @@ def identity(from_name: str, from_email: str, resume_text: str, filename: str = 
     name = clean_name(from_name)
     hay = (head[:600] + " " + re.sub(r"[_\-.]", " ", filename)).lower()
     squeezed = re.sub(r"[^a-z]", "", hay)
-    same = not own and (from_email in found or not found or any(w in squeezed for w in words(name)))
+    named = any(w in squeezed for w in words(name))
+    alone = not found and (not head.strip() or domain(from_email) in FREE_MAIL)      # nothing in the file says otherwise
+    same = not own and (from_email in found or named or alone)
+    first = next((ln.strip() for ln in head.splitlines() if 3 <= len(ln.strip()) <= 50 and not re.search(r"[\d@:]", ln)), "")
+    first = "" if first.lower() in ("resume", "curriculum vitae", "cv", "biodata", "bio-data") else clean_name(first)
     if same:
         mails = [from_email] + [e for e in found if e != from_email]
+        name = name or first
     else:
         mails = found[:1]
-        first = next((ln.strip() for ln in head.splitlines() if 3 <= len(ln.strip()) <= 50 and not re.search(r"[\d@:]", ln)), "")
-        name = clean_name(first)
-        if name.lower() in ("resume", "curriculum vitae", "cv", "biodata"):
-            name = ""
+        name = first
     return {"name": name, "emails": mails[:3], "phones": (phones(head) or phones(resume_text))[:2], "sender_is_candidate": same}
 
 
