@@ -28,7 +28,7 @@ from urllib.parse import quote
 from bson import ObjectId
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
-from hr import intake, resume as R, store as S
+from hr import cv, intake, resume as R, store as S
 from platform_core.audit import log_action
 from session_state import verify_session
 
@@ -46,7 +46,7 @@ router = APIRouter(prefix="/api/hr", tags=["HR"], dependencies=[Depends(admin)])
 MAX_UPLOAD = 20 * 1024 * 1024
 SORTS = {"newest": [("last_applied_at", -1)], "fit": [("fit", -1), ("last_applied_at", -1)],
          "experience": [("profile.experience_years", -1), ("last_applied_at", -1)], "name": [("name", 1)]}
-PROFILE_TEXT = ("city", "current_title", "current_company", "current_salary", "expected_salary", "notice_period", "available_from", "summary")
+PROFILE_TEXT = tuple(cv.TEXT) + ("current_title", "current_company")
 EMPLOYEE_TEXT = ("name", "title", "department", "email", "phone", "location", "type", "joined_on", "left_on", "notes")
 
 
@@ -91,7 +91,8 @@ def candidate(cid: str) -> Dict[str, Any]:
     return c
 
 
-def wanted(q: str = "", stage: str = "", job: str = "", min_exp: Optional[float] = None, resume: str = "", check: bool = False) -> Dict[str, Any]:
+def wanted(q: str = "", stage: str = "", job: str = "", min_exp: Optional[float] = None, resume: str = "", check: bool = False,
+           degree: str = "", max_ctc: Optional[float] = None, notice: Optional[int] = None) -> Dict[str, Any]:
     f: Dict[str, Any] = {}
     if stage == "active":
         f["stage"] = {"$in": ["new", "shortlisted", "interview", "offer"]}
@@ -101,17 +102,23 @@ def wanted(q: str = "", stage: str = "", job: str = "", min_exp: Optional[float]
         f["job_id"] = None if job == "none" else job
     if min_exp is not None:
         f["profile.experience_years"] = {"$gte": min_exp}
+    if degree:
+        f["profile.highest_degree"] = {"$in": cv.LEVELS[:cv.LEVELS.index(degree) + 1]} if degree in cv.LEVELS else degree
+    if max_ctc is not None:
+        f["profile.expected_ctc_lpa"] = {"$lte": max_ctc}
+    if notice is not None:
+        f["profile.notice_days"] = {"$lte": notice}
     if resume == "no":
         f["files"] = []
     if check:
         f["check"] = {"$nin": [None, ""]}
     if q.strip():
-        f["$and"] = [{"$or": [{k: S.rx(w)} for k in ("name", "emails", "phones", "applied_for", "profile.skills", "profile.city", "resume_text")]}
+        f["$and"] = [{"$or": [{k: S.rx(w)} for k in ("name", "emails", "phones", "applied_for", "profile.skills", "profile.city", "profile.work.company", "profile.education.institution", "resume_text")]}
                      for w in q.split()[:6]]
     return f
 
 
-LIST_FIELDS = {"resume_text": 0, "history": 0, "notes": 0, "ai_input": 0, "links": 0}
+LIST_FIELDS = {"resume_text": 0, "replies": 0, "history": 0, "notes": 0, "ai_input": 0, "links": 0}
 
 
 @router.get("/overview")
@@ -137,47 +144,74 @@ def overview():
 # ------------------------------------------------------------------ candidates
 @router.get("/candidates")
 def candidates(q: str = "", stage: str = "", job: str = "", min_exp: Optional[float] = None, resume: str = "", check: bool = False,
-               sort: str = "newest", page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500)):
-    col, f = S.db()["candidates"], wanted(q, stage, job, min_exp, resume, check)
+               degree: str = "", max_ctc: Optional[float] = None, notice: Optional[int] = None, sort: str = "newest", page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500)):
+    col, f = S.db()["candidates"], wanted(q, stage, job, min_exp, resume, check, degree, max_ctc, notice)
     rows = col.find(f, LIST_FIELDS).sort(SORTS.get(sort, SORTS["newest"]) + [("_id", 1)]).skip((page - 1) * page_size).limit(page_size)
     return {"rows": out(list(rows)), "total": col.count_documents(f)}
 
 
 @router.get("/candidates/export")
-def export(q: str = "", stage: str = "", job: str = "", min_exp: Optional[float] = None, resume: str = "", check: bool = False,
-           sort: str = "newest", user: str = Depends(admin)):
-    from openpyxl import Workbook
-    from openpyxl.styles import Font
+def export(q: str = "", stage: str = "", job: str = "", min_exp: Optional[float] = None, resume: str = "", check: bool = False, degree: str = "",
+           max_ctc: Optional[float] = None, notice: Optional[int] = None, sort: str = "newest", user: str = Depends(admin)):
     d = S.db()
     titles = {j["_id"]: j["title"] for j in d["jobs"].find({})}
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Candidates"
-    head = ["Name", "Email", "Phone", "Stage", "Role", "Applied for", "Fit", "Experience (years)", "Current title", "Current company", "City", "Skills",
-            "Education", "Current salary", "Expected salary", "Notice period", "First applied", "Last applied", "Resume file"]
-    ws.append(head)
-    n = 0
-    for c in d["candidates"].find(wanted(q, stage, job, min_exp, resume, check), LIST_FIELDS).sort(SORTS.get(sort, SORTS["newest"])):
+    found = list(d["candidates"].find(wanted(q, stage, job, min_exp, resume, check, degree, max_ctc, notice), LIST_FIELDS).sort(SORTS.get(sort, SORTS["newest"])))
+    data = workbook(found, titles)
+    log_action(actor=user, action="hr_export", entity_type="candidate", entity_id="list", metadata={"rows": len(found)})
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="candidates-{datetime.utcnow():%Y-%m-%d}.xlsx"'})
+
+
+def workbook(found: List[Dict[str, Any]], titles: Dict[str, str]) -> bytes:
+    """One sheet for people and one per kind of row, joined by name and email."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    join = lambda v: ", ".join(v or [])
+    sheets: Dict[str, List[list]] = {
+        "Candidates": [["Name", "Email", "Phone", "City", "State", "Country", "Stage", "Role", "Applied for", "Fit", "Level", "Experience (years)", "Internship (months)",
+                        "Current or last title", "Current or last company", "Working now", "Past companies", "Average stay (months)", "Current CTC", "Current CTC (LPA)",
+                        "Expected CTC", "Expected CTC (LPA)", "Notice period", "Available from", "Relocation", "Work mode", "Highest degree", "Skills", "Languages",
+                        "Awards", "Publications", "Leadership", "Summary", "Links", "First applied", "Last applied", "Resume file"]],
+        "Work history": [["Name", "Email", "Company", "Title", "Type", "City", "Joined", "Left", "Months", "Duties", "Achievements", "Tools"]],
+        "Education": [["Name", "Email", "Level", "Degree", "Subject", "Institution", "Start", "End", "Marks", "Marks %"]],
+        "Projects": [["Name", "Email", "Project", "About", "Tools", "Link", "Date"]],
+        "Certifications": [["Name", "Email", "Certificate", "Issued by", "Date"]]}
+    for c in found:
         p = c.get("profile") or {}
-        edu = "; ".join(", ".join(x for x in (e.get("degree"), e.get("institution"), e.get("year")) if x) for e in p.get("education") or [])
-        row = [c.get("name"), ", ".join(c["emails"]), ", ".join(c["phones"]), c["stage"], titles.get(c.get("job_id")), c.get("applied_for"), c.get("fit"),
-               p.get("experience_years"), p.get("current_title"), p.get("current_company"), p.get("city"), ", ".join(p.get("skills") or []), edu,
-               p.get("current_salary"), p.get("expected_salary"), p.get("notice_period"), c["first_applied_at"], c["last_applied_at"],
-               c["files"][0]["filename"] if c.get("files") else None]
-        ws.append([re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v) if isinstance(v, str) else v for v in row])
-        for cell in ws[ws.max_row]:
-            if isinstance(cell.value, str):
-                cell.data_type = "s"                       # a value starting with = stays text, never a formula
-        n += 1
-    for cell in ws[1]:
-        cell.font = Font(bold=True)
-        ws.column_dimensions[cell.column_letter].width = 22
-    ws.freeze_panes = "B2"
+        who = [c.get("name"), (c["emails"] or [None])[0]]
+        sheets["Candidates"].append([
+            c.get("name"), join(c["emails"]), join(c["phones"]), p.get("city"), p.get("state"), p.get("country"), c["stage"], titles.get(c.get("job_id")), c.get("applied_for"),
+            c.get("fit"), p.get("level"), p.get("experience_years"), p.get("internship_months"), p.get("current_title"), p.get("current_company"),
+            ("Yes" if p.get("working_now") else "No") if p.get("work") else None, join(p.get("past_companies")), p.get("average_stay_months"), p.get("current_ctc"),
+            p.get("current_ctc_lpa"), p.get("expected_ctc"), p.get("expected_ctc_lpa"), p.get("notice_period"), p.get("available_from"), p.get("relocation"), p.get("work_mode"),
+            p.get("highest_degree"), join(p.get("skills")), join([x["language"] for x in p.get("languages") or []]), "; ".join(p.get("awards") or []),
+            "; ".join(p.get("publications") or []), "; ".join(p.get("leadership") or []), p.get("summary"), join(c.get("links")), c["first_applied_at"], c["last_applied_at"],
+            c["files"][0]["filename"] if c.get("files") else None])
+        for w in p.get("work") or []:
+            sheets["Work history"].append(who + [w["company"], w["title"], w["type"], w["city"], w["start"], "Present" if w["current"] else w["end"], w.get("months"),
+                                                 "; ".join(w.get("duties") or []), "; ".join(w.get("achievements") or []), join(w.get("tools"))])
+        for e in p.get("education") or []:
+            sheets["Education"].append(who + [e[k] for k in ("level", "degree", "subject", "institution", "start", "end", "marks", "marks_percent")])
+        for x in p.get("projects") or []:
+            sheets["Projects"].append(who + [x["name"], x["about"], join(x["tools"]), x["link"], x["date"]])
+        for x in p.get("certifications") or []:
+            sheets["Certifications"].append(who + [x["name"], x["issuer"], x["date"]])
+    wb = Workbook()
+    wb.remove(wb.active)
+    for title, rows in sheets.items():
+        ws = wb.create_sheet(title)
+        for row in rows:
+            ws.append([re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v) if isinstance(v, str) else v for v in row])
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"                   # a value starting with = stays text, never a formula
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+            ws.column_dimensions[cell.column_letter].width = 22
+        ws.freeze_panes = "B2"
     buf = io.BytesIO()
     wb.save(buf)
-    log_action(actor=user, action="hr_export", entity_type="candidate", entity_id="list", metadata={"rows": n})
-    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="candidates-{datetime.utcnow():%Y-%m-%d}.xlsx"'})
+    return buf.getvalue()
 
 
 @router.post("/candidates")
@@ -272,6 +306,16 @@ def edit(cid: str, body: Dict[str, Any] = Body(...), user: str = Depends(admin))
             raise HTTPException(400, "Skills must be a list")
         upd["profile.skills"] = [s for s in (text(x, 60) for x in body["skills"][:30]) if s]
         edited.add("skills")
+    for k, clean in (("work", cv.clean_work), ("education", cv.clean_education)):
+        if k in body:
+            if not isinstance(body[k], list):
+                raise HTTPException(400, f"{k} must be a list")
+            upd[f"profile.{k}"] = clean(body[k])
+            edited.add(k)
+    if any(k.startswith("profile.") for k in upd):         # experience, gaps, CTC in lakh follow from what was changed
+        prof = {**(c.get("profile") or {}), **{k[8:]: v for k, v in upd.items() if k.startswith("profile.")}}
+        prof.update(cv.derive(prof, c["last_applied_at"], edited))
+        upd = {**{k: v for k, v in upd.items() if not k.startswith("profile.")}, "profile": prof}
     if body.get("check_cleared"):
         upd.update(check=None, check_cleared=True)
     upd["edited"] = sorted(edited)

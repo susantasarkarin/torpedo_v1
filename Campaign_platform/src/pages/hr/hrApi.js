@@ -51,4 +51,10 @@ export const plainDay = v => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString(
 /** UTC time -> value of a datetime-local field, in Indian time */
 export const istInput = v => (v ? new Date(asUtc(v).getTime() + 330 * 60000).toISOString().slice(0, 16) : "")
 export const years = v => (v == null ? "–" : v === 0 ? "Fresher" : `${v} yr${v === 1 ? "" : "s"}`)
+export const months = m => (m == null ? "" : m < 12 ? `${m} month${m === 1 ? "" : "s"}` : `${Math.floor(m / 12)} yr${m < 24 ? "" : "s"}${m % 12 ? ` ${m % 12} mo` : ""}`)
+/** "2022-07" -> "Jul 2022"; "2022" stays */
+export const ym = v => (!v ? "" : v.length < 7 ? v : new Date(`${v}-01T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", month: "short", year: "numeric" }))
+export const ctc = (p, k) => (!p[k] ? "Not stated" : p[`${k}_lpa`] && !/lpa/i.test(p[k]) ? `${p[k]} (${p[`${k}_lpa`]} LPA)` : p[k])
 export const fitTone = f => (f >= 60 ? "is-success" : f >= 40 ? "is-warning" : "")
+export const FACTS = [["headline", "Headline"], ["city", "City"], ["state", "State"], ["country", "Country"], ["current_ctc", "Current CTC"], ["expected_ctc", "Expected CTC"],
+  ["notice_period", "Notice period"], ["available_from", "Available from"], ["relocation", "Relocation"], ["work_mode", "Work mode"]]

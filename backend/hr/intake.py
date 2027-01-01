@@ -118,9 +118,12 @@ def store(mail: Dict[str, Any], d=None, files=None, decision: Optional[str] = No
     elif known and why not in ("bounce or auto-reply", "automatic sender") and not has_resume and re.match(r"\s*re\s*:", mail["subject"], re.I):
         kind, why = "reply", "reply from a candidate"
     if kind == "reply":
+        own = re.split(r"\n\s*(?:On .{5,200}wrote:|-{2,} ?Original Message|From: )|\n>", mail["body"], maxsplit=1, flags=re.S)[0].strip()   # without the quoted mail
         if not d["messages"].find_one({"_id": mail["id"]}):
             d["candidates"].update_one({"_id": known["_id"]}, {
-                "$push": {"history": S.event(f"Replied: {mail['body'][:400]}", known.get("name") or "Candidate")}, "$set": {"updated_at": now}})
+                "$push": {"history": S.event(f"Replied: {own[:400]}", known.get("name") or "Candidate"), "replies": {"at": mail["received_at"], "text": own[:3000]}},
+                # read again with the reply, which may give CTC or notice period
+                "$set": {"updated_at": now, **({"profile_status": "pending", "ai_input": None} if re.search(r"\d|immediate|ctc|notice|salary", own, re.I) else {})}})
     elif kind == "applicant":
         past = mail["received_at"] < now - PAST_AFTER
         jobs = [] if past else list(d["jobs"].find({}))        # today's roles did not exist then
@@ -162,7 +165,8 @@ def _acknowledge(d, mail: Dict[str, Any], person: Dict[str, Any]) -> None:
 
 
 ACK_TEXT = ("Hello,\n\nThank you for applying to Cogentix Research. We have received your application and will contact you if your "
-            "profile matches an open role.\n\nRegards,\nHR Team\nCogentix Research")
+            "profile matches an open role.\n\nTo help us, please reply with your current CTC, expected CTC, notice period and current city. If you are a student, "
+            "please send your available dates instead.\n\nRegards,\nHR Team\nCogentix Research")
 
 
 def send(to: str, subject: str, text: str, reply_to: Optional[str] = None, thread: Optional[str] = None) -> None:

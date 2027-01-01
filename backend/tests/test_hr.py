@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from hr import intake, profile, resume as R, store as S
+from hr import cv, intake, profile, resume as R, store as S
 from tests._fakemongo import FakeDB
 
 RESUME = """Asha Rao
@@ -133,16 +133,62 @@ def test_acknowledgement_only_when_on_and_only_new_mail(d, monkeypatch):
     assert sent == ["e@gmail.com"]
 
 
-def test_profile_keeps_edits_and_checks_codes(d):
+ANSWER = {
+    "kind": "applicant", "name": "ASHA RAO", "city": "Bengaluru", "state": "", "stated_years": 9, "current_ctc": "6.5 LPA", "expected_ctc": "Rs 9,00,000 per annum", "notice_period": "2 months",
+    "work": [
+        {"company": "Acme", "title": "Analyst", "type": "full-time", "start": "2020-01", "end": "2021-12", "current": False, "tools": ["MS Excel", "Advanced Excel"]},
+        {"company": "Beta", "title": "Lead", "type": "full-time", "start": "2023-01", "end": "", "current": True},
+        {"company": "Acme", "title": "Research Intern", "type": "full-time", "start": "2019-06", "end": "2019-08", "current": False}],
+    "education": [{"level": "10th", "degree": "SSLC", "institution": "A School", "end": "2014"}, {"level": "Bachelor's", "degree": "B.Sc", "institution": "Christ University", "end": "2022", "marks_percent": 84}],
+    "skills": {"tools": ["MS Excel", "SPSS Statistics"], "programming": ["sql"]}, "projects": [{"name": "P", "link": "javascript:x"}],
+    "job": "data-analyst", "fit": 180, "fit_reason": "x", "summary": "s"}
+
+
+def test_cv_format():
+    p = cv.clean(ANSWER, {}, set(), datetime(2026, 12, 15), RESUME + " Beta 6.5 LPA 9,00,000")
+    assert [w["company"] for w in p["work"]] == ["Beta", "Acme", "Acme"] and p["work"][2]["type"] == "internship"
+    assert p["experience_years"] == 6.0 and p["internship_months"] == 3          # 24 + 48 months; the stated 9 is not used when dates exist
+    assert p["gaps"] == [{"from": "2022-01", "to": "2023-01", "months": 12}]
+    assert p["current_company"] == "Beta" and p["past_companies"] == ["Acme"] and p["level"] == "Mid" and p["highest_degree"] == "Bachelor's"
+    assert p["current_ctc_lpa"] == 6.5 and p["expected_ctc_lpa"] == 9.0 and p["notice_days"] == 60
+    assert p["skills"] == ["Excel", "SPSS", "SQL"] and p["projects"][0]["link"] is None and p["state"] is None
+    assert p["unverified"] == ["A School"]
+
+
+@pytest.mark.parametrize("said,want", [("50k per month", 6.0), ("5-7 LPA", 7.0), ("4.2 lakhs", 4.2), ("35000/month", 4.2), ("$60,000", None), ("negotiable", None), ("as per norms 2026", None)])
+def test_ctc_in_lakh(said, want):
+    assert cv.lpa(said) == want
+
+
+def test_edits_survive_a_new_reading(d):
     intake.store(mail(), d, Files())
     d["candidates"].update_one({}, {"$set": {"edited": ["city"], "profile": {"city": "Pune"}}})
     c = d["candidates"].find_one({})
-    data = {"kind": "applicant", "name": "ASHA RAO", "city": "Bengaluru", "experience_years": 2, "skills": ["SQL"], "education": [], "languages": [],
-            "job": "data-analyst", "fit": 80, "fit_reason": "x", "summary": "s"}
-    assert profile.problems(data, {"data-analyst"}) == [] and profile.problems({**data, "job": "ceo", "fit": 120}, {"data-analyst"})
-    profile.apply(d, c, data)
+    profile.apply(d, c, d["applications"].find_one({}), ANSWER, {"data-analyst"})
     c = d["candidates"].find_one({})
-    assert c["profile"]["city"] == "Pune" and c["name"] == "Asha Rao" and c["fit"] == 80 and c["profile_status"] == "done"
+    assert c["profile"]["city"] == "Pune" and c["name"] == "Asha Rao" and c["fit"] == 100 and c["profile_status"] == "done"
+
+
+def test_reply_with_ctc_is_read_again_without_the_quoted_mail(d):
+    intake.store(mail(), d, Files())
+    d["candidates"].update_one({}, {"$set": {"profile_status": "done"}})
+    intake.store(mail("m2", subject="Re: A few details for your application", fn=None, body="Current CTC 6 LPA\n\nOn Fri, 1 Jan 2027 HR wrote:\n> Hello"), d, Files())
+    c = d["candidates"].find_one({})
+    assert c["profile_status"] == "pending" and c["replies"][0]["text"] == "Current CTC 6 LPA"
+    assert "Current CTC 6 LPA" in profile.build_input(c, d["applications"].find_one({}), [])
+
+
+def test_excel_has_a_sheet_per_kind_and_no_formulas(d):
+    import io
+    from openpyxl import load_workbook
+    from routers.hr import workbook
+    intake.store(mail(name="=1+1"), d, Files())
+    c = d["candidates"].find_one({})
+    c["name"] = "=1+1"
+    c["profile"] = cv.clean(ANSWER, {}, set(), NOW, RESUME)
+    wb = load_workbook(io.BytesIO(workbook([c], {})))
+    assert wb.sheetnames == ["Candidates", "Work history", "Education", "Projects", "Certifications"]
+    assert wb["Candidates"]["A2"].data_type == "s" and wb["Work history"]["C2"].value == "Beta" and wb["Work history"]["H2"].value == "Present"
 
 
 def test_model_input_hides_contact_details(d):

@@ -10,7 +10,7 @@ const SIZE = 50
 
 export default function Candidates() {
   const [params, setParams] = useSearchParams()
-  const f = Object.fromEntries(["q", "stage", "job", "min_exp", "resume", "check", "sort"].map(k => [k, params.get(k) || ""]))
+  const f = Object.fromEntries(["q", "stage", "job", "min_exp", "resume", "check", "sort", "degree", "max_ctc", "notice"].map(k => [k, params.get(k) || ""]))
   const page = Number(params.get("page")) || 1
   const [q, setQ] = useState(f.q)
   const [adding, setAdding] = useState(false)
@@ -39,7 +39,7 @@ export default function Candidates() {
       {(error || problem) && <p className="hr-error" role="alert">{error || problem}</p>}
       <div className="cx-toolbar">
         <div className="cx-toolbar-group">
-          <input type="search" aria-label="Search" placeholder="Name, skill, city, words in the resume" value={q} onChange={e => setQ(e.target.value)} />
+          <input type="search" aria-label="Search" placeholder="Name, skill, company, college, city" value={q} onChange={e => setQ(e.target.value)} />
           <select aria-label="Stage" value={f.stage} onChange={e => set("stage", e.target.value)}>
             <option value="">All stages</option><option value="active">Active (new to offer)</option>
             {STAGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -51,6 +51,15 @@ export default function Candidates() {
           <select aria-label="Experience" value={f.min_exp} onChange={e => set("min_exp", e.target.value)}>
             <option value="">Any experience</option>{[1, 2, 3, 5, 8].map(n => <option key={n} value={n}>{n}+ years</option>)}
           </select>
+          <select aria-label="Education" value={f.degree} onChange={e => set("degree", e.target.value)}>
+            <option value="">Any education</option><option value="Bachelor's">Bachelor's or higher</option><option value="Master's">Master's or higher</option><option value="PhD">PhD</option>
+          </select>
+          <select aria-label="Expected CTC" value={f.max_ctc} onChange={e => set("max_ctc", e.target.value)}>
+            <option value="">Any expected CTC</option>{[3, 5, 8, 12, 20].map(n => <option key={n} value={n}>Up to {n} LPA</option>)}
+          </select>
+          <select aria-label="Notice period" value={f.notice} onChange={e => set("notice", e.target.value)}>
+            <option value="">Any notice period</option><option value="0">Can join now</option>{[15, 30, 60].map(n => <option key={n} value={n}>Up to {n} days</option>)}
+          </select>
           {f.check && <button type="button" className="cx-chip is-active" onClick={() => set("check", "")}>To check ✕</button>}
         </div>
         <select aria-label="Sort" value={f.sort} onChange={e => set("sort", e.target.value)}>
@@ -60,7 +69,7 @@ export default function Candidates() {
       <div className="cx-table-card">
         <div className="cx-table-scroll">
           <table className="cx-table">
-            <thead><tr><th>Name</th><th>Role</th><th>Fit</th><th>Experience</th><th>Skills</th><th>City</th><th>Stage</th><th>Applied</th></tr></thead>
+            <thead><tr><th>Name</th><th>Role</th><th>Fit</th><th>Experience</th><th>Skills</th><th>City</th><th>CTC</th><th>Stage</th><th>Applied</th></tr></thead>
             <tbody>
               {data?.rows.map(c => {
                 const p = c.profile || {}
@@ -70,9 +79,10 @@ export default function Candidates() {
                       <p className="hr-soft">{c.emails[0]}</p><p className="hr-soft">{c.phones[0]}</p></td>
                     <td className="role">{title(c.job_id) || "No role set"}{!c.job_id && <p className="hr-soft">{c.applied_for}</p>}</td>
                     <td>{c.fit == null ? "–" : <span className={`cx-status no-dot ${fitTone(c.fit)}`} title={c.fit_reason || ""}>{c.fit}</span>}</td>
-                    <td className="nowrap">{years(p.experience_years)}{p.current_title && <p className="hr-soft" style={{ whiteSpace: "normal" }}>{p.current_title}</p>}</td>
+                    <td className="nowrap">{years(p.experience_years)}{p.current_title && <p className="hr-soft" style={{ whiteSpace: "normal" }}>{[p.current_title, p.current_company].filter(Boolean).join(", ")}</p>}</td>
                     <td className="skills">{p.skills?.length ? p.skills.slice(0, 5).join(", ") : c.profile_status === "pending" ? <span className="hr-soft">Being read</span> : "–"}</td>
                     <td>{p.city || "–"}</td>
+                    <td>{p.current_ctc || p.expected_ctc ? <>{p.current_ctc && <p>Now {p.current_ctc}</p>}{p.expected_ctc && <p>Wants {p.expected_ctc}</p>}</> : "–"}</td>
                     <td><span className={`cx-status ${STAGE_TONE[c.stage]}`}>{stageName(c.stage)}</span>{!c.files.length && <p className="hr-soft">No resume</p>}{c.check && <p className="hr-soft">{c.check}</p>}</td>
                     <td className="nowrap">{date(c.last_applied_at)}{c.applications > 1 && <p className="hr-soft">{c.applications} times</p>}</td>
                   </tr>

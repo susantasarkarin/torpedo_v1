@@ -2,12 +2,11 @@
 import { useEffect, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import Modal from "../../components/ui/Modal"
-import { blobUrl, date, dateTime, del, fitTone, get, istInput, patch, post, save, STAGES, years } from "./hrApi"
+import CvSections from "./CvSections"
+import EditDetails from "./EditDetails"
+import { blobUrl, ctc, date, dateTime, del, FACTS, fitTone, get, istInput, patch, post, save, STAGES, years } from "./hrApi"
 import useLoad from "./useLoad"
 import "./hr.css"
-
-const FACTS = [["city", "City"], ["current_title", "Current title"], ["current_company", "Company"], ["current_salary", "Current salary"],
-  ["expected_salary", "Expected salary"], ["notice_period", "Notice period"], ["available_from", "Available from"]]
 
 export default function CandidateDetail() {
   const { id } = useParams()
@@ -36,7 +35,7 @@ export default function CandidateDetail() {
         <div>
           <p><Link className="hr-link" to="/admin/hr/candidates">Candidates</Link></p>
           <h1 className="cx-page-title">{c.name || c.emails[0] || "No name"}</h1>
-          <p>{[p.current_title, p.current_company].filter(Boolean).join(", ") || c.applied_for}</p>
+          <p>{p.headline || [p.current_title, p.current_company].filter(Boolean).join(", ") || c.applied_for}</p>
         </div>
         <div className="hr-row">
           <button type="button" className="btn btn-secondary" disabled={!c.emails.length} onClick={() => setOpen("email")}>Email</button>
@@ -74,13 +73,22 @@ export default function CandidateDetail() {
               <dt>Email</dt><dd>{c.emails.join(", ") || "–"}</dd>
               <dt>Phone</dt><dd>{c.phones.length ? c.phones.map(t => <a key={t} className="hr-link" href={`tel:${t}`}>{t} </a>) : "–"}</dd>
               <dt>Experience</dt><dd>{years(p.experience_years)}</dd>
-              {FACTS.filter(([k]) => p[k]).map(([k, l]) => [<dt key={k}>{l}</dt>, <dd key={`${k}v`}>{p[k]}</dd>])}
-              {p.education?.length > 0 && <><dt>Education</dt><dd>{p.education.map((e, i) => <p key={i}>{[e.degree, e.institution, e.year].filter(Boolean).join(", ")}</p>)}</dd></>}
-              {p.languages?.length > 0 && <><dt>Languages</dt><dd>{p.languages.join(", ")}</dd></>}
+              {p.level && <><dt>Level</dt><dd>{p.level}</dd></>}
+              <dt>Now at</dt><dd>{p.working_now ? [p.current_title, p.current_company].filter(Boolean).join(", ") : p.work?.length ? "Not working, as per the CV" : "–"}</dd>
+              {p.past_companies?.length > 0 && <><dt>Past companies</dt><dd>{p.past_companies.join(", ")}</dd></>}
+              <dt>Current CTC</dt><dd>{ctc(p, "current_ctc")}</dd>
+              <dt>Expected CTC</dt><dd>{ctc(p, "expected_ctc")}</dd>
+              <dt>Notice period</dt><dd>{p.notice_period || "Not stated"}</dd>
+              {FACTS.filter(([k]) => p[k] && !["current_ctc", "expected_ctc", "notice_period", "headline"].includes(k)).map(([k, l]) => [<dt key={k}>{l}</dt>, <dd key={`${k}v`}>{p[k]}</dd>])}
+              {p.languages?.length > 0 && <><dt>Languages</dt><dd>{p.languages.map(x => x.language + (x.level ? ` (${x.level})` : "")).join(", ")}</dd></>}
               {c.links?.length > 0 && <><dt>Links</dt><dd>{c.links.map(u => <p key={u}><a className="hr-link" href={u} target="_blank" rel="noopener noreferrer">{u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 60)}</a></p>)}</dd></>}
             </dl>
-            {p.skills?.length > 0 && <div className="hr-tags" style={{ marginTop: 14 }}>{p.skills.map(s => <span key={s} className="cx-tag">{s}</span>)}</div>}
+            {p.unverified?.length > 0 && <p className="hr-note" style={{ margin: "14px 0 0" }}>Compare with the file, the wording differs: {p.unverified.join("; ")}</p>}
+            {c.profile_status === "done" && c.emails.length > 0 && !(p.current_ctc && p.expected_ctc && p.notice_period) &&
+              <p style={{ marginTop: 14 }}><button type="button" className="hr-link" onClick={() => setOpen("ask")}>Ask for CTC and notice period</button></p>}
           </section>
+
+          <CvSections p={p} />
 
           <section className="hr-card">
             <h2>Notes and activity</h2>
@@ -107,9 +115,9 @@ export default function CandidateDetail() {
         </div>
       </div>
 
-      {open === "edit" && <Edit c={c} onClose={() => setOpen("")} onSave={change} />}
+      {open === "edit" && <EditDetails c={c} onClose={() => setOpen("")} onSave={change} />}
       {open === "interview" && <Interview c={c} onClose={() => setOpen("")} onSave={async iv => { if (await change({ interview: iv, ...(iv && ["new", "shortlisted", "past"].includes(c.stage) ? { stage: "interview" } : {}) })) setOpen(iv ? "invite" : "") }} />}
-      {(open === "email" || open === "invite") && <Email c={c} job={job} first={open === "invite" ? "interview" : ""} onClose={() => setOpen("")} onSend={m => post(`/candidates/${id}/email`, m).then(setData)} />}
+      {["email", "invite", "ask"].includes(open) && <Email c={c} job={job} first={{ invite: "interview", ask: "ask" }[open] || ""} onClose={() => setOpen("")} onSend={m => post(`/candidates/${id}/email`, m).then(setData)} />}
       {open === "hire" && <Hire job={job} onClose={() => setOpen("")} onSave={async b => { await post(`/candidates/${id}/hire`, b); go("/admin/hr/employees") }} />}
     </div>
   )
@@ -141,32 +149,6 @@ function Resume({ c, onProblem }) {
       {pdf && !(asText && n === 0) ? (src ? <iframe className="hr-file" title={file.filename} src={src} /> : <p className="hr-empty">Opening…</p>)
         : n === 0 && c.resume_text ? <pre className="hr-text">{c.resume_text}</pre> : <p>Download the file to read it.</p>}
     </section>
-  )
-}
-
-function Edit({ c, onClose, onSave }) {
-  const p = c.profile || {}
-  const submit = async e => {
-    e.preventDefault()
-    const v = Object.fromEntries(new FormData(e.currentTarget))
-    const was = { name: c.name || "", emails: c.emails.join(", "), phones: c.phones.join(", "), experience_years: p.experience_years ?? "", skills: (p.skills || []).join(", "), ...Object.fromEntries(FACTS.map(([k]) => [k, p[k] || ""])) }
-    const body = Object.fromEntries(Object.entries(v).filter(([k, x]) => String(x) !== String(was[k]))) // only changed fields, so the rest can still fill in
-    if ("experience_years" in body) body.experience_years = body.experience_years === "" ? null : Number(body.experience_years)
-    if ("skills" in body) body.skills = body.skills.split(",").map(s => s.trim()).filter(Boolean)
-    if (!Object.keys(body).length || await onSave(body)) onClose()
-  }
-  return (
-    <Modal isOpen onClose={onClose} title="Edit details" size="lg">
-      <form className="hr-form" onSubmit={submit}>
-        <label>Name<input name="name" defaultValue={c.name || ""} /></label>
-        <label>Emails<input name="emails" defaultValue={c.emails.join(", ")} /></label>
-        <label>Phones<input name="phones" defaultValue={c.phones.join(", ")} /></label>
-        <label>Experience in years<input name="experience_years" type="number" min="0" max="60" step="0.1" defaultValue={p.experience_years ?? ""} /></label>
-        {FACTS.map(([k, l]) => <label key={k}>{l}<input name={k} defaultValue={p[k] || ""} /></label>)}
-        <label className="wide">Skills, separated by commas<textarea name="skills" rows={3} defaultValue={(p.skills || []).join(", ")} /></label>
-        <Buttons onClose={onClose} label="Save" />
-      </form>
-    </Modal>
   )
 }
 
@@ -202,6 +184,7 @@ function template(kind, c, job) {
   if (kind === "interview") return { subject: `Interview with Cogentix Research${job ? `: ${job.title}` : ""}`, text: `${hi}Thank you for applying for ${role} at Cogentix Research. We would like to speak with you.\n\nWhen: ${iv ? `${dateTime(iv.at)} IST` : "[date and time]"}\nHow: ${iv?.mode || "[video call]"}${iv?.where ? `\nWhere: ${iv.where}` : ""}${iv?.with ? `\nWith: ${iv.with}` : ""}\n\nPlease reply to confirm, or suggest another time.${bye}` }
   if (kind === "reject") return { subject: "Your application to Cogentix Research", text: `${hi}Thank you for applying for ${role} at Cogentix Research. We have decided not to take your application forward this time.\n\nWe wish you the best in your search.${bye}` }
   if (kind === "offer") return { subject: `Offer from Cogentix Research${job ? `: ${job.title}` : ""}`, text: `${hi}We are pleased to offer you ${role} at Cogentix Research.\n\nStart date: [date]\nSalary: [amount]\n\nPlease reply to confirm by [date].${bye}` }
+  if (kind === "ask") return { subject: `A few details for your application${job ? `: ${job.title}` : ""}`, text: `${hi}Thank you for applying for ${role} at Cogentix Research. To take your application forward, please reply with:\n\n1. Current CTC\n2. Expected CTC\n3. Notice period, or the date you can join\n4. Current city, and whether you can work from Bangalore${bye}` }
   return { subject: "", text: `${hi}${bye}` }
 }
 
@@ -220,7 +203,7 @@ function Email({ c, job, first, onClose, onSend }) {
     <Modal isOpen onClose={onClose} title={`Email ${c.name || c.emails[0]}`} size="lg">
       <form className="hr-form" onSubmit={submit}>
         {problem && <p className="hr-error wide" role="alert">{problem}</p>}
-        <label className="wide">Start from<select defaultValue={first} onChange={e => setM(template(e.target.value, c, job))}><option value="">Blank</option><option value="interview">Interview invitation</option><option value="reject">Not selected</option><option value="offer">Offer</option></select></label>
+        <label className="wide">Start from<select defaultValue={first} onChange={e => setM(template(e.target.value, c, job))}><option value="">Blank</option><option value="ask">Ask for CTC and notice period</option><option value="interview">Interview invitation</option><option value="reject">Not selected</option><option value="offer">Offer</option></select></label>
         <label className="wide">Subject<input required value={m.subject} onChange={e => setM({ ...m, subject: e.target.value })} /></label>
         <label className="wide">Message<textarea required rows={12} value={m.text} onChange={e => setM({ ...m, text: e.target.value })} /></label>
         <p className="wide hr-soft">{blank ? "Fill in the parts in [brackets] before sending." : `Goes to ${c.emails[0]} from info@surveyfieldwork.com.`}</p>

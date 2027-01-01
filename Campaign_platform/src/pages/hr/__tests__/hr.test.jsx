@@ -4,7 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 const calls = []
 const person = { id: "c1", name: "Asha Rao", emails: ["a@x.com"], phones: ["+919876543210"], stage: "new", job_id: "data-analyst", applied_for: "Application: Data Analyst",
-  files: [{ id: "f1", filename: "Asha.docx" }], resume_text: "RESUME BODY", profile: { skills: ["SQL"], experience_years: 2, education: [{ degree: "BSc", institution: null, year: "2022" }] }, profile_status: "done",
+  files: [{ id: "f1", filename: "Asha.docx" }], resume_text: "RESUME BODY", profile: { skills: ["SQL"], experience_years: 2, education: [{ level: "Bachelor's", degree: "BSc", subject: null, institution: null, start: null, end: "2022", marks: "8.4 CGPA", marks_percent: 84 }],
+    work: [{ company: "Acme", title: "Analyst", type: "full-time", start: "2020-01", end: "2021-12", current: false, months: 24, duties: ["Ran trackers"], achievements: [], tools: ["Excel"] }],
+    gaps: [{ from: "2022-01", to: "2023-01", months: 12 }], past_companies: ["Acme"], current_ctc: "50k per month", current_ctc_lpa: 6, languages: [{ language: "Hindi", level: null }] }, profile_status: "done",
   fit: 80, fit_job: "data-analyst", fit_reason: "Strong SQL.", first_applied_at: "2026-12-30T10:00:00Z", last_applied_at: "2026-12-30T10:00:00Z", applications: 1,
   history: [{ at: "2026-12-30T10:00:00Z", by: "Torpedo", text: "Applied" }], notes: [], links: ["https://linkedin.com/in/asha"], employee_id: null,
   applied: [{ id: "m1", subject: "Application: Data Analyst", body: "Hello", received_at: "2026-12-30T10:00:00Z", folder: "trash" }] }
@@ -52,13 +54,29 @@ it("candidate list sends its filters", async () => {
 it("candidate page shows the resume, and sends nothing with blanks left in", async () => {
   show(<CandidateDetail />, "/c/c1", "/c/:id")
   await screen.findByText("RESUME BODY")
-  screen.getByText("BSc, 2022")
+  screen.getByText("BSc")
+  screen.getByText("Jan 2020 to Dec 2021 (2 yrs)")
+  screen.getByText("50k per month (6 LPA)")
+  screen.getByText(/No job listed from Jan 2022/)
   fireEvent.click(screen.getByText("Email", { selector: "button" }))
   fireEvent.change(await screen.findByLabelText("Start from"), { target: { value: "offer" } })
   expect(screen.getByText("Send")).toBeDisabled()
   fireEvent.change(screen.getByLabelText("Start from"), { target: { value: "reject" } })
   expect(screen.getByText("Send")).not.toBeDisabled()
   expect(calls.some(c => c[1].endsWith("/email"))).toBe(false)
+})
+
+it("editing sends only what changed", async () => {
+  show(<CandidateDetail />, "/c/c1", "/c/:id")
+  await screen.findByText("RESUME BODY")
+  fireEvent.click(screen.getByText("Edit"))
+  fireEvent.change(await screen.findByLabelText("Expected CTC"), { target: { value: "9 LPA" } })
+  fireEvent.change(screen.getByLabelText("Company"), { target: { value: "Acme Ltd" } })
+  fireEvent.click(screen.getByText("Save"))
+  await waitFor(() => expect(calls.some(c => c[0] === "PATCH")).toBe(true))
+  const body = calls.find(c => c[0] === "PATCH")[2]
+  expect(Object.keys(body).sort()).toEqual(["expected_ctc", "work"])
+  expect(body.work[0]).toMatchObject({ company: "Acme Ltd", start: "2020-01" })
 })
 
 it("pipeline moves a card from its menu", async () => {
