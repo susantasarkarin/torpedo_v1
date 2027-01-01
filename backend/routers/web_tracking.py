@@ -181,7 +181,7 @@ function banner(){if(ck(CK))return;var d=document.createElement('div');d.id='cgx
  var a=document.createElement('button');a.type='button';a.id='cgx-accept';a.textContent='Accept';a.style.cssText='padding:8px 14px;border:0;border-radius:6px;background:#111;color:#fff;cursor:pointer';
  var n=document.createElement('button');n.type='button';n.id='cgx-reject';n.textContent='Reject';n.style.cssText='padding:8px 14px;border:1px solid #999;border-radius:6px;background:#fff;color:#111;cursor:pointer';
  a.onclick=function(){grant();d.remove()};n.onclick=function(){sc(CK,'denied',180);ev('consent',{value:0});d.remove()};d.appendChild(n);d.appendChild(a);document.body.appendChild(d)}
-if(consent)tags();
+if(consent){gtag('consent','update',{ad_storage:'granted',analytics_storage:'granted',ad_user_data:'granted',ad_personalization:'granted'});tags()}
 var t0=Date.now(),marks={};ev('page_view');
 addEventListener('scroll',function(){var s=100*(scrollY+innerHeight)/Math.max(1,document.documentElement.scrollHeight);
  [25,50,75,100].forEach(function(m){if(s>=m-1&&!marks[m]){marks[m]=1;ev('scroll',{value:m})}})},{passive:true});
