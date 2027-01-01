@@ -177,7 +177,18 @@ export const MODULES = [
     label: "HR",
     icon: "👥",
     root: "/admin/hr",
-    groups: [{ label: "HR", items: [{ label: "HR", icon: "👥", to: "/admin/hr" }] }],
+    groups: [
+      {
+        label: "HR",
+        items: [
+          { label: "Overview", icon: "📊", to: "/admin/hr", exact: true },
+          { label: "Candidates", icon: "👤", to: "/admin/hr/candidates" },
+          { label: "Pipeline", icon: "🗂️", to: "/admin/hr/pipeline" },
+          { label: "Jobs", icon: "💼", to: "/admin/hr/jobs" },
+          { label: "Employees", icon: "👥", to: "/admin/hr/employees" },
+        ],
+      },
+    ],
   },
   {
     key: "panel-admin",

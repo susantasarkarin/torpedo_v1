@@ -41,7 +41,12 @@ const LinkedInAutomationPage = lazy(() => import("./pages/marketing/LinkedInAuto
 const Finance = lazy(() => import("./pages/Finance"))
 const Operations = lazy(() => import("./pages/Operations"))
 const OpsDashboard = lazy(() => import("./pages/operations/OpsDashboard"))
-const HR = lazy(() => import("./pages/HR"))
+const HrOverview = lazy(() => import("./pages/hr/HrOverview"))
+const HrCandidates = lazy(() => import("./pages/hr/Candidates"))
+const HrCandidate = lazy(() => import("./pages/hr/CandidateDetail"))
+const HrPipeline = lazy(() => import("./pages/hr/Pipeline"))
+const HrJobs = lazy(() => import("./pages/hr/Jobs"))
+const HrEmployees = lazy(() => import("./pages/hr/Employees"))
 // Panel module: five sections (Overview, Members, Recruitment, Profiling & Quality, Rewards)
 const PanelAdminOverview = lazy(() => import("./pages/panel-admin/PanelOverview"))
 const PanelAdminMembers = lazy(() => import("./pages/panel-admin/PanelSections").then((m) => ({ default: m.MembersSection })))
@@ -443,7 +448,12 @@ function App() {
         <Route path="vendor/reports" element={<div style={{ padding: "2rem" }}>Vendor Reports (Coming Soon)</div>} />
 
         {/* HR */}
-        <Route path="hr" element={<LazyPage><HR /></LazyPage>} />
+        <Route path="hr" element={<LazyPage><HrOverview /></LazyPage>} />
+        <Route path="hr/candidates" element={<LazyPage><HrCandidates /></LazyPage>} />
+        <Route path="hr/candidates/:id" element={<LazyPage><HrCandidate /></LazyPage>} />
+        <Route path="hr/pipeline" element={<LazyPage><HrPipeline /></LazyPage>} />
+        <Route path="hr/jobs" element={<LazyPage><HrJobs /></LazyPage>} />
+        <Route path="hr/employees" element={<LazyPage><HrEmployees /></LazyPage>} />
 
         {/* Panel Admin */}
         <Route path="panel-admin" element={<LazyPage><PanelAdminOverview /></LazyPage>} />

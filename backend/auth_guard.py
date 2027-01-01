@@ -50,7 +50,7 @@ READING = {"GET", "HEAD"}
 READ_PROTECTED_PREFIXES = (
     "/sales", "/rfq", "/vendor-leads", "/vendors", "/contacts", "/lists", "/mcp",
     "/email-campaigns", "/templates", "/leads", "/crm", "/lead-export", "/email-patterns",
-    "/cold-outreach", "/sales-outreach", "/campaigns",
+    "/cold-outreach", "/sales-outreach", "/campaigns", "/hr",
 )
 
 # Reads a server makes with the shared internal key instead of an admin login:

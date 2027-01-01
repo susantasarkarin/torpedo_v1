@@ -1,0 +1,65 @@
+/* HR pages. Built on the shared cx- patterns; only what those lack is here. */
+.hr { max-width: 1400px; color: var(--cx-black); font-family: var(--cx-font); font-size: 0.9375rem; }
+.hr p { margin: 0; }
+.hr h2 { margin: 0; font-size: 1.0625rem; font-weight: 700; }
+.hr-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px 24px; margin-bottom: 20px; }
+.hr-head p, .hr-soft { color: var(--cx-text-muted); font-size: 0.875rem; }
+.hr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hr-card { padding: 20px; background: var(--cx-surface); border: 1px solid var(--cx-border); border-radius: 12px; }
+.hr-card > h2 { margin-bottom: 12px; }
+.hr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.hr-error, .hr-note { margin-bottom: 16px !important; padding: 10px 14px; border-radius: 8px; font-size: 0.875rem; overflow-wrap: anywhere; }
+.hr-error { background: #fef2f2; color: #991b1b; }
+.hr-note { background: var(--cx-accent-soft); }
+.hr-link { padding: 0; border: 0; background: none; color: var(--cx-primary-text); font: inherit; font-weight: 600; text-align: left; text-decoration: none; cursor: pointer; }
+.hr-link:hover { text-decoration: underline; }
+.hr :is(button, a, select, input, textarea):focus-visible, .hr-form :is(input, select, textarea):focus-visible { outline: 2px solid var(--cx-primary); outline-offset: 2px; }
+a.cx-stat-card { display: block; color: inherit; text-decoration: none; }
+
+.hr :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea), .hr-form :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: 38px; max-width: 100%; padding: 7px 10px; border: 1px solid var(--cx-border-strong); border-radius: 8px;
+  background: #fff; color: var(--cx-black); font: inherit; font-size: 0.9375rem;
+}
+.hr input[type="search"] { width: 300px; }
+.hr-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.hr-form label { display: grid; gap: 4px; align-content: start; font-size: 0.875rem; font-weight: 600; }
+.hr-form :is(input, select, textarea) { width: 100%; font-weight: 400; }
+.hr-form label.hr-tick { display: flex; align-items: center; gap: 8px; }
+.hr-form label.hr-tick input { width: auto; }
+.hr-form .wide { grid-column: 1 / -1; }
+
+.hr-list { list-style: none; margin: 0; padding: 0; }
+.hr-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--cx-border-light); }
+.hr-list li:last-child { border-bottom: 0; }
+.hr-list li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.hr-list strong { font-variant-numeric: tabular-nums; }
+.hr-empty { padding: 48px 16px; text-align: center; color: var(--cx-text-muted); }
+.hr .cx-table td { vertical-align: top; overflow-wrap: anywhere; }
+.hr .cx-table .who { min-width: 190px; }
+.hr .cx-table .role { min-width: 200px; max-width: 300px; }
+.hr .cx-table .skills { min-width: 200px; max-width: 320px; }
+.hr .nowrap { white-space: nowrap; }
+
+.hr-person { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 16px; align-items: start; }
+.hr-person > div { display: grid; gap: 16px; min-width: 0; }
+.hr-facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px 12px; margin: 0; font-size: 0.9375rem; }
+.hr-facts dt { color: var(--cx-text-muted); }
+.hr-facts dd { margin: 0; overflow-wrap: anywhere; }
+.hr-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.hr-file { display: block; width: 100%; height: min(82vh, 1100px); border: 1px solid var(--cx-border); border-radius: 8px; background: #fff; }
+.hr-text { max-height: 82vh; overflow: auto; margin: 0; padding: 16px; border: 1px solid var(--cx-border); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.hr-log { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; max-height: 480px; overflow: auto; }
+.hr-log p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hr-stars { display: inline-flex; }
+.hr-stars button { padding: 0 3px; border: 0; background: none; color: var(--cx-border-strong); font-size: 1.375rem; line-height: 1; cursor: pointer; }
+.hr-stars button.on { color: var(--cx-primary); }
+.hr .cx-board-card { display: grid; gap: 6px; cursor: grab; }
+.hr .cx-board-card select { min-height: 32px; padding: 3px 8px; font-size: 0.875rem; }
+.hr .cx-board-col.over { border-color: var(--cx-primary); background: var(--cx-primary-soft); }
+
+@media (max-width: 1100px) { .hr-person { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 767.98px) {
+  .hr-grid, .hr-form { grid-template-columns: minmax(0, 1fr); }
+  .hr input[type="search"] { width: 100%; }
+  .hr-facts { grid-template-columns: 110px minmax(0, 1fr); }
+}

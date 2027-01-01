@@ -125,6 +125,24 @@ def initialize_scheduler(loop=None):
         except Exception as e:
             logger.warning(f"[Scheduler] Could not add vendor-marked leads sync: {e}")
 
+        # Job applications in info@ -> HR > Candidates (owner 2027-01-01).
+        try:
+            def _run_hr_intake():
+                try:
+                    from hr import intake, profile
+                    rep = intake.run()
+                    if rep.get("applicant") or rep.get("failed"):
+                        logger.info(f"[Scheduler/HR] {rep}")
+                    profile.run()
+                except Exception as _e:
+                    logger.error(f"[Scheduler/HR] Error: {_e}")
+
+            scheduler.add_job(_run_hr_intake, "interval", minutes=10, id="hr_intake",
+                              name="Job applications from info@", max_instances=1)
+            logger.info("[Scheduler] Added HR application intake (every 10 min)")
+        except Exception as e:
+            logger.warning(f"[Scheduler] Could not add HR application intake: {e}")
+
         # Mail pool backfill — drain unprocessed inbound emails via rule-based extraction.
         # Runs every 15 minutes, processes 1000 records per run.
         # Uses ai_is_sales_lead pre-filter (no new AI calls) to skip non-leads cheaply.

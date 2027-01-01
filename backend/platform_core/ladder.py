@@ -48,6 +48,8 @@ DEFAULTS: Dict[str, Any] = {
         "demand_article": {"max_input_chars": 24000, "raw_input": True},
         # mail_read: one combined read per email; the quoted thread is kept so the receiver's style can be read
         "mail_read": {"max_input_chars": 4500, "raw_input": True},
+        # resume_profile: one job application (hr/profile.py); emails and phones are masked by the caller
+        "resume_profile": {"max_input_chars": 14000, "raw_input": True},
         "reply_classification": {"max_input_chars": 2500},
         "mail_summary": {"max_input_chars": 2500},
         "contact_classification": {"max_input_chars": 2000},
@@ -84,7 +86,7 @@ DEFAULTS: Dict[str, Any] = {
                          "mail_summary": 250, "company_review": 300, "mail_reanalysis": 900, "query_refinement": 600,
                          "marketing_decision_p3": 900, "demand_article": 3500,
                          "lead_extraction": 1500, "sender_type": 1500, "web_search": 1500,
-                         "mail_read": 900},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
+                         "mail_read": 900, "resume_profile": 1500},   # a ceiling only: billed on tokens used; multi-country RFQs list a line per market
 }
 
 _UNAVAILABLE: Dict[str, float] = {}       # tier -> retry-after epoch (no credit / bad key / outage)

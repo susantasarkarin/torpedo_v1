@@ -1181,6 +1181,8 @@ app.include_router(survey_dashboards_router.public_router)
 # --- Knowledge Base: past research work + email threads via kb-search (2026-12-04) ---
 from routers import knowledge_base as knowledge_base_router
 app.include_router(knowledge_base_router.router)
+from routers import hr as hr_router  # applications, candidates, jobs, employees (2027-01-01)
+app.include_router(hr_router.router)
 
 # --- Marketing: websites, blog posts, media library ---
 from routers import marketing_site as marketing_site_router
