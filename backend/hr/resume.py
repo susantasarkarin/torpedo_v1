@@ -1,5 +1,6 @@
 """Reading a resume: file -> text, is it a resume, who is it, which job. No database, no model."""
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -92,11 +93,17 @@ def _ocr(name: str, data: bytes) -> str:
             pages = [f"{d}/in{name[name.rfind('.'):]}"]
             open(pages[0], "wb").write(data)
         for p in pages:
-            out.append(subprocess.run(["tesseract", p, "-"], capture_output=True, timeout=60).stdout.decode("utf-8", "ignore"))
+            out.append(subprocess.run(["tesseract", p, "-"], capture_output=True, timeout=60, env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout.decode("utf-8", "ignore"))
     return "\n".join(out)
 
 
-def read_file(filename: str, data: bytes) -> Tuple[str, bool]:
+def worth_ocr(from_email: str, subject: str, filename: str) -> bool:
+    """Reading a scan is slow, so only for files that are probably from an applicant."""
+    return not _TRADE.search(subject or "") and bool(
+        _RESUME_FILE.search(filename or "") or _APPLY.search(subject or "") or domain(from_email) in FREE_MAIL)
+
+
+def read_file(filename: str, data: bytes, ocr: bool = True) -> Tuple[str, bool]:
     """-> (text, scanned). Never raises: an unreadable file gives ""."""
     from app.services.rfq_thread_text import file_text
     name = (filename or "").lower().strip()
@@ -115,7 +122,7 @@ def read_file(filename: str, data: bytes) -> Tuple[str, bool]:
             text = _odt(data)
         if len(re.sub(r"\W", "", text)) < 120 and name.endswith((".pdf",) + IMAGE_EXT):
             scanned = True
-            text = _ocr(name, data) or text
+            text = (_ocr(name, data) if ocr else "") or text
     except Exception:
         pass
     text = text.replace("\x00", "").replace("\u00a0", " ")

@@ -96,7 +96,7 @@ def fetch(gid: str) -> Dict[str, Any]:
         if not raw and b.get("attachmentId"):
             raw = _messages().attachments().get(userId="me", messageId=gid, id=b["attachmentId"]).execute(num_retries=3).get("data")
         data = _decode(raw)
-        text, scanned = R.read_file(fn, data)
+        text, scanned = R.read_file(fn, data, ocr=R.worth_ocr(out["from"], out["subject"], fn))
         out["files"].append({"filename": fn, "mime": p.get("mimeType") or "application/octet-stream", "data": data, "text": text, "scanned": scanned})
     return out
 
@@ -208,7 +208,7 @@ def run(full: bool = False) -> Dict[str, int]:
             except Exception as e:
                 logger.warning("[HR] mail %s not read: %s", i, e)
                 return None
-        with ThreadPoolExecutor(6) as pool:
+        with ThreadPoolExecutor(4) as pool:
             for k in range(0, len(todo), 30):                 # 30 at a time keeps the attachments in memory small
                 for mail in pool.map(safe, todo[k:k + 30]):
                     try:

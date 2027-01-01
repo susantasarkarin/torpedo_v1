@@ -151,6 +151,11 @@ def test_erase_does_not_come_back(d):
     assert not f.kept and not d["candidates"].find({}) and d["messages"].find_one({"_id": "m1"})["status"] == "erased"
 
 
+def test_scans_are_read_only_for_likely_applicants():
+    assert R.worth_ocr("a@gmail.com", "hello", "scan.pdf") and R.worth_ocr("a@x.edu", "Application: Intern", "scan.pdf")
+    assert not R.worth_ocr("a@ipsos.com", "Panel partnership", "Agreement.pdf") and not R.worth_ocr("a@gmail.com", "Quotation", "q.pdf")
+
+
 def test_docx_with_wrong_name_and_broken_file():
     assert R.read_file("x.pdf", b"not a pdf")[0] == ""
     assert "Hello" in R.read_file("x.doc", rb"{\rtf1 Hello\par World}")[0]
