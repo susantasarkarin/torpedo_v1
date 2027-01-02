@@ -621,6 +621,54 @@ def test_another_ip_or_the_switch_lets_people_in(env, monkeypatch):
     assert _store(client, pid="101", rid="v-3", visitor="visitor-0003").json()["survey_id"] == "101"
 
 
+BORN = {"birthday_year": str(date.today().year - 40), "birthday_month": 1, "birthday_day": 1}   # as _store sends it
+
+
+def _done(survey_no, device="fp_1", born=BORN, status="COMPLETE"):
+    return {**_past(survey_no, status, ip="9.9.9.9"), "deviceFingerprint": device, "profilingData": born}
+
+
+def _device_store(client, **kw):
+    real = client.post
+    client.post = lambda url, json, headers: real(url, json={**json, "deviceFingerprint": "fp_1"}, headers=headers)
+    try:
+        return _store(client, **kw)
+    finally:
+        client.post = real
+
+
+def test_a_completed_study_is_not_offered_again_to_the_same_device_and_birth_date(env, monkeypatch):
+    client, url_col, projects, _ = env
+    same = "https://client.example/study-a?uid="
+    projects.docs += [_project("101", routing=True, liveLink=same),
+                      _project("102", routing=True, priority=1, liveLink=same), _project("103", routing=True, priority=2)]
+    url_col.docs.append(_done("102"))                         # completed by another supplier's link, other IP and browser
+    out = _device_store(client, pid="101").json()
+    assert out["survey_id"] == "103"
+    assert next(d for d in url_col.docs if str(d["_id"]) == out["id"])["prescreen"]["reasons"] == ["completed_before"]
+    monkeypatch.setenv("REPEAT_COMPLETE_CHECK", "false")
+    assert _device_store(client, pid="101", rid="v-2", visitor="visitor-0002", ip="5.5.5.5").json()["survey_id"] == "101"
+
+
+def test_completed_study_is_skipped_after_a_terminate_too(env):
+    client, url_col, projects, _ = env
+    projects.docs += [_project("101", routing=True), _project("102", routing=True)]
+    url_col.docs.append(_done("102"))
+    rid = _device_store(client, pid="101").json()["id"]
+    loc = client.get("/surveyterminate", params={"rid": rid}, follow_redirects=False).headers["location"]
+    assert loc.startswith("https://vendor.example/term")
+
+
+@pytest.mark.parametrize("past", [
+    _done("101", device="fp_2"), _done("101", born={**BORN, "birthday_day": 2}), _done("101", born={}),
+    _done("101", status="TERMINATED")])
+def test_device_or_birth_date_alone_or_no_complete_lets_people_in(env, past):
+    client, url_col, projects, _ = env
+    projects.docs.append(_project("101"))
+    url_col.docs.append(past)
+    assert _device_store(client, pid="101").json()["survey_id"] == "101"
+
+
 def _finish(client, url_col, projects, minutes, status="INCOMPLETE", loi="12"):
     projects.docs.append(_project("101", loi=loi))
     rid = _store(client, pid="101").json()["id"]

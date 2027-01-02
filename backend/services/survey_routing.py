@@ -42,6 +42,8 @@ Switches (backend/.env):
   SURVEY_ROUTING_ENABLED   router links + re-routing after terminate / quota (default off)
   COUNTRY_ROUTING_ENABLED  IP country must match the project's country (default off)
   IP_DUPLICATE_CHECK       one entry per IP address per study (default on)
+  REPEAT_COMPLETE_CHECK    a device + date of birth that completed a study may not enter it
+                           again (default on)
   ROUTING_MAX_ATTEMPTS     surveys one respondent may be offered (default 3); our own
                            (api=false) studies use adhoc_max_attempts() instead
 """
@@ -569,13 +571,41 @@ async def taken_from_ip(url_col, record: Dict[str, Any]) -> set:
     return {str(d["assignedSurveyId"]) for d in docs if d.get("assignedSurveyId") and d.get("_id") != record.get("_id")}
 
 
+def repeat_complete_check() -> bool:
+    return str(os.getenv("REPEAT_COMPLETE_CHECK", "true")).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _birth_date(record: Dict[str, Any]) -> Optional[Tuple[int, int, int]]:
+    profile = record.get("profilingData") or {}
+    try:
+        return tuple(int(profile[k]) for k in ("birthday_year", "birthday_month", "birthday_day"))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+async def completed_on_device(url_col, record: Dict[str, Any]) -> set:
+    """Surveys already completed from this device with this exact date of birth (owner,
+    2027-01-02): the same people came back with a new IP address and a new respondent id
+    each time. Both must match, because phones of one model can share a fingerprint."""
+    device, born = str(record.get("deviceFingerprint") or "").strip(), _birth_date(record)
+    if not device or not born or not repeat_complete_check():
+        return set()
+    docs = await url_col.find({"deviceFingerprint": device, "status": "COMPLETE"},
+                              {"assignedSurveyId": 1, "profilingData": 1}).to_list(length=5000)
+    return {str(d["assignedSurveyId"]) for d in docs
+            if d.get("assignedSurveyId") and d.get("_id") != record.get("_id") and _birth_date(d) == born}
+
+
 async def repeat_entry(url_col, projects_col, record: Dict[str, Any], project: Dict[str, Any]) -> str:
     """Why this person may not enter the project their link opens: "already_taken" (same
-    browser / respondent id), "ip_repeat", or "" -- counting every supplier's link to the study."""
+    browser / respondent id), "completed_before" (same device and date of birth),
+    "ip_repeat", or "" -- counting every supplier's link to the study."""
     links = await links_by_study(projects_col, [project])
     nos = {str(project.get("surveyNo") or "")} | {n for v in links.values() for n in v}
     if await _already_in(url_col, record, sorted(nos)):
         return "already_taken"
+    if nos & await completed_on_device(url_col, record):
+        return "completed_before"
     return "ip_repeat" if nos & await taken_from_ip(url_col, record) else ""
 
 
@@ -611,11 +641,11 @@ async def eligible_projects(
     if not vendor_only:
         vendor_only = own_supplier_vendor(record, projects)
     studies = await links_by_study(projects_col, projects)
-    ip_taken = await taken_from_ip(url_col, record)
+    taken = await taken_from_ip(url_col, record) | await completed_on_device(url_col, record)
     for project in projects:
         survey_no = str(project.get("surveyNo") or "")
         links = studies.get(_client_link(project)) or [survey_no]
-        if not survey_no or survey_no in exclude or set(links) & (set(entered or []) | ip_taken):
+        if not survey_no or survey_no in exclude or set(links) & (set(entered or []) | taken):
             continue
         if vendor_only and str(project.get("vendorId") or "").strip() != vendor_only:
             continue
